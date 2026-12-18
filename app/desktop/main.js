@@ -42,6 +42,10 @@ app.setName('Earshot');
 // Keep using the data folder from before the rename (sign-ins, accounts, settings).
 { const old = path.join(app.getPath('appData'), 'Call Transcriber');
   if (!TEST && fs.existsSync(old)) app.setPath('userData', old); }
+// Everything in one folder: a checkout with an app-data folder keeps the app's
+// settings, accounts and Discord sign-ins there instead of the system's app data.
+{ const here = path.join(ROOT, 'app-data');
+  if (!TEST && fs.existsSync(here)) app.setPath('userData', here); }
 if (TEST && process.env.CT_USER_DATA) app.setPath('userData', process.env.CT_USER_DATA);
 if (IS_WIN) app.setAppUserModelId('local.calltranscriber');
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }

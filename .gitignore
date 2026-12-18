@@ -39,3 +39,4 @@ secrets.json
 study.json
 status.log.*
 sync/
+app-data/
