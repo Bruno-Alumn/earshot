@@ -12,14 +12,14 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest        # (macOS machines can take longer than GitHub waits: v1.12.0 was never published)
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - name: Tag must match VERSION
         run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}"
       - name: Build Windows package
-        run: zsh app/windows/make-zip.sh
+        run: sudo apt-get update -q && sudo apt-get install -yq zsh rsync zip && zsh app/windows/make-zip.sh
       - name: Release notes = tag message
         run: git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > notes.md
       - name: Publish release
