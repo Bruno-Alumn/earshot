@@ -129,9 +129,9 @@ obs2(lobby(T, {C1: [person(A, since=T - 5000)]}), T)
 R.check(T + 50_000)                                            # cut (one line)
 obs2(lobby(T + 60_000, {C1: [person(A, since=T - 5000)]}), T + 60_000)   # resumed
 obs2(lobby(T + 75_000, {}), T + 75_000)                        # left (a second line, same id)
-check(len((root2 / "presence.jsonl").read_text().splitlines()) == 2, "a resumed stint is written again (same id)")
+check(len((root2 / "presence.jsonl").read_text(encoding="utf-8").splitlines()) == 2, "a resumed stint is written again (same id)")
 R2 = S.Presence()
-check(len(R2.closed) == 1 and not R2.closed[0]["cut"] and len((root2 / "presence.jsonl").read_text().splitlines()) == 1,
+check(len(R2.closed) == 1 and not R2.closed[0]["cut"] and len((root2 / "presence.jsonl").read_text(encoding="utf-8").splitlines()) == 1,
       "reload: one stint, the file compacted")
 obs3 = lambda lob, at: R2.observe(lob, at, SRC, 1, SCOPE, set(), set())
 obs3(lobby(T + 200_000, {C2: [person(B)]}), T + 200_000)
@@ -143,7 +143,7 @@ with (root2 / "presence.jsonl").open("a") as f:
     f.write(json.dumps(old) + "\n")
 R4 = S.Presence()
 check(not any(r["id"] == "old1" for r in R4.closed), "stints older than 180 days are pruned on load")
-check("old1" not in (root2 / "presence.jsonl").read_text(), "and removed from the file")
+check("old1" not in (root2 / "presence.jsonl").read_text(encoding="utf-8"), "and removed from the file")
 check(R4.prune(T) == 0, "prune: nothing more to drop")
 
 # --- the server side: source choice, names, API shapes
@@ -283,7 +283,7 @@ for i in range(8):
     hub3.ext_reports.setdefault(other, (rep(), now_i))
     S.presence_feed(hub3, who, now_i)
 pfile = root10 / "presence.jsonl"
-check(not pfile.exists() or not pfile.read_text().strip(), "two listeners taking turns: no cuts, nothing written")
+check(not pfile.exists() or not pfile.read_text(encoding="utf-8").strip(), "two listeners taking turns: no cuts, nothing written")
 check(len(hub3.presence.open) == 1, "one open stint")
 hub4 = S.Hub("test"); hub4.presence = S.Presence()
 w4 = object(); hub4.conns = {w4: {"account": "main", "role": "main", "capturing": True, "since": time.time()}}

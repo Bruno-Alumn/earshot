@@ -46,6 +46,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env: { PYTHONIOENCODING: utf-8 }          # (what the tests print; files say their own encoding)
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -62,56 +63,71 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-parakeet-v2-${{ runner.os }}
       - name: End-to-end test (3 overlapping speakers, names, channel)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/server_e2e.py --engine onnx
       - name: Timing test (lines split at the right times)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/timing_test.py --engine onnx
       - name: Voice detection test (noise must not start lines, speech must)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/vad_test.py
       - name: Study mode test (offline, no model)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/study_test.py
       - name: Own-voice test (a second voice near the mic is flagged as background)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/voiceprint_test.py
       - name: Merged calls test (merge, split back, search, delete)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/merge_test.py
       - name: Words to listen for (respelling, 470M beam search, 2B push)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/vocab_test.py
       - name: Transcript order test (spoken order, not transcription order)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/order_test.py
       - name: Voice presence test (no model)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/presence_test.py
       - name: Personality read store test (no model)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/persona_store_test.py
       - name: Local server test (who may connect, clean stop; no model)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/server_http_test.py
       - name: Robustness test (broken records, deletes vs pending lines, sync input, transcriber recovery)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/robustness_test.py
       - name: Recovery test (both models failing, killed mid-write, deletes the disk refuses)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/recovery_test.py
       - name: Two computers test (archived and merged calls, whatever happens during a sync)
+        if: ${{ !cancelled() }}
         working-directory: server
         run: uv run python ../test/two_computers_test.py
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - name: Install desktop app + test tools
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           (cd app/desktop && npm ci --no-audit --no-fund && node node_modules/electron/install.js)
           (cd test && npm ci --no-audit --no-fund)
       - name: Dashboard and call-audio tap tests (hidden browser, no speech model)
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         env: { HF_HUB_OFFLINE: "1" }
         run: |
           (cd test && npx playwright install chromium)
@@ -119,32 +135,40 @@ jobs:
           node test/hook-test.js
           node test/export-test.js "$RUNNER_TEMP/export-test"
       - name: Desktop app test (built-in Discord window, fake call, 4 speakers)
+        if: ${{ !cancelled() }}
         shell: bash
         env: { SERVER_ARGS: "--engine onnx" }
         run: node test/app-test.js "$RUNNER_TEMP/app-test"
       - name: Duplicate track test (two tracks for one person must not mix their audio)
+        if: ${{ !cancelled() }}
         shell: bash
         env: { SERVER_ARGS: "--engine onnx", SITE_QUERY: "?dup=1" }
         run: node test/app-test.js "$RUNNER_TEMP/dup-test"
       - name: Multi-account test (two calls at once, shared channel, listener mic, transcribe a channel)
+        if: ${{ !cancelled() }}
         shell: bash
         env: { SERVER_ARGS: "--engine onnx" }
         run: node test/multi-test.js "$RUNNER_TEMP/multi-test"
       - name: Per-account proxy test (separate sessions, Webshare format)
+        if: ${{ !cancelled() }}
         shell: bash
         run: node test/proxy-app-test.js "$RUNNER_TEMP/proxy-test"
       - name: Webshare proxies test (against a local fake of its API)
+        if: ${{ !cancelled() }}
         shell: bash
         run: node test/webshare-app-test.js "$RUNNER_TEMP/webshare-test"
       - name: Auto-join test (free account joins the open, non-full, flagged channel)
+        if: ${{ !cancelled() }}
         shell: bash
         env: { SERVER_ARGS: "--engine onnx" }
         run: node test/autojoin-app-test.js "$RUNNER_TEMP/autojoin-test"
       - name: Sync test (two installs pair and swap data both ways, deletions, rewrites)
+        if: ${{ !cancelled() }}
         shell: bash
         env: { SERVER_ARGS: "--engine onnx" }
         run: node test/sync-test.js "$RUNNER_TEMP/sync-test"
       - name: Sync in the app (Settings, pairing code, a round against the app)
+        if: ${{ !cancelled() }}
         shell: bash
         env: { SERVER_ARGS: "--engine onnx" }
         run: node test/sync-app-test.js "$RUNNER_TEMP/sync-app-test"

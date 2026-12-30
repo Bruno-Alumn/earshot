@@ -14,10 +14,10 @@ hub.busy_t0 = t0
 w.write(t0 + 5000, 1.5, "b", "Bob", "Short reply.")
 w.write(t0 + 8000, 1.0, "c", "Cara", "Me too.")
 md = next(tmp.glob("*.md"))
-held = "Short reply" not in md.read_text()
+held = "Short reply" not in md.read_text(encoding="utf-8")
 hub.busy_t0 = None
 w.write(t0, 20.0, "a", "Alice", "A long question that started first?")
-text = md.read_text()
+text = md.read_text(encoding="utf-8")
 order = [text.index(x) for x in ("long question", "Short reply", "Me too")]
 print(text)
 ok = held and order == sorted(order)

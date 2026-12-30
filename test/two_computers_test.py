@@ -37,7 +37,7 @@ def fresh(a=FIVE, b=FIVE):
     for m, rs in ((A, a), (B, b)):
         n_dirs += 1
         r = tmp / str(n_dirs); m.TRANSCRIPTS = r / "transcripts"; m.TRANSCRIPTS.mkdir(parents=True)
-        (m.TRANSCRIPTS / f"{DAY}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rs))
+        (m.TRANSCRIPTS / f"{DAY}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rs), encoding="utf-8")
         m._day_cache.clear(); m._sync_keys_cache.clear(); m._DELETIONS_CACHE = (None, [])
         if hasattr(m, "_SERVED"): m._SERVED.clear()
 
@@ -179,7 +179,7 @@ if not OLD:
         ends(f"the other computer couldn't save the {part} list: nothing is lost", want)
 for first in (A, B):
     fresh(); arch(A, 1); arch(A, 2); merge(A, 4, 5); settle()
-    A.archive_path().write_text("{"); A.merges_path().write_text("{"); arch(A, 5); merge(A, 1, 2)
+    A.archive_path().write_text("{", encoding="utf-8"); A.merges_path().write_text("{", encoding="utf-8"); arch(A, 5); merge(A, 1, 2)
     ends("a damaged list here is put together with the other computer's, " + ("this one starts" if first is A else "the other starts"), (sorted({"1", "2", "5"} | set(state(A)[0])), [["1", "2"], ["4", "5"]]), first)
 
 # ---- a list that can't be taken in this time: what an earlier round left waiting isn't agreed on by it

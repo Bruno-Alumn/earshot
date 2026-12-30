@@ -120,11 +120,11 @@ def main():
             ids = [l.get("id") for l in lines]
             if len(ids) != len(set(ids)):
                 failures.append("duplicate line ids")
-            raw = [json.loads(x) for f in out.glob("*.jsonl") for x in f.read_text().splitlines() if x.strip()]
+            raw = [json.loads(x) for f in out.glob("*.jsonl") for x in f.read_text(encoding="utf-8").splitlines() if x.strip()]
             gone = {x for r in raw for x in (r.get("replaces") or [])}
             if any(l.get("id") in gone for l in lines):
                 failures.append("a replaced line is still shown")
-            md = "".join(f.read_text() for f in out.glob("*.md"))
+            md = "".join(f.read_text(encoding="utf-8") for f in out.glob("*.md"))
             md_lines = [x for x in md.splitlines() if x.startswith("**[")]
             print("md lines:", len(md_lines), "| shown lines:", len(lines))
             if len(md_lines) != len(lines):

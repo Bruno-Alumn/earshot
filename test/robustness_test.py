@@ -20,7 +20,7 @@ tempfile.tempdir = tempfile.mkdtemp()      # everything below goes in here, and 
 atexit.register(shutil.rmtree, tempfile.tempdir, True)
 root = Path(tempfile.mkdtemp())
 S.TRANSCRIPTS = root / "transcripts"; S.TRANSCRIPTS.mkdir()
-(root / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}))
+(root / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}), encoding="utf-8")
 day = "2026-11-10"
 T = int(time.mktime(time.strptime(day + " 20:00:00", "%Y-%m-%d %H:%M:%S")) * 1000)
 CH = {"ch": "900000000000000001", "chName": "Voice 1", "guild": "800000000000000001", "guildName": "Test"}
@@ -34,7 +34,7 @@ jl.write_text("\n".join([
     "123", "null", "[1, 2]", json.dumps({"x": 1}), json.dumps({"t": "soon", "text": "t is not a number"}),
     json.dumps({"id": "r00000002", "t": T + 2000, "user": "111111111111111111", "text": "no end, no speaker"}),
     json.dumps(rec(3, T + 4000, "another good line")),
-]) + "\n")
+]) + "\n", encoding="utf-8")
 try:
     recs, calls = S.day_data(day)
     check(len(recs) == 3 and len(calls) == 1, f"day_data skips stray values and loads the rest ({len(recs)} lines, {len(calls)} calls)")
@@ -50,7 +50,7 @@ except Exception as e:
 
 # 2. a record cut off by a crash doesn't swallow the next one
 jl2 = S.TRANSCRIPTS / "2026-11-11.jsonl"
-jl2.write_text(json.dumps(rec(10, T + 86400000, "before the crash")) + "\n" + '{"id": "r00000011", "t": 17')
+jl2.write_text(json.dumps(rec(10, T + 86400000, "before the crash")) + "\n" + '{"id": "r00000011", "t": 17', encoding="utf-8")
 S.append_jsonl(jl2, [rec(12, T + 86400000 + 5000, "after the crash")])
 got = [r["id"] for r in S.load_day("2026-11-11")]
 check(got == ["r00000010", "r00000012"], f"the line after a cut-off record is kept ({got})")
@@ -77,7 +77,7 @@ check(not w.pending, "deleted lines are no longer waiting for the .md")
 hub.busy_t0 = None
 w.flush_md(force=True)
 md = S.TRANSCRIPTS / f"{d3}.md"
-check(not md.exists() or "deleted before it reaches" not in md.read_text(), "and never get written to the .md afterwards")
+check(not md.exists() or "deleted before it reaches" not in md.read_text(encoding="utf-8"), "and never get written to the .md afterwards")
 
 # 4. watermark: a person whose utterance empties between two reads (the event loop flushes it)
 class Flaky:
@@ -125,12 +125,12 @@ check(res6b["deleted"] == 0, "a deletion with broken stretches and keys is appli
 d7 = "2026-11-14"
 T7 = T + 4 * 86400000
 lines7 = [rec(70, T7, "both heard this"), rec(71, T7 + 60000, "both heard this too"), rec(72, T7 + 180000, "only this machine heard the end")]
-(S.TRANSCRIPTS / f"{d7}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines7))
+(S.TRANSCRIPTS / f"{d7}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines7), encoding="utf-8")
 S._day_cache.pop(d7, None)
 entry = {"id": "del7", "at": T7 + 600000, "kind": "call", "key": f"{d7}@{T7}", "ranges": [[T7, T7 + 61000, CH["ch"]]], "keys": []}
 S.sync_import_records({"deleted": [entry]}, "peer-test")
 left = [r["id"] for r in S.load_day(d7)]
-logged = [json.loads(l) for l in (S.sync_dir() / "deleted.jsonl").read_text().splitlines()]
+logged = [json.loads(l) for l in (S.sync_dir() / "deleted.jsonl").read_text(encoding="utf-8").splitlines()]
 follow = [e for e in logged if e["id"] != "del7" and "r00000072" in (e.get("keys") or [])]
 check(not left, f"the whole local copy of the call went ({left})")
 check(len(follow) == 1 and not follow[0]["ranges"] and "r00000070" not in follow[0]["keys"],
@@ -200,13 +200,13 @@ check(S.md_in(T9, "Ana \u00b7 Late \u00b7 Night", [(T9, T9, "Late \u00b7 Night")
 check(not S.md_in(T9, "Ana \u00b7 Voice 2", [(T9, T9, "Late \u00b7 Night")]), "and not another channel's")
 
 # 10. unreadable archive or merges: never sent or merged as empty, and kept aside when replaced
-S.archive_path().write_text('{"keys": ["call:x", ')                    # cut off mid-write
+S.archive_path().write_text('{"keys": ["call:x", ', encoding="utf-8")                    # cut off mid-write
 check(S.json_unreadable(S.archive_path(), "keys"), "a cut-off archive.json reads as unreadable")
 check(not S.json_unreadable(root / "nope.json", "keys"), "a missing file is fine (nothing saved yet)")
 parts10 = S.sync_parts(["archive", "merges"])
 check("archive" not in parts10 and "merges" in parts10, "sync leaves out the unreadable archive, still sends merges")
 S.sync_import_parts({"archive": ["call:y"]}, "peer-test", "pull")
-check(S.archive_path().read_text().startswith('{"keys": ["call:x", '), "an import doesn't overwrite an unreadable archive")
+check(S.archive_path().read_text(encoding="utf-8").startswith('{"keys": ["call:x", '), "an import doesn't overwrite an unreadable archive")
 S.set_archived("call:z", True)
 check((root / "archive.json.damaged").exists(), "replacing it locally keeps a copy of the damaged file")
 check(S.archived_keys() == {"call:z"}, "and the new archive reads back")
@@ -246,10 +246,10 @@ CH = {**CH}; ME = "111111111111111111"
 def fresh(day_recs):
     """A new data folder holding these days."""
     r = Path(tempfile.mkdtemp()); S.TRANSCRIPTS = r / "transcripts"; S.TRANSCRIPTS.mkdir()
-    (r / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}))
+    (r / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}), encoding="utf-8")
     S._day_cache.clear(); S._sync_keys_cache.clear(); S.SYNC_RECENT.clear(); S.WRITER = None
     for d, recs in day_recs.items():
-        (S.TRANSCRIPTS / f"{d}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in recs))
+        (S.TRANSCRIPTS / f"{d}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in recs), encoding="utf-8")
     return r
 texts = lambda d: [r["text"] for r in S.load_day(d)]
 
@@ -285,7 +285,7 @@ except Exception as e:
     check(False, f"write raised {type(e).__name__}")
 check(texts(day) == ["said while the md is locked"], "a locked .md never costs the line itself")
 w14._paths = real_paths; w14.flush_md(force=True)
-check("said while the md is locked" in (S.TRANSCRIPTS / f"{day}.md").read_text(), "and it reaches the .md later")
+check("said while the md is locked" in (S.TRANSCRIPTS / f"{day}.md").read_text(encoding="utf-8"), "and it reaches the .md later")
 real_append, n14 = S.append_jsonl, []
 def full(path, recs): raise OSError("disk full")
 S.append_jsonl = full
@@ -322,21 +322,21 @@ S.sync_import_records({"deleted": [{"id": "e15", "at": T + 99999, "kind": "call"
 check(texts(day) == ["heard right"], f"nor does a deletion from the other computer bring a rewritten line back ({texts(day)})")
 
 r14 = fresh({day: [rec(1, T, "x y")]})
-S.archive_path().write_text('{"keys": ["chan'); S.merges_path().write_text('{"gro')
+S.archive_path().write_text('{"keys": ["chan', encoding="utf-8"); S.merges_path().write_text('{"gro', encoding="utf-8")
 S.delete_group("call", S.day_data(day)[1][0]["id"])
-check(S.archive_path().read_text() == '{"keys": ["chan' and S.merges_path().read_text() == '{"gro', "deleting a call leaves an unreadable archive and merge list as they are")
+check(S.archive_path().read_text(encoding="utf-8") == '{"keys": ["chan' and S.merges_path().read_text(encoding="utf-8") == '{"gro', "deleting a call leaves an unreadable archive and merge list as they are")
 check(not {"archive", "merges"} & set(S.sync_parts(["archive", "merges"])), "and they aren't sent to the other computer as empty")
 
 r14 = fresh({})
 KEPT = ("people", "names", "personas", "study", "settings", "secrets")
 for n in KEPT:
-    (r14 / f"{n}.json").write_text('{"333333333333333333": {"reads": [')      # cut off mid-write
+    (r14 / f"{n}.json").write_text('{"333333333333333333": {"reads": [', encoding="utf-8")      # cut off mid-write
 real_loop, S.PersonaBook._loop = S.PersonaBook._loop, lambda self: None
 h14 = S.Hub("m"); h14.learn_name(ME, "Al"); h14.learn_account(ME, {"u": "al"})
 S.PersonaBook(h14, None)._save()
 S.PersonaBook._loop = real_loop
 S.save_test(ME, {k: "3" for k in "OCEAS"}); S.save_settings(boost="off"); S.save_secret("other", "x")
-lost = [n for n in KEPT if not (r14 / f"{n}.json.damaged").exists() or "333333333333333333" not in (r14 / f"{n}.json.damaged").read_text()]
+lost = [n for n in KEPT if not (r14 / f"{n}.json.damaged").exists() or "333333333333333333" not in (r14 / f"{n}.json.damaged").read_text(encoding="utf-8")]
 check(not lost, f"damaged files are copied before a save replaces them (missing: {lost})")
 
 if hasattr(time, "tzset"):
@@ -434,7 +434,7 @@ check("the odd one" in files17.get(f"alex-{ME[-4:]}.md", "") and "from alex" in 
 fresh({day: [rec(1, T, "misheard"), rec(2, T + 5000, "stays")]}); told = []
 w17 = S.Writer(types.SimpleNamespace(**{**hub14.__dict__, "publish": told.append})); w17.q = queue.Queue(); S._day_cache.clear()
 w17.replace([rec(1, T, "misheard")], [(T, T + 500, "heard right"), (T + 86400000, T + 86401000, "next day")]); S._day_cache.clear()
-raw17 = [json.loads(x) for x in (S.TRANSCRIPTS / f"{day}.jsonl").read_text().splitlines()]
+raw17 = [json.loads(x) for x in (S.TRANSCRIPTS / f"{day}.jsonl").read_text(encoding="utf-8").splitlines()]
 check(texts(day) == ["heard right", "stays"] and texts("2026-11-11") == ["next day"], f"a rewrite puts each line in its own day ({texts(day)}, {texts('2026-11-11')})")
 check(raw17[-1].get("tomb") and raw17[-1].get("ch") == CH["ch"], "the note that hides the old line comes last, with its channel")
 check([(m["type"], m["ids"]) for m in told] == [("replace", ["r00000001"])], f"the page hears of it ({told})")
@@ -473,7 +473,7 @@ for name in (f"{day}.md", f"{day}.jsonl"):
     check(left == [("first", ME), ("second", ME)], f"stopped at the {name[-3:]}: the call is still whole, not half there without its people ({left})")
     check({k for e in S.sync_deletions() for k in e["keys"]} == {"r00000001", "r00000002"}, "and the deletion is known to sync already")
     S.delete_group("call", cid); S._day_cache.clear()
-    check(not S.load_day(day) and "first" not in (S.TRANSCRIPTS / f"{day}.md").read_text(), "deleting it again finishes the job")
+    check(not S.load_day(day) and "first" not in (S.TRANSCRIPTS / f"{day}.md").read_text(encoding="utf-8"), "deleting it again finishes the job")
     both_files([rec(1, T, "first"), rec(2, T + 5000, "second")])
     gone18 = {"deleted": [{"id": "e18", "at": T + 99999, "kind": "call", "key": "k", "ranges": [[T, T + 6000, CH["ch"]]], "keys": []}]}
     stopped_at(name, lambda: S.sync_import_records(gone18, "peer-test"))
@@ -483,7 +483,7 @@ for name in (f"{day}.md", f"{day}.jsonl"):
 
 # 19. a deletion logged after a line cut off by a crash is not lost with it
 fresh({day: [rec(1, T, "to go")]})
-(S.sync_dir() / "deleted.jsonl").write_text('{"id": "cut", "keys": ["r0')
+(S.sync_dir() / "deleted.jsonl").write_text('{"id": "cut", "keys": ["r0', encoding="utf-8")
 S.delete_group("call", S.day_data(day)[1][0]["id"])
 check([e["keys"] for e in S.sync_deletions()] == [["r00000001"]], "a deletion after a cut-off one is kept")
 (S.sync_dir() / "deleted.jsonl").open("a").write('{"id": "cut", "keys": ["r0')
@@ -493,7 +493,7 @@ check(any(e["id"] == "e19" for e in S.sync_deletions()), "one from the other com
 # 20. other files in the transcripts folder are not days
 fresh({day: [rec(1, T, "a line")]})
 for n in ("2026-11-10 2.md", "notes.md", "2026-13-45.jsonl", ".2026-11-10.md"):
-    (S.TRANSCRIPTS / n).write_text("**[20:00:00] X:** not a day\n")
+    (S.TRANSCRIPTS / n).write_text("**[20:00:00] X:** not a day\n", encoding="utf-8")
 try:
     check(S.all_days() == [day] and len(S.all_calls()) == 1 and S.search_all("a line")["total"] == 1, f"copies and notes there are left alone ({S.all_days()})")
 except Exception as e:
@@ -692,7 +692,7 @@ until(lambda: hub28.model_id == "granite-2b")
 check(hub28.model_id == "granite-2b" and time.time() - t28 < 3, "choosing another model works at once, not after the wait")
 
 # a delete the disk can't keep a copy of: nothing is cut, and the other computer isn't told
-fresh({day: [rec(1, T, "stays")]}); (S.TRANSCRIPTS / ".trash").write_text("in the way")
+fresh({day: [rec(1, T, "stays")]}); (S.TRANSCRIPTS / ".trash").write_text("in the way", encoding="utf-8")
 try: S.delete_group("call", S.day_data(day)[1][0]["id"])
 except OSError: pass
 S._day_cache.clear()

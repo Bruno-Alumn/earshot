@@ -34,9 +34,9 @@ async def ws(origin, host=None):
 
 root = Path(tempfile.mkdtemp()); atexit.register(shutil.rmtree, root, True)
 (root / "transcripts").mkdir()
-(root / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}))
+(root / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}), encoding="utf-8")
 (root / "transcripts").mkdir(exist_ok=True)
-(root / "transcripts" / "2026-11-10.jsonl").write_text(json.dumps({"id": "a1", "t": 1794340800000, "end": 1794340801000, "user": "100000000000000012", "speaker": "Bo", "text": "hello", "ch": "900000000000000001"}) + "\n")
+(root / "transcripts" / "2026-11-10.jsonl").write_text(json.dumps({"id": "a1", "t": 1794340800000, "end": 1794340801000, "user": "100000000000000012", "speaker": "Bo", "text": "hello", "ch": "900000000000000001"}) + "\n", encoding="utf-8")
 env = dict(os.environ, HF_HUB_OFFLINE="1", HF_HOME=str(root / "hf"), HF_HUB_CACHE=str(root / "hf"), PYTHONUTF8="1", PYTHONUNBUFFERED="1")
 srv = subprocess.Popen([sys.executable, SERVER, "--port", str(PORT), "--out", str(root / "transcripts")],
                        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")

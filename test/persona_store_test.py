@@ -125,7 +125,7 @@ due = book._due()
 check(due == B, f"after John, Gator is still due ({due})")
 book._read(B)
 check(book._due() is None, "nobody due once both have a read")
-saved = json.loads((root / "personas.json").read_text())
+saved = json.loads((root / "personas.json").read_text(encoding="utf-8"))
 check(set(saved) == {A, B}, "both reads saved in personas.json")
 book2 = S.PersonaBook(hub, Reader())
 check(len(book2.view(A)["reads"]) == 1, "reads survive a restart")
@@ -239,7 +239,7 @@ anthropic.Anthropic = real_cls
 # deleting lines drops reads that may have used them
 before_reads = len(book.view(A)["reads"])
 book.forget({A: 0})
-check(book.view(A)["reads"] == [] and A not in json.loads((root / "personas.json").read_text()), f"deleting John's lines forgets his reads ({before_reads} -> 0)")
+check(book.view(A)["reads"] == [] and A not in json.loads((root / "personas.json").read_text(encoding="utf-8")), f"deleting John's lines forgets his reads ({before_reads} -> 0)")
 book.forget({B: 10**15})
 check(len(book.view(B)["reads"]) == 1, "reads made before the deleted lines stay")
 
@@ -256,7 +256,7 @@ check("Voice 2" in ex[0] and "  · Ann: same channel talk" in ex and not any("Ga
 old = {"at": 1, "lines": 300, "used": 120, "method": "codebook-4", "name": "Old", "text": "",
        "tagged": {c: ([1, 2, 3, 4, 5, 6] if c == "HELP" else []) for c in S.CODEBOOK},
        "data": {"summary": "Old is helpful.", "n": 50, "talkRatio": 1.2, "signals": [], "big5": [], "agreement": 0.7}}
-(root / "personas.json").write_text(json.dumps({"999999999999999999": {"reads": [old]}}))
+(root / "personas.json").write_text(json.dumps({"999999999999999999": {"reads": [old]}}), encoding="utf-8")
 book3 = S.PersonaBook(hub, Reader())
 r3 = book3.data["999999999999999999"]["reads"][0]
 check(r3["method"] == S.READ_METHOD and r3["data"]["rescoredFrom"] in ("codebook-4", "codebook-5") and r3["data"]["summary"] == "Old is helpful." and r3["data"]["agreement"] == 0.7,
@@ -299,10 +299,10 @@ S.PERSONA_BOOK = None
 
 # the key never goes into settings.json
 S.save_secret("anthropicKey", "sk-ant-xyz")
-check("sk-ant" not in (root / "settings.json").read_text() and json.loads((root / "secrets.json").read_text())["anthropicKey"] == "sk-ant-xyz", "key kept in secrets.json, not settings")
+check("sk-ant" not in (root / "settings.json").read_text(encoding="utf-8") and json.loads((root / "secrets.json").read_text(encoding="utf-8"))["anthropicKey"] == "sk-ant-xyz", "key kept in secrets.json, not settings")
 check(oct((root / "secrets.json").stat().st_mode)[-3:] == "600", "secrets.json readable by this user only")
 S.save_secret("anthropicKey", None)
-check("anthropicKey" not in json.loads((root / "secrets.json").read_text()), "key removed")
+check("anthropicKey" not in json.loads((root / "secrets.json").read_text(encoding="utf-8")), "key removed")
 
 print("\n" + ("All passed." if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)

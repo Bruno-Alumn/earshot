@@ -29,7 +29,7 @@ def mdl(r):
     return f"**[{dt.datetime.fromtimestamp(r['t'] / 1000):%H:%M:%S}] {r['speaker']} \u00b7 {r['chName']}:** {r['text']}\n\n"
 def fresh(days=None, md=True):
     S.TRANSCRIPTS = Path(tempfile.mkdtemp()) / "transcripts"; S.TRANSCRIPTS.mkdir()
-    (S.TRANSCRIPTS.parent / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}))
+    (S.TRANSCRIPTS.parent / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}), encoding="utf-8")
     for d, rs in (days or {}).items():
         JL(d).write_text("".join(json.dumps(r) + "\n" for r in rs), encoding="utf-8")
         if md:
@@ -208,7 +208,7 @@ check(n > 1 and not bad, f"a line already in the .md isn't put there twice by a 
 def other(code):
     p = subprocess.Popen([sys.executable, "-c", code]); import psutil; return p, [p.pid, psutil.Process(p.pid).create_time()]
 def left_by(run):
-    fresh(); w = writer(waits=True); w.write(T, 1.0, ME, "Alice", "still its own", WCH); d = json.loads(NOTE().read_text()); NOTE().write_text(json.dumps({**d, "run": run})); return writer()
+    fresh(); w = writer(waits=True); w.write(T, 1.0, ME, "Alice", "still its own", WCH); d = json.loads(NOTE().read_text(encoding="utf-8")); NOTE().write_text(json.dumps({**d, "run": run}), encoding="utf-8"); return writer()
 p, run = other("import time; time.sleep(60)")
 w = left_by(run); n = w.recover_md(wait=.3); check(n == 0 and said() == [] and NOTE().exists(), f"a server that is still running keeps its lines ({said()})")
 w = left_by([run[0], run[1] - 1000]); check(w.recover_md(wait=.3) == 1, "a later program with the same number is not that server"); p.kill(); p.wait()
@@ -220,10 +220,10 @@ fresh(); w = writer(waits=True); w.write(T, 1.0, ME, "Alice", "deleted later", W
 first = S.day_data(DAY)[1][-1]["id"]; first = min((c for c in S.day_data(DAY)[1]), key=lambda c: c["start"])["id"]
 S.delete_group("call", first); restart(); check(said() == ["stays"], f"a line deleted before it reached the .md isn't added ({said()})")
 fresh({DAY: [rec(1, T, "cut off delete"), {**rec(2, T + 1000, "from the other computer"), "via": "p"}, rec(3, T + 2000, "mine")]}, md=False)
-NOTE().write_text(json.dumps({"lines": [[f"r0000000{i}", DAY] for i in (1, 2, 3)]})); S.sync_log_deletion("call", "k", [], ["r00000001"], {})
+NOTE().write_text(json.dumps({"lines": [[f"r0000000{i}", DAY] for i in (1, 2, 3)]}), encoding="utf-8"); S.sync_log_deletion("call", "k", [], ["r00000001"], {})
 restart(); check(said() == ["mine"], f"nor one a stopped delete already logged, nor one from the other computer ({said()})")
 for junk in ('{"lines": [1, ["x"], [5, 6], ["r00000003", "../../x"], ["r00000003", "2026-11-10"]]}', "[]", "{", '{"lines": 5}'):
-    NOTE().write_text(junk)
+    NOTE().write_text(junk, encoding="utf-8")
     try: restart()
     except Exception as e: check(False, f"a damaged list of waiting lines: {type(e).__name__} {e}")
 check(said() == ["mine"], "a damaged list of waiting lines does no harm")
@@ -274,7 +274,7 @@ fresh(two_days()); check(not refusing([], lambda: S.delete_group("channel", KEY)
 fresh(two_days()); refusing([f"{DAY}.jsonl", f"{DAY2}.jsonl"], lambda: S.delete_group("channel", KEY))
 check(any(x.endswith(".md") for x in trash()) and any(x.endswith(".jsonl") for x in trash()), f"the .md was cut and the data file wasn't: what went is still in the trash ({trash()})")
 # lines still waiting for the .md when the delete is refused
-fresh(); MD().write_text("# t\n\n" + mdl(rec(1, T - 5000, "in there")), encoding="utf-8"); JL().write_text(json.dumps(rec(1, T - 5000, "in there")) + "\n"); w = writer(waits=True); w.write(T, 1.0, ME, "Alice", "not deleted after all", WCH)
+fresh(); MD().write_text("# t\n\n" + mdl(rec(1, T - 5000, "in there")), encoding="utf-8"); JL().write_text(json.dumps(rec(1, T - 5000, "in there")) + "\n", encoding="utf-8"); w = writer(waits=True); w.write(T, 1.0, ME, "Alice", "not deleted after all", WCH)
 refusing([f"{DAY}.md"], lambda: S.delete_group("call", S.day_data(DAY)[1][0]["id"])); w.flush_md(force=True)
 check(said() == ["in there", "not deleted after all"], f"a refused delete: a line that was waiting still gets into the .md ({said()})")
 # the same from the other computer: who lost lines before it stopped is known
@@ -297,7 +297,7 @@ S.dt = types.SimpleNamespace(**{**vars(dt), "datetime": Frozen})
 try:
     for c in sorted(c["id"] for c in S.day_data(DAY)[1]): S.delete_group("call", c); S._day_cache.clear()
 finally: S.dt = real_dt
-check(len(trash()) == 4 and sorted(json.loads(p.read_text())["text"] for p in (S.TRANSCRIPTS / ".trash").glob("*.jsonl")) == ["a", "b"], f"two deletes in one second keep their own copies ({trash()})")
+check(len(trash()) == 4 and sorted(json.loads(p.read_text(encoding="utf-8"))["text"] for p in (S.TRANSCRIPTS / ".trash").glob("*.jsonl")) == ["a", "b"], f"two deletes in one second keep their own copies ({trash()})")
 # the lists can't be saved afterwards
 fresh(two_days()); cid = S.day_data(DAY)[1][0]["id"]; S.set_archived(f"call:{cid}", True); real_save = S.save_archived
 def no(keys): raise OSError("disk full")
@@ -321,7 +321,7 @@ async def send():
 early, a, b, c, hh = asyncio.run(send()); S.SEND_WAIT_S = real_wait
 check(early == 2, f"a window that doesn't read holds up no other ({early} of 2 had it)"); check(b.cut and hh.clients == [a, c], "and is let go of")
 # a person's file that can't be written is tried again
-fresh({DAY: [rec(1, T, "hi")]}); h = hub(people_dir={ME: {"username": "al"}}, username_of=lambda u: "al"); people = S.TRANSCRIPTS.parent / "people"; people.write_text("in the way")
+fresh({DAY: [rec(1, T, "hi")]}); h = hub(people_dir={ME: {"username": "al"}}, username_of=lambda u: "al"); people = S.TRANSCRIPTS.parent / "people"; people.write_text("in the way", encoding="utf-8")
 S.write_people_files(h, [ME]); check(h.people_dirty == {ME}, "a person's file that couldn't be written is on the list for the next round")
 people.unlink(); h.people_dirty = set(); S.write_people_files(h, [ME]); check(not h.people_dirty and (people / "al.md").exists(), "and one that could isn't")
 class Stop(BaseException): pass
