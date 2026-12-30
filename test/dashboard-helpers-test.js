@@ -18,8 +18,15 @@ const block = (name) => {
 };
 const src = [line('esc'), line('csvCell'), line('dayOf'), line('fileWords'), line('slug'), 'let query = "";', block('highlight'),
   'const throttles = new Map();', block('throttle'),
-  'return { esc, csvCell, dayOf, slug, fileWords, highlight, throttle, setQuery: (q) => { query = q; } };'].join('\n');
+  'const inApp = true, desk = true, appState = {}, liveCalls = () => [];', block('statusSummary'),
+  'return { statusSummary, esc, csvCell, dayOf, slug, fileWords, highlight, throttle, setQuery: (q) => { query = q; } };'].join('\n');
 const H = new Function(src)();
+
+// the server's status, in words
+const said = (st) => H.statusSummary({ ext: { connected: true, discordTab: true }, ...st }).slice(0, 2).join(' ');
+eq('status: a model that never loaded', said({ modelReady: false, modelError: 'x' }), 'bad Speech model not loaded');
+eq('status: a model that failed while in use', said({ modelReady: true, modelError: 'x' }), 'bad Speech model failed');
+eq('status: a model on its way', said({ modelReady: false }), 'warn Loading speech model');
 
 // file names: letters of any script, no invisible characters
 for (const [name, want] of [['Общий чат', 'Общий-чат'], ['雑談 1', '雑談-1'], ['Café Zoë', 'Cafe-Zoe'], ['❤️', 'call'], ['🕹️ Gaming', 'Gaming'], ['a/b\\c:d', 'abcd'], ['', 'call']]) eq('file name for ' + JSON.stringify(name), H.slug(name), want);

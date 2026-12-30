@@ -354,6 +354,11 @@ const tests = [
     await h.p.focus('#feed .who.link[tabindex="0"]'); await h.p.keyboard.press('End');
     await h.p.keyboard.press('Enter'); ok('Enter opens the person', await h.until(() => curView === 'people'));
   }),
+  () => page('a phone-width window', { recs: Array.from({ length: 6 }, (_, i) => L('w' + i, noon - 60000 + i * 900, 'line ' + i)) }, async (h) => {
+    await h.shows(6); await h.p.setViewportSize({ width: 390, height: 800 }); await h.p.waitForTimeout(300);
+    const m = await h.p.evaluate(() => { const x = (e) => Math.round(e.getBoundingClientRect().left), t = [...document.querySelectorAll('#feed .line .text')]; return { text: [...new Set(t.map((e) => x(e.parentElement)))], lines: t.length, over: document.documentElement.scrollWidth - innerWidth, q: document.querySelector('#q').getBoundingClientRect().width }; });
+    ok('phone width: every line starts at the same edge', m.lines === 6 && m.text.length === 1, m); ok('nothing sticks out, and the search field has room for its hint', m.over <= 0 && m.q > 200, m);
+  }),
   () => page('pressing the mouse on a name', { recs: Array.from({ length: 60 }, (_, i) => L('k' + i, noon - 60000 + i * 900, 'line ' + i, C1, i % 2 ? {} : { user: '100000000000000012', speaker: 'Bob' })) }, async (h) => {
     await h.shows(60); let t = noon; const more = async () => { for (let i = 0; i < 12; i++) await h.line(L('m' + t, t += 100, 'more ' + i)); await h.w(300); return h.p.evaluate(() => { const f = document.querySelector('#feed'); return f.scrollHeight - f.scrollTop - f.clientHeight; }); };
     const name = async () => { const b = await h.p.locator('#feed .who.link').last().boundingBox(); await h.p.mouse.move(b.x + 4, b.y + b.height / 2); return b; };

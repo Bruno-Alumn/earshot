@@ -169,6 +169,30 @@ if not OLD:
             fresh(); merge(first, 1, 2); sync_round(first, B if first is A else A, {"pushed": drop}); arch(first, 3); sync_round(first, B if first is A else A, {step: drop}); split(first, 1)
             ends(f"merged, broke off; archived another, broke off at '{step}'; then split: it stays split", (["3"], []), first)
 
+# ---- one computer's change arrived but its round broke off; the other takes it back
+if not OLD:
+    for what, do, undo in (("merge", lambda m: merge(m, 1, 2), lambda m: split(m, 1)), ("archive", lambda m: arch(m, 1), lambda m: arch(m, 1, False))):
+        back = []
+        for first, other in ((A, B), (B, A)):
+            for again in [None] + [(w, s) for w in (first, other) for s in STEPS]:
+                fresh(); do(first); sync_round(first, other, {"pushed": drop})
+                if again: sync_round(again[0], other if again[0] is first else first, {again[1]: drop})
+                undo(other); end = settle(first)[-1]
+                if any(x[0] or x[1] for x in end): back.append((NAME[id(first)], again and (NAME[id(again[0])], again[1]), end))
+                # and done once more afterwards, it stays
+                do(first); end = settle(other)[-1]
+                if not all(x[0] or x[1] for x in end): back.append(("done again", NAME[id(first)], again and again[1], end))
+        check(not back, f"{what} arrived in a round that broke off, taken back on the other computer: stays taken back ({len(back)} did not: {back[:1]})")
+
+    fresh(); merge(A, 1, 2); settle(); split(B, 1); sync_round(A, B, {"pulled": drop}); merge(A, 1, 2); sync_round(A, B, {"pulled": drop})
+    ends("split there, merged again here, and two rounds that never arrived: it stays merged", ([], [["1", "2"]]), A)
+
+    for what, do, undo, want in (("merge", lambda m: merge(m, 1, 2), lambda m: split(m, 1), ([], [["1", "2"]])), ("archive", lambda m: arch(m, 1), lambda m: arch(m, 1, False), (["1"], []))):
+        fresh(); do(A); sync_round(A, B, {"pushed": drop}); undo(A); sync_round(A, B, {"pushed": drop}); do(B)
+        ends(f"{what} arrived, then its undoing arrived, both in rounds that broke off; done again there: it stays", want, A)
+        fresh(); do(A); sync_round(A, B, {"pushed": drop}); undo(A); sync_round(B, A, {"pulled": drop}); do(A)
+        ends(f"{what} arrived, undone here, fetched by the other in a round that broke off; done again here: it stays", want, A)
+
 # ---- files that can't be written, or are damaged
 if not OLD:
     for part, do, want in (("archive", lambda: arch(A, 1), (["1"], [])), ("merges", lambda: merge(A, 1, 2), ([], [["1", "2"]]))):

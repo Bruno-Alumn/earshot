@@ -28,6 +28,7 @@ const AUTOJOIN_COOLDOWN = Number(process.env.CT_AUTOJOIN_COOLDOWN) || 120000; //
 const AUTOJOIN_MIN = Number(process.env.CT_AUTOJOIN_MIN) || 2;            // real people a channel needs (not counting your accounts)
 const AUTOJOIN_ALONE = Number(process.env.CT_AUTOJOIN_ALONE) || 60;         // seconds alone in a channel before moving on
 const AUTOJOIN_BLIP = Number(process.env.CT_AUTOJOIN_BLIP) || 10000;        // ms out of voice before it counts as left (Discord may be reconnecting)
+const AUTOJOIN_SETTLE = 8000;       // ms a page just loaded may still report a channel as empty: Discord fills in who is where a little later
 const AUTOJOIN_TICK = Number(process.env.CT_AUTOJOIN_TICK) || 8000;         // how often the controller re-evaluates
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -1325,6 +1326,9 @@ function autoJoinTick() {
     // in that server, and that is remembered across restarts.
     if (!connected && r.lastIn) {
       const why = classifyLeave({ lastIn: r.lastIn, navAt: r.navAt || 0 }), back = r.lastIn;
+      // Back from a reload, and its channel looks empty: too soon to tell. Look again before picking another one.
+      const o = why === 'removed' ? null : live.occ[back.channelId];
+      if (o && !(o.count >= AUTOJOIN_MIN) && r.pageAt && r.statusAt - r.pageAt < AUTOJOIN_SETTLE) continue;
       r.lastIn = null;
       if (why === 'removed') {
         stopAfterLeaving(a, r, back, live.directory, now);

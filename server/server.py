@@ -944,6 +944,17 @@ def _deleted_stretches() -> list:
     return [x for e in sync_deletions() for x in e.get("ranges") or [] if isinstance(x, list) and len(x) == 3 and num(x[0]) and num(x[1])]
 
 
+def load_problem(mid: str, e: BaseException, again: bool = False) -> str:
+    """Why a speech model didn't load, in words for Settings."""
+    kinds = {c.__name__ for c in type(e).__mro__}
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    if isinstance(code, int) and 400 <= code < 500:
+        return f"{mid}: the download site refused the speech model (error {code}). Pick another model, or try again later."
+    if kinds & {"LocalEntryNotFoundError", "OfflineModeIsEnabled", "HfHubHTTPError", "ConnectionError", "ConnectError", "ConnectTimeout", "ReadTimeout", "Timeout"} or "cached snapshot" in str(e):
+        return f"{mid}: couldn't download the speech model. Check your internet connection." + (" Earshot keeps trying." if again else "")
+    return f"{mid}: {str(e)[:200]}"
+
+
 def in_deleted_call(t: float, ch) -> bool:
     """Was this said in a call that was deleted since? Its first or last words can lie outside the
     deleted stretch, if they had no line yet."""
@@ -5139,7 +5150,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                     new_run(np.zeros(SR, dtype=np.float32))  # warm up
                 except Exception as e:
                     print("model load failed:", e, flush=True)
-                    hub.model_error = f"{mid}: {str(e)[:200]}"
+                    hub.model_error = load_problem(mid, e, again=current is None)
                     if current is None:            # nothing loaded yet: try again in a while (a download can come back)
                         hub.loading = None
                         new_run = None
@@ -5194,7 +5205,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                             else:
                                 loader.update(done=True, run=load_engine(tg[1], tg[2], lg), target=tg, lang=lg)
                         except Exception as e:
-                            loader.update(done=True, error=f"{tg[0]}: {str(e)[:200]}", target=tg)
+                            loader.update(done=True, error=load_problem(tg[0], e), target=tg)
                     threading.Thread(target=load_refine, daemon=True).start()
                 elif loader.get("done"):
                     if loader.get("error"):
@@ -5214,7 +5225,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                                 hub.model_error = None                     # (it works again)
                             print("Rewrite pass ready.", flush=True)
                         except Exception as e:
-                            hub.model_error = f"{target[0]}: {str(e)[:200]}"; hub.want_refine = None
+                            hub.model_error = load_problem(target[0], e); hub.want_refine = None
                     loader.clear(); hub.refine_loading = None
             elif loader and loader.get("target") != target:
                 loader.clear(); hub.refine_loading = None      # turned off again while it was loading
@@ -5499,8 +5510,10 @@ _SERVED: dict[str, dict] = {}
 def sync_serve_parts(names: list[str], peer: str) -> dict:
     """sync_parts for the other computer."""
     with JSONL_LOCK:
-        out = sync_parts(names)
-        for k in (_read_json(_base_file(peer), {}) or {}).get("reset", []):
+        out, base = sync_parts(names), _read_json(_base_file(peer), {}) or {}
+        # how many times each list has arrived here: if a round broke off right after they did, only this side knows
+        out["pushes"] = base.get("pushes") or {}
+        for k in base.get("reset", []):
             out.pop(k, None)                     # started over here: theirs comes in first (see keep_damaged)
         _SERVED[peer] = {k: out[k] for k in ("merges", "archive") if k in out}
     return out
@@ -5935,7 +5948,7 @@ def _drop_pending_base(peer: str, names):
     left = _read_json(p, None)
     if isinstance(left, dict):
         left = {k: v for k, v in left.items() if k not in names}
-        if set(left) - {"theirs", "round"}:
+        if set(left) - {"theirs", "round", "pushes"}:
             _write_json(p, left)
         else:
             p.unlink(missing_ok=True)
@@ -5971,9 +5984,16 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
     # `pending`), or the other one did and got as far as asking for this one's lists (`served`).
     broke = {} if mode == "push" else {k: (v, None) for k, v in served.items()}
     broke.update({k: (v, (pending.get("theirs") or {}).get(k)) for k, v in pending.items() if k in ("merges", "archive")})
+    handed_out = dict(served)
     if mode != "push":
         served = {}
-    newbase, seen = {}, {}
+    newbase, seen, worked_out = {}, {}, {}
+    pushes = parts.get("pushes") if mode != "push" and isinstance(parts.get("pushes"), dict) else None
+    handed_out = {} if pushes is None else handed_out       # (an older version there doesn't count them: as before)
+    whole = lambda n: n if isinstance(n, int) else 0
+    def landed(k):                                    # did this computer's last list get there before that round broke off? None: can't tell
+        old = (pending.get("pushes") or {}).get(k)
+        return None if pushes is None or old is None or k not in pending else whole(pushes.get(k, 0)) > whole(old)
     with one_part("people"):
         if isinstance(parts.get("people"), dict) and HUB:
             merged, changed = sync.merge_people(HUB.people_dir, parts["people"])
@@ -6020,6 +6040,10 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                     fz = lambda gs: {frozenset(g) for g in gs}
                     then, their = broke["merges"]
                     was = (fz(was) if "merges" in served else set()) | sync.agreed_base(fz(was), fz(norm(then)), fz(theirs if their is None else norm(their)), fz(theirs))
+                    if landed("merges"): was = fz(norm(pending["merges"]))
+                    if "merges" in handed_out and "merges" in pending:
+                        was = sync.agreed_base(was, fz(norm(handed_out["merges"])), fz(theirs), fz(theirs))
+                    worked_out["merges"] = sorted(map(sorted, was))
                 seen["merges"] = theirs
                 groups = sync.merge_groups3(was, mine, theirs)
                 if sorted(map(sorted, groups)) != sorted(map(sorted, [g for g in mine if len(set(g)) >= 2])):
@@ -6033,6 +6057,10 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                 if "archive" in broke:
                     then, their = broke["archive"]
                     was = (was if "archive" in served else set()) | sync.agreed_base(was, norm_keys(then), theirs if their is None else norm_keys(their), theirs)
+                    if landed("archive"): was = norm_keys(pending["archive"])
+                    if "archive" in handed_out and "archive" in pending:
+                        was = sync.agreed_base(was, norm_keys(handed_out["archive"]), theirs, theirs)
+                    worked_out["archive"] = sorted(was)
                 seen["archive"] = sorted(theirs)
                 keys = sync.merge_set3(was, norm_keys(archived_keys()), theirs)
                 if keys != archived_keys():
@@ -6061,15 +6089,19 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
             if HUB.presence.set_peer(peer, [r for r in parts["presence"] if presence_ok(r)]):
                 out["presence"] = len(parts["presence"])
     reset = [k for k in base.get("reset", []) if k not in newbase]
-    if reset != base.get("reset", []):               # put together with theirs: this list can be handed out again
-        base["reset"] = reset
+    if reset != base.get("reset", []) or (worked_out and pushes is not None):
+        base["reset"] = reset                         # put together with theirs: this list can be handed out again
+        base.update(worked_out if pushes is not None else {})                       # what both held before this round, if the last one left that open
         _write_json(_base_file(peer), base)
     if mode == "push":
         if newbase:
-            base.update(newbase); _write_json(_base_file(peer), base)
+            base.update(newbase)
+            base["pushes"] = {**(base.get("pushes") or {}), **{k: (base.get("pushes") or {}).get(k, 0) + 1 for k in newbase}}
+            _write_json(_base_file(peer), base)
             _drop_pending_base(peer, newbase)
     elif newbase or pending.get("round"):
-        _write_json(_base_file(peer, pending=True), {**pending, **newbase, "round": list(newbase), "theirs": {**(pending.get("theirs") or {}), **seen}})
+        _write_json(_base_file(peer, pending=True), {**pending, **newbase, "round": list(newbase), "theirs": {**(pending.get("theirs") or {}), **seen},
+                                                        "pushes": {**(pending.get("pushes") or {}), **({k: pushes.get(k, 0) for k in newbase} if pushes is not None else {})}})
     return out
 
 

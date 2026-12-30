@@ -23,8 +23,8 @@ const [PORT] = require('./ports')();
 
   await page.click('#rail [data-view="study"]');
   await page.waitForSelector('.ifind li', { timeout: 30000 });
-  const ov = await page.evaluate(() => ({ h: $('#view-study h1').textContent, finds: document.querySelectorAll('.ifind li').length, tiles: document.querySelectorAll('.itile').length, charts: document.querySelectorAll('#view-study .ichart').length, chans: document.querySelectorAll('#view-study .stable tr').length }));
-  ok(ov.h === 'Overview' && ov.finds >= 6 && ov.tiles === 5 && ov.charts >= 2, `overview: ${ov.finds} findings, ${ov.tiles} tiles, ${ov.charts} charts`);
+  const ov = await page.evaluate(() => ({ h: $('#view-study h1').textContent, finds: document.querySelectorAll('.ifind li').length, asked: [...document.querySelectorAll('.itile')].some((t) => /Questions/.test(t.textContent)), tiles: document.querySelectorAll('.itile').length, charts: document.querySelectorAll('#view-study .ichart').length, chans: document.querySelectorAll('#view-study .stable tr').length }));
+  ok(ov.h === 'Overview' && ov.finds >= 6 && ov.asked === api.totals.questions > 0 && ov.tiles === (ov.asked ? 5 : 4) && ov.charts >= 2, `overview: ${ov.finds} findings, ${ov.tiles} tiles, ${ov.charts} charts`);
   await page.screenshot({ path: path.join(SCRATCH, 'ins-overview.png'), fullPage: true });
 
   // a server filter narrows it

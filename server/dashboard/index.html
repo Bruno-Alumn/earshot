@@ -852,8 +852,10 @@ body.compact .kpi .sub { display: none; }
   .kpi .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 @media (max-width: 640px) {
-  body:not(.compact) .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  body:not(.compact) .kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  body:not(.compact) .kpi { grid-column: span 2; }
   body:not(.compact) .kpi:nth-child(4) { border-left: 0; }
+  body:not(.compact) .kpi:nth-child(n+4) { grid-column: span 3; }
   body:not(.compact) .kpi:nth-child(n+4) { border-top: 1px solid var(--border); }
 }
 @media (max-height: 640px) { .kpi .sub { display: none; } }
@@ -1079,8 +1081,22 @@ body.compact .bar-row .read .rl-long { display: none; } body.compact .bar-row .r
 .fold { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; font: inherit; font-size: 11.5px; text-align: left; color: var(--text-muted); background: transparent; border: 0; border-radius: 4px; padding: 4px 10px; margin-bottom: 2px; cursor: pointer; }
 .fold:hover { background: var(--surface-2); color: var(--text-primary); }
 .calls .fold { margin-left: 18px; width: calc(100% - 18px); }
-/* transcript: on a phone-width window, a follow-on line gives its empty time column to the text */
-@media (max-width: 640px) { .line.cont { grid-template-columns: minmax(0, 1fr); } .line.cont .time { display: none; } }
+/* transcript: on a phone-width window the time goes above the line, so all text starts at the same edge and gets the full width */
+@media (max-width: 640px) {
+  .line { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .line.cont .time { display: none; }
+  .c-feed .head { flex-wrap: wrap; }
+  .c-feed .head #export { margin-left: auto; }
+  .srow:has(> select) { flex-wrap: wrap; }              /* a menu goes under its text instead of squeezing it */
+  .srow:has(> select) > span { flex: 1 1 100%; }
+  .srow:has(> select) > select { max-width: 100%; }
+  .c-feed .head input[type=search] { order: 3; flex: 1 1 100%; }
+}
+#q { width: 190px; }
+.pd-lines-h input { font-weight: 400; text-transform: none; letter-spacing: 0; }
+/* four resource tiles in a narrow card: two and two, not three and one */
+.c-res { container-type: inline-size; }
+@container (max-width: 520px) { .res:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* ---------- contrast, dialogs and one button style */
 /* text in the accent or red colour, and white on a red fill, pass 4.5:1 in both themes */
 .rail button.on, #customize.on, body.compact #toggle-compact, .mrow i, .card .head .zoomed { color: var(--accent-text); }
@@ -1177,7 +1193,7 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
 
   <section class="main" id="layout">
     <div class="card c-feed" data-panel="transcript" data-title="Transcript">
-      <div class="head"><h2><span class="live-dot" id="livedot"></span>Transcript</h2><span class="meta" id="feedmeta"></span><input type="search" id="q" placeholder="Search this channel…" aria-label="Search this channel" style="height:26px;width:150px;font-size:12px"><button class="iconbtn" id="export" style="height:26px;font-size:12px" title="Save this channel's log as a file, or copy it as text">Save as file…</button></div>
+      <div class="head"><h2>Transcript<span class="live-dot" id="livedot"></span></h2><span class="meta" id="feedmeta"></span><input type="search" id="q" placeholder="Search this channel…" aria-label="Search this channel" style="height:26px;font-size:12px"><button class="iconbtn" id="export" style="height:26px;font-size:12px" title="Save this channel's log as a file, or copy it as text">Save as file…</button></div>
       <div class="feed" id="feed" tabindex="0"><div class="empty">Waiting for someone to speak…</div></div>
       <button class="jump" id="jump">↓ New lines</button>
     </div>
@@ -2062,7 +2078,7 @@ function statusSummary(st) {
   const lost = accts.filter((a) => a.audioLost), deaf = accts.filter((a) => a.inCall && a.deafened);
   if (!e.connected) return ['bad', 'Discord not connected', desk ? 'The Discord window isn\'t connected yet.' : 'Open the Earshot app. It runs Discord for Earshot.'];
   if (lost.length) return ['bad', 'No call audio', `Discord can't decrypt the call in ${who(lost)}'s window, so nothing is being transcribed. Leave the voice channel and join it again.`];
-  if (st.modelError) return ['bad', 'Speech model failed', st.modelError];
+  if (st.modelError) return ['bad', st.modelReady ? 'Speech model failed' : 'Speech model not loaded', st.modelError + (st.modelReady ? '' : ' New lines wait until it loads.')];
   if (deaf.length) return ['warn', deaf.length > 1 ? `${deaf.length} accounts deafened` : 'Deafened in Discord', `${who(deaf)} ${deaf.length > 1 ? 'are' : 'is'} deafened, so nothing is heard. Undeafen in the Discord window.`];
   if (appState.paused || e.paused) return ['warn', 'Paused', 'Nothing is being transcribed until you resume.'];
   if (!st.modelReady || st.modelLoading) return ['warn', 'Loading speech model', 'New lines wait and are transcribed once it\'s ready.'];
@@ -2266,6 +2282,7 @@ function modelsHtml(where) {
       <input type="radio" name="mlive-${where}" data-mlive="${esc(m.id)}" ${on ? 'checked' : ''} ${busy ? 'disabled' : ''}></label>`;
   }).join('');
   const status = busy ? `Loading ${esc(busy)}… new lines wait and are transcribed once it's ready.`
+    : !st.modelReady ? (st.modelError ? `${esc(liveName)} isn't running. New lines wait until it is.` : `Loading ${esc(liveName)}…`)
     : `Running ${esc(liveName)}${rewrite ? ', and 2B rewrites each line' : ''} · ${st.res?.speed ? 'now ' + Math.round(st.res.speed) + '× real time' : 'idle'}`;
   const rw = canRewrite ? `<label class="srow mrw"><span><b>Rewrite each line with 2B a few seconds later</b>
       <small>${live === M2B ? '2B already writes the lines live. Pick 470M as the live model to use this.' : 'More accurate. Needs about 9 GB of memory.' + (rewrite && st.refined ? ` ${st.refined.toLocaleString()} lines rewritten so far.` : '')}</small></span>
@@ -4299,7 +4316,7 @@ function insHeat(I) {
     r.h.forEach((v, h) => { g += `<rect x="${L + h * cw + 1}" y="${yy}" width="${cw - 2}" height="${ch}" rx="3" class="icell${v ? '' : ' zero'}" style="${v ? `fill-opacity:${(0.12 + 0.88 * v / max).toFixed(2)}` : ''}" data-tip="${esc(`${fmtDay(new Date(r.day + 'T12:00'))}, ${hourName(h)}: ${iPlural(v, 'line')}`)}"/>`; });
   });
   for (let h = 0; h < 24; h += 3) g += `<text x="${L + h * cw + cw / 2}" y="${H - 4}" class="sx" text-anchor="middle">${esc(hourName(h))}</text>`;
-  return `<h2 class="sh2">Day by hour <small>darker is busier${I.heat.length > 14 ? ' · the last 14 days' : ''}</small></h2><svg viewBox="0 0 ${W} ${H}" class="ichart" role="img" aria-label="Lines by day and hour">${g}</svg>`;
+  return `<h2 class="sh2">Day by hour <small>stronger color is busier${I.heat.length > 14 ? ' · the last 14 days' : ''}</small></h2><svg viewBox="0 0 ${W} ${H}" class="ichart" role="img" aria-label="Lines by day and hour">${g}</svg>`;
 }
 
 function insOverview(I) {
@@ -4309,7 +4326,7 @@ function insOverview(I) {
   const f = insFindings(I);
   const days = I.days.length > 1 ? `<h2 class="sh2">Lines per day</h2>${insBars(I.days.map((d) => d.lines), I.days.map((d, i) => I.days.length <= 14 || i % Math.ceil(I.days.length / 10) === 0 ? fmtDay(new Date(d.day + 'T12:00')) : ''), I.days.map((d) => `${fmtDay(new Date(d.day + 'T12:00'))}: ${iPlural(d.lines, 'line')}, ${iPlural(d.words, 'word')}, ${iPlural(d.people, 'person', 'people')}`))}` : '';
   return `${insControls(I)}
-    <div class="sgrid itiles">${tile('Talking', `${T.hours}h`, `over ${iPlural(T.calls, 'call')}`)}${tile('Lines', nf(T.lines), `${nf(T.words)} words`)}${tile('People', nf(T.people), `in ${iPlural(T.channels, 'channel')}`)}${tile('Different words', nf(T.vocab))}${tile('Questions', nf(T.questions), T.questions ? `${iPct(T.answered, T.questions)}% answered` : '')}</div>
+    <div class="sgrid itiles">${tile('Talking', `${T.hours}h`, `over ${iPlural(T.calls, 'call')}`)}${tile('Lines', nf(T.lines), `${nf(T.words)} words`)}${tile('People', nf(T.people), `in ${iPlural(T.channels, 'channel')}`)}${tile('Different words', nf(T.vocab))}${T.questions ? tile('Questions', nf(T.questions), `${iPct(T.answered, T.questions)}% answered`) : ''}</div>
     ${f.length ? `<h2 class="sh2">What stands out</h2><ul class="ifind">${f.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
     ${days}
     <h2 class="sh2">Time of day <small>lines said in each hour</small></h2>${insBars(I.hours, I.hours.map((_, h) => h % 3 ? '' : hourName(h)), I.hours.map((v, h) => `${hourName(h)}: ${iPlural(v, 'line')}`))}

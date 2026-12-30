@@ -22,7 +22,7 @@ function world({ here = null } = {}) {
   const r = { win: w, wsOpen: true, capturing: true, statusAt: now, status: { me: { id: '1' }, occ: [{ id: CH, count: 3, limit: 0 }] } };
   const c = { ...require('../app/desktop/autojoin'), console: { log() {} }, setTimeout: quick, Date, JSON, Map, Set, Math, Object, Promise, URL, sleep: (ms) => new Promise((f) => quick(f, ms)),
     rt: new Map([['l1', r]]), R: () => r, winOf: () => w, accounts: [a], settings: { autoJoin: true }, paused: false, proxiesReady: true, channelFlags: { [CH]: { auto: true } },
-    AUTOJOIN_MIN: 1, AUTOJOIN_ALONE: 60, AUTOJOIN_IDLE: 300, AUTOJOIN_COOLDOWN: 60000, AUTOJOIN_BLIP: 10000, saved: 0,
+    AUTOJOIN_MIN: 1, AUTOJOIN_ALONE: 60, AUTOJOIN_IDLE: 300, AUTOJOIN_COOLDOWN: 60000, AUTOJOIN_BLIP: 10000, AUTOJOIN_SETTLE: 8000, saved: 0,
     nameOf: () => 'Listener', clearJoinHint() {}, sendWatchList() {}, broadcast() {}, createDiscord() {}, discordUrl: (_a, p) => 'https://discord.com' + p,
     occOf: (s) => Object.fromEntries((s.occ || []).map((o) => [o.id, o])) };
   c.appSettings = () => c.settings; c.saveAutoStops = () => { c.saved++; };
@@ -92,6 +92,20 @@ function pageMessages() {
   x.r.capturing = false; x.on['ct:audio']({}, { pcm, user: '1' });
   ok('sound is sent on, but not from an account that isn\'t transcribing', heard === 1 && x.sent.length === 1, [heard, x.sent.length]); x.sent.length = 0; x.r.capturing = true;
   ok('sound that isn\'t sound is not sent on', odd('ct:audio', { pcm: 9e9, user: '1' }, { pcm: 'x', user: '1' }) && !x.sent.length, x.sent.length);
+}
+async function reloadedEmpty() {
+  const x = world(), now = Date.now(), seen = (n, pageAgo) => Object.assign(x.r, { statusAt: Date.now(), pageAt: Date.now() - pageAgo, navAt: Date.now() - pageAgo, status: { me: { id: '1' }, occ: [{ id: CH, count: n, limit: 0 }, { id: OTHER, count: 5, limit: 0 }] } });
+  x.c.channelFlags[OTHER] = { auto: true }; x.r.lastIn = { channelId: CH, guildId: G, at: now - 20000 };
+  seen(0, 3000); x.c.tick(); await settle();
+  ok('just reloaded and its channel looks empty: waits instead of going elsewhere', !x.w.loads.length && !!x.r.lastIn, x.w.loads);
+  seen(3, 7000); x.c.tick(); await settle();
+  ok('then goes back to that channel, not to a fuller one', x.w.loads.length === 1 && x.w.loads[0].endsWith(CH), x.w.loads);
+  const y = world(); y.c.channelFlags[OTHER] = { auto: true };
+  Object.assign(y.r, { lastIn: { channelId: CH, guildId: G, at: now - 30000 }, statusAt: Date.now(), pageAt: Date.now() - 9000, navAt: Date.now() - 9000, status: { me: { id: '1' }, occ: [{ id: CH, count: 0, limit: 0 }, { id: OTHER, count: 5, limit: 0 }] } });
+  y.c.tick(); await settle();
+  ok('really empty: picks another one', y.w.loads.length === 1 && y.w.loads[0].endsWith(OTHER), y.w.loads);
+  const z = world(); Object.assign(z.r, { lastIn: { channelId: CH, guildId: G, at: now - 20000, outAt: now - 19000 }, statusAt: Date.now(), pageAt: Date.now() - 1000, navAt: Date.now() - 1000, status: { me: { id: '1' }, occ: [{ id: CH, count: 0, limit: 0 }] } });
+  z.c.tick(); await settle(); ok('a kick is never put off by that', !!z.r.autoStop?.[G], z.r.autoStop);
 }
 function kickedThenReloaded() {
   const { classifyLeave } = require('../app/desktop/autojoin');
@@ -256,10 +270,10 @@ function stops() {
 async function restart() {
   const said = []; let owner = null, n = 0;                        // the process holding the port
   const c = { console: { log() {} }, setTimeout: quick, process: { env: {}, pid: 1 }, fs: { openSync: () => 1, closeSync() {}, existsSync: () => true }, path, LOG: 'x', SERVER_DIR: '/s', PORT: 1,
-    TEST: false, IS_WIN: false, quitting: false, stoppedByUser: false, stopping: null, updating: false, server: null, splash: (t) => said.push(t), showDashboard() {}, updateTray() {}, killTree: async () => {},
+    TEST: false, IS_WIN: false, quitting: false, stoppedByUser: false, stopping: null, updating: false, server: null, splash: (t) => said.push(t), showDashboard() {}, updateTray() {}, killTree: async () => { const p = c.now(); if (owner === p) owner = null; if (p && p.exitCode === null) { p.exitCode = 1; p.emit('exit', 1); } },
     sleep: (ms) => new Promise((f) => quick(f, ms)), serverUp: async () => !!owner, listeningPids: async () => [],
     request: async () => { const p = owner; quick(() => { if (owner === p) owner = null; if (p) { p.exitCode = 0; p.emit('exit', 0); } }, 700); },
-    spawn: () => { const p = Object.assign(new EventEmitter(), { pid: ++n, exitCode: null }); quick(() => { if (owner) { p.exitCode = 1; p.emit('exit', 1); } else owner = p; }, 300); return p; } };
+    spawn: () => { const p = Object.assign(new EventEmitter(), { pid: ++n, exitCode: null }); quick(() => { if (p.exitCode !== null) return; if (owner) { p.exitCode = 1; p.emit('exit', 1); } else owner = p; }, 300); return p; } };
   vm.createContext(c); vm.runInContext(cut('function serverPython', '// ----------------------------------------------------------------- accounts') + '\nthis.start = startServer; this.again = restartServer; this.stop = stopServer; this.now = () => server; this.upd = (v) => { updating = v; };', c);
   const settled = async (f) => { for (let i = 0; i < 300 && !f(); i++) await sleep(20); await sleep(100); };
   await c.start(); c.again(); await sleep(200 / SPEED); c.again(); await sleep(6000 / SPEED); await settled(() => owner && c.now()?.pid === owner.pid);
@@ -410,7 +424,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, quitting, kickedWhileMoving, closing, refusedLogin, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, closing, refusedLogin, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

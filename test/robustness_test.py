@@ -588,6 +588,12 @@ for i in range(5):
     q25.put((1000.0 * i, np.zeros(S.SR + 1, np.float32), "Alice", ME, None, [(0, 1000.0 * i)]))
 until(lambda: len(w25.lines) >= 5)
 check(len(loads) == 2 and sorted(l[0] for l in w25.lines) == [1000.0 * i for i in range(5)], f"nothing said meanwhile is lost ({len(loads)} loads, {len(w25.lines)} lines)")
+class LocalEntryNotFoundError(OSError): pass
+said = S.load_problem("granite-470m", LocalEntryNotFoundError("Cannot find an appropriate cached snapshot folder; set 'HF_HUB_OFFLINE=0'"), again=True)
+check("internet" in said and "keeps trying" in said and "HF_HUB" not in said and "snapshot" not in said, f"a model that can't be downloaded: said in words ({said})")
+refused = type("HfHubHTTPError", (Exception,), {})("Unauthorized"); refused.response = types.SimpleNamespace(status_code=401)
+check("401" in S.load_problem("granite-2b", refused) and "internet" not in S.load_problem("granite-2b", refused), "a refused download doesn't blame the connection")
+check("out of memory" in S.load_problem("granite-2b", RuntimeError("out of memory")), "any other reason is passed on")
 check(hub25.model_ready and hub25.model_error is None, "and the error goes away once it works")
 loads.clear(); bad = [0]
 def one_bad(engine, repo, language):
