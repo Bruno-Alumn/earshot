@@ -6,13 +6,14 @@ names, voice channel), and checks the transcript.
 
   python test/server_e2e.py [--engine onnx|mlx|torch|auto]
 """
-import argparse, asyncio, base64, json, os, re, subprocess, sys, tempfile, time, urllib.request, urllib.parse
+import argparse, asyncio, base64, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request, urllib.parse
 from pathlib import Path
 import numpy as np, soundfile as sf, websockets
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-PORT = 8799
+with socket.socket() as _s:      # any free port, so suites can run side by side
+    _s.bind(("127.0.0.1", 0)); PORT = _s.getsockname()[1]
 SPEAKERS = [  # id, name, clip, start (s), words that must be heard
     ("111111111111111111", "Alice", "a.wav", 0.5, ["model", "fast", "documents"]),
     ("222222222222222222", "Bob", "b.wav", 1.5, ["pricing", "week", "switch"]),
@@ -47,7 +48,9 @@ async def feed():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--engine", default="onnx")
+    # ONNX by default (CI installs it everywhere); on a Mac without it, the engine the server would pick
+    import importlib.util
+    ap.add_argument("--engine", default="onnx" if importlib.util.find_spec("onnx_asr") else "auto")
     ap.add_argument("--switch-to", default=None, help="model id to switch to (live) before feeding audio")
     ap.add_argument("--models", default=None, help="e.g. granite-470m,granite-2b: both on = 470M live + 2B rewrite")
     args = ap.parse_args()

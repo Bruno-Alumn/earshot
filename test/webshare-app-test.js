@@ -8,7 +8,7 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const SCRATCH = path.resolve(process.argv[2] || fs.mkdtempSync(path.join(require('os').tmpdir(), 'ct-ws-')));
 fs.mkdirSync(SCRATCH, { recursive: true });
 const DESKTOP = path.join(__dirname, '..', 'app', 'desktop');
-const PORT = 8781, API = 8797;
+const [PORT, API, SITE] = require('./ports')(3);
 const exe = process.env.EXE || (process.platform === 'darwin'
   ? path.join(DESKTOP, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
   : path.join(DESKTOP, 'node_modules', 'electron', 'dist', 'electron.exe'));
@@ -37,6 +37,9 @@ const api = http.createServer((req, res) => {
   res.end(JSON.stringify({ count: PROXIES.length, next, previous: null, results }));
 }).listen(API);
 
+// A blank page for the call window (Playwright can hang on a window whose address refuses to connect).
+const blank = http.createServer((_q, r) => { r.setHeader('content-type', 'text/html'); r.end('<title>Discord</title>'); }).listen(SITE, '127.0.0.1');
+blank.unref();
 (async () => {
   const ud = path.join(SCRATCH, 'userdata-ws');
   fs.rmSync(ud, { recursive: true, force: true }); fs.mkdirSync(ud, { recursive: true });
@@ -44,9 +47,9 @@ const api = http.createServer((req, res) => {
     { id: 'main', role: 'main', partition: 'persist:wst-main' },
     { id: 'l1', role: 'listener', partition: 'persist:wst-l1', muted: true },
   ]));
-  const app = await electron.launch({ executablePath: exe, args: [DESKTOP], timeout: 120000,
+  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP], timeout: 120000,
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_USER_DATA: ud, CT_WEBSHARE_API: `http://127.0.0.1:${API}`,
-      CT_DISCORD_URL: 'http://127.0.0.1:59998/', CT_SERVER_ARGS: `--out ${path.join(SCRATCH, 'tx-ws')}` } });
+      CT_DISCORD_URL: `http://127.0.0.1:${SITE}/`, CT_SERVER_ARGS: `--out ${path.join(SCRATCH, 'tx-ws')}` } });
   const logs = []; app.process().stdout.on('data', (d) => logs.push(String(d))); app.process().stderr.on('data', (d) => logs.push(String(d)));
   let dash = null;
   for (let i = 0; i < 150 && !dash; i++) { dash = app.windows().find((w) => w.url().startsWith(`http://127.0.0.1:${PORT}`)) || null; if (!dash) await sleep(200); }

@@ -103,6 +103,7 @@ function busiestFirst(cands = []) {
 // 'removed', and auto-join stops for that account in that server.
 function classifyLeave({ lastIn = null, navAt = 0 } = {}) {
   if (!lastIn) return null;
+  if (lastIn.outAt) return 'removed';      // the page that was in it said it was out: no reload did that
   return navAt > (lastIn.at || 0) ? 'reloaded' : 'removed';
 }
 
@@ -142,4 +143,63 @@ function withLobby({ directory = [], lobby = null, flags = {}, occ = {}, selfId 
   return { directory: outDir, occ: outOcc };
 }
 
-module.exports = { guildKey, flagFor, withLobby, candidates, isIdle, connectedChannelId, isAlone, busiestFirst, classifyLeave, guildOf };
+// Out of voice so recently that it may be a blip (Discord reconnecting its voice)? Until this has
+// passed the account joins nothing at all, so waiting can never turn a kick into a rejoin.
+const justLeft = (lastIn, now, graceMs) => !!(lastIn && lastIn.outAt) && now - lastIn.outAt < graceMs;
+
+// May auto-join take an account out of the channel it sits in (to move it on)?
+// Only out of a channel it joined itself, or one flagged for auto-join in one of the
+// account's servers. A call you joined by hand in an unflagged channel, or a private
+// call (not in any server), is yours: auto-join never ends it.
+function isManaged({ directory = [], flags = {}, channelId = null, autoJoined = null } = {}) {
+  if (!channelId) return false;
+  if (autoJoined && autoJoined === channelId) return true;
+  for (const g of directory) for (const c of (g.channels || [])) {
+    if (c.id === channelId) { const f = flagFor(flags, g.id, c); return !!(f && f.auto); }
+  }
+  return false;
+}
+
+// Servers (and, when the server wasn't known, single channels as "ch:<id>") where
+// auto-join stopped after an account was taken out of voice. Leaves them out of the
+// directory the candidates are picked from.
+function withoutStops(directory = [], stops = {}) {
+  if (!stops || !Object.keys(stops).length) return directory;
+  return directory.filter((g) => !stops[g.id])
+    .map((g) => ({ ...g, channels: (g.channels || []).filter((c) => !stops['ch:' + c.id]) }));
+}
+
+// An account dropped out of voice because its own page reloaded or crashed: should it
+// go back to the channel it was in? Only to a flagged channel in one of its servers,
+// where auto-join hasn't stopped, that none of your other accounts holds, that still
+// has room, and that isn't cooling down. Returns the channel to join, or null.
+function goBackTo({ back = null, directory = [], flags = {}, stops = {}, held = false, occ = {},
+                    cooldowns = {}, now = 0, minPeople = 1 } = {}) {
+  if (!back || !back.channelId) return null;
+  const g = guildOf(directory, back.channelId);
+  if (!g) return null;                                   // not one of its servers' channels (a private call, say)
+  const gid = g.guildId;
+  if (back.guildId && back.guildId !== gid) return null;
+  if ((stops || {})[gid] || (stops || {})['ch:' + back.channelId]) return null;
+  if (!isManaged({ directory, flags, channelId: back.channelId })) return null;
+  if (held) return null;
+  if ((cooldowns[back.channelId] || 0) > now) return null;
+  const o = occ[back.channelId];                          // unknown right after a reload: it was just in there
+  if (o && (!(o.count >= minPeople) || (o.limit > 0 && o.count >= o.limit))) return null;
+  return { guildId: gid, channelId: back.channelId, name: g.name || '' };
+}
+
+// Is this page the channel auto-join set out to open? (A slower load can be replaced
+// by another navigation, or Discord can send the page elsewhere, such as /channels/@me
+// when the channel can't be opened; Join must then not be clicked there.)
+function onChannelPage(url, channelId) {
+  if (!url || !channelId) return false;
+  try {
+    const u = new URL(url);
+    const last = u.pathname.split('/').filter(Boolean).pop();
+    return last === channelId || u.searchParams.get('ch') === channelId;   // (the test harness puts it in ?ch=)
+  } catch { return false; }
+}
+
+module.exports = { guildKey, flagFor, withLobby, candidates, isIdle, connectedChannelId, isAlone, busiestFirst, classifyLeave, guildOf,
+  isManaged, justLeft, withoutStops, goBackTo, onChannelPage };

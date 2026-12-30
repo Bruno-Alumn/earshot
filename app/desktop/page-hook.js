@@ -7,7 +7,7 @@
 // chunks tagged with the user id + display name to content.js.
 (() => {
   if (window.__dtHook) return;
-  window.__dtHook = { version: 14, tracks: 0, chunks: 0, errors: [], loadedAt: document.readyState, pcs: 0, badStreamIds: [] };
+  window.__dtHook = { version: 15, tracks: 0, chunks: 0, errors: [], loadedAt: document.readyState, pcs: 0, badStreamIds: [] };
   const H = window.__dtHook;
   // Discord's end-to-end voice encryption logs this when it can't decrypt a
   // frame. A burst of them while every track is silent means the call audio is
@@ -22,7 +22,7 @@
     };
   } catch {}
   const pcs = new Set();
-  const ssrcUser = new Map();           // voice gateway op 5: ssrc -> user id
+  const ssrcUser = new Map();           // voice gateway op 5: ssrc -> { u: user id, at }
   const readers = new Map();            // track.id -> entry
   const idName = new Map();             // user id -> display name
   const lastActive = new Map();         // user id -> ms of last audible chunk
@@ -30,7 +30,7 @@
 
   // ---------------------------------------------------------------- names
   const ROW = '[class*="voiceUser"]';
-  const clean = (n) => (typeof n === 'string' ? n : '').replace(/, (Muted|Deafened|Server Muted|Server Deafened)$/i, '').trim().slice(0, 60);
+  const clean = (n) => (typeof n === 'string' ? n : '').replace(/, (Muted|Deafened|Server Muted|Server Deafened)$/i, '').trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/, '');   // (never half an emoji)
   function rowName(row) {
     const el = row.querySelector('[class*="usernameFont"], [class*="username"], [class*="displayName"]');
     return clean(el?.textContent) ||
@@ -368,8 +368,10 @@
   // is sent). Falls back to ScriptProcessor only if the worklet can't load.
   const WORKLET = `
   class DtCapture extends AudioWorkletProcessor {
-    constructor() { super(); this.buf = new Float32Array(3200); this.n = 0; this.t0 = 0; this.tail = 0; }
+    constructor() { super(); this.buf = new Float32Array(3200); this.n = 0; this.t0 = 0; this.tail = 0; this.done = false;
+      this.port.onmessage = (e) => { if (e.data && e.data.stop) this.done = true; }; }
     process(inputs) {
+      if (this.done) return false;           // released: let the audio thread drop this node
       const ch = inputs[0] && inputs[0][0];
       if (!ch) return true;
       for (let i = 0; i < ch.length; i++) {
@@ -397,6 +399,7 @@
   function audioCtx() {
     if (!ctx) {
       ctx = new AudioContext({ sampleRate: 16000 });   // Chrome resamples for us
+      ctx.addEventListener('statechange', () => { wallAtZero = 0; });     // paused or going again: what the clock said before is no use
       workletReady = ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })))
         .then(() => (H.capture = 'worklet', true))
         .catch((e) => { H.errors.push('worklet: ' + String(e).slice(0, 60)); H.capture = 'scriptprocessor'; return false; });
@@ -404,13 +407,21 @@
     if (ctx.state !== 'running') ctx.resume().catch(() => {});
     return ctx;
   }
+  // The browser can pause a page's audio in the middle of a call (the sound device changed or went
+  // away, the computer slept). Nothing else would start it again until the next click in the window.
+  setInterval(() => {
+    if (ctx && readers.size && ctx.state !== 'running' && ctx.state !== 'closed') { H.resumed = (H.resumed || 0) + 1; ctx.resume().then(syncClock).catch(() => {}); }
+  }, 1000);
   // Audio-clock time -> wall-clock ms (re-synced periodically).
+  // (from Date.now(), not performance.timeOrigin: the page's own clock stands still while
+  // the computer sleeps, so every line after a sleep would be hours early)
   function syncClock() {
     if (!ctx) return;
     const ts = ctx.getOutputTimestamp();
-    if (ts.contextTime) wallAtZero = performance.timeOrigin + ts.performanceTime - ts.contextTime * 1000;
+    // (right after a pause the pair can still be the one from before it, which would date lines too early)
+    if (ts.contextTime && performance.now() - ts.performanceTime < 1000) wallAtZero = Date.now() - performance.now() + ts.performanceTime - ts.contextTime * 1000;
   }
-  setInterval(syncClock, 5000);
+  setInterval(syncClock, 1000);
   const wallOf = (ctxTime) => (wallAtZero || (syncClock(), wallAtZero) || Date.now() - ctx.currentTime * 1000) + ctxTime * 1000;
   document.addEventListener('pointerdown', () => ctx && ctx.resume().catch(() => {}), true);
 
@@ -428,12 +439,19 @@
     H.chunks++;
   }
 
-  async function readTrack(track, userId) {
-    if (readers.has(track.id)) { if (userId) readers.get(track.id).userId = userId; return; }
+  async function readTrack(track, userId, pc = null) {
+    const known = readers.get(track.id);
+    if (known && known.track === track) { if (userId) { known.userId = userId; known.namedAt = performance.now(); } return; }
+    if (known) dropReader(track.id, known);      // a new connection brought another track with the same id: read that one
     const c = audioCtx();
-    const entry = { userId, trackId: track.id };
+    // namedAt: when the stream itself said whose it is (0 = it didn't)
+    const entry = { userId, trackId: track.id, track, pc, namedAt: userId ? performance.now() : 0 };
     readers.set(track.id, entry);
     H.tracks++;
+    // Ended while the worklet was still loading: nothing to read (and nothing to clean up later).
+    entry.stop = () => {};
+    const endedEarly = () => { if (readers.get(track.id) === entry) readers.delete(track.id); };
+    track.addEventListener('ended', endedEarly);
     const stream = new MediaStream([track]);
     // Chrome only pulls remote WebRTC audio into Web Audio if a media element
     // also consumes the stream; a muted one is enough and plays nothing.
@@ -442,6 +460,12 @@
     const silent = c.createGain(); silent.gain.value = 0; silent.connect(c.destination);
     let node;
     if (await workletReady) {
+      if (track.readyState === 'ended' || readers.get(track.id) !== entry) {   // gone while we waited
+        if (readers.get(track.id) === entry) readers.delete(track.id);
+        try { silent.disconnect(); } catch {}
+        sink.srcObject = null;
+        return;
+      }
       node = new AudioWorkletNode(c, 'dt-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
       node.port.onmessage = ({ data }) => {
         H.frames = (H.frames || 0) + 1;
@@ -476,9 +500,25 @@
     if (!track.muted) attach();
     track.addEventListener('mute', detach);
     track.addEventListener('unmute', attach);
-    entry.stop = () => { detach(); try { node.disconnect(); silent.disconnect(); } catch {} sink.srcObject = null; };
+    let stopped = false;
+    entry.stop = () => {
+      if (stopped) return; stopped = true;
+      detach();
+      track.removeEventListener('mute', detach); track.removeEventListener('unmute', attach);
+      try { src.disconnect(); } catch {}
+      try { node.disconnect(); silent.disconnect(); } catch {}
+      if (node.port) { try { node.port.postMessage({ stop: true }); } catch {} node.port.onmessage = null; }   // the worklet stops processing
+      else node.onaudioprocess = null;
+      sink.srcObject = null;
+    };
     entry.isActive = () => connected;
-    track.addEventListener('ended', () => { entry.stop(); readers.delete(track.id); });
+    track.removeEventListener('ended', endedEarly);
+    track.addEventListener('ended', () => { entry.stop(); if (readers.get(track.id) === entry) readers.delete(track.id); });
+  }
+  // Let go of a reader: its audio nodes stop and it no longer counts as someone here.
+  function dropReader(id, entry) {
+    try { entry.stop?.(); } catch {}
+    if (readers.get(id) === entry) readers.delete(id);
   }
 
   function onTrack(e) {
@@ -486,7 +526,7 @@
     const sid = e.streams[0]?.id || '';
     const m = sid.match(/^(\d{15,22})-(\d+)$/);
     if (!m && H.badStreamIds.length < 5) H.badStreamIds.push(sid.slice(0, 40));
-    readTrack(e.track, m ? m[1] : null);
+    readTrack(e.track, m ? m[1] : null, e.target || null);
   }
 
   const OrigPC = window.RTCPeerConnection;
@@ -508,7 +548,7 @@
     if (/discord\.media/.test(String(url))) {
       ws.addEventListener('message', (e) => {
         if (typeof e.data !== 'string') return;
-        try { const m = JSON.parse(e.data); if (m.op === 5 && m.d?.ssrc && m.d.user_id) ssrcUser.set(m.d.ssrc, m.d.user_id); } catch {}
+        try { const m = JSON.parse(e.data); if (m.op === 5 && m.d?.ssrc && m.d.user_id) ssrcUser.set(m.d.ssrc, { u: m.d.user_id, at: performance.now() }); } catch {}
       });
     }
     return ws;
@@ -518,16 +558,28 @@
   window.WebSocket = HookedWS;
 
   // Re-resolve track -> user via ssrc in case Discord reuses a transceiver.
+  // Also let go of readers whose call is over: Chrome doesn't reliably fire 'ended'
+  // on remote tracks when the connection closes (leaving, hopping channels, a voice
+  // reconnect), and each one left behind kept an audio node processing for ever.
+  let statsBusy = false;
   setInterval(async () => {
-    for (const pc of pcs) {
-      if (pc.connectionState === 'closed') { pcs.delete(pc); continue; }
-      const st = await pc.getStats().catch(() => null);
-      st?.forEach((r) => {
-        if (r.type !== 'inbound-rtp' || r.kind !== 'audio') return;
-        const u = ssrcUser.get(r.ssrc), entry = readers.get(r.trackIdentifier);
-        if (u && entry) entry.userId = u;
-      });
+    for (const [id, entry] of [...readers]) {
+      if (entry.pc && entry.pc.connectionState === 'closed') dropReader(id, entry);
     }
+    if (statsBusy) return;                   // a slow getStats round is still going
+    statsBusy = true;
+    try {
+      for (const pc of [...pcs]) {
+        if (pc.connectionState === 'closed') { pcs.delete(pc); continue; }
+        const st = await pc.getStats().catch(() => null);
+        st?.forEach((r) => {
+          if (r.type !== 'inbound-rtp' || r.kind !== 'audio') return;
+          const u = ssrcUser.get(r.ssrc), entry = readers.get(r.trackIdentifier);
+          // An ssrc heard of before this stream was named can be from an earlier call, where it was someone else's.
+          if (u && entry && u.at > entry.namedAt) entry.userId = u.u;
+        });
+      }
+    } finally { statsBusy = false; }
     H.live = [...readers.values()].map((r) => idName.get(r.userId) || r.userId);
     H.names = Object.fromEntries(idName);
   }, 2000);
@@ -535,15 +587,28 @@
   // and how long since anyone was audible (or since this call started, if nobody
   // has been yet). This only notices when ALL audio is lost, not one person's.
   const failsAt = []; let lastFails = 0, callSince = 0;
+  // Which voice channel this account is in this moment (null = none); auto-join asks before it moves the page.
+  const hereNow = () => { channelAt = 0; return meInfo()?.self?.channelId || currentChannel()?.id || null; };
+  H.here = hereNow;
+  let toldHere = null;
+  setInterval(() => {                       // joined, moved or left: say so at once, not at the next report
+    const h = hereNow();
+    if (h !== toldHere) postStatus();
+  }, 1000);
   setInterval(() => {
     const now = Date.now();
     failsAt.push([now, H.decryptFails - lastFails]); lastFails = H.decryptFails;
     while (failsAt.length && now - failsAt[0][0] > 30000) failsAt.shift();
-    if (H.pcs && H.tracks) callSince ||= now; else callSince = 0;
+    postStatus();
+  }, 5000);
+  function postStatus() {
+    const now = Date.now();
+    toldHere = hereNow();
+    if (pcs.size && readers.size) callSince ||= now; else callSince = 0;
     const heardRef = Math.max(H.lastHeard || 0, callSince);
     window.postMessage({ __dtStatus: true, s: {
       decryptFails: failsAt.reduce((t, x) => t + x[1], 0), heardAgo: heardRef ? Math.round((now - heardRef) / 1000) : null,
-      v: H.version, loadedAt: H.loadedAt, pcs: H.pcs, tracks: H.tracks, capture: H.capture,
+      v: H.version, loadedAt: H.loadedAt, pcs: pcs.size, tracks: readers.size, capture: H.capture,
       activeTracks: [...readers.values()].filter((r) => r.isActive?.()).length,
       silent: H.silent || 0, loudMax: +(H.loudMax || 0).toFixed(3), ctxRate: ctx?.sampleRate, ctxBase: ctx ? +(ctx.baseLatency || 0).toFixed(3) : null, frames: H.frames || 0, chunks: H.chunks,
       ctx: ctx ? ctx.state : 'none', enabled, live: H.live, liveIds: inChannelIds() ?? [...new Set([...readers.values()].map((r) => r.userId).filter(Boolean))], nNames: idName.size,   // the full name map stays in H.names (nothing downstream reads it; it was ~66 KB every 5 s)
@@ -555,7 +620,7 @@
       lobby: lobby || undefined,
       unnamedLive: [...readers.values()].filter((r) => r.userId && !idName.has(r.userId)).map((r) => r.userId),
     } }, location.origin);
-  }, 5000);
+  }
 
   window.addEventListener('message', (e) => {
     if (e.source !== window || !e.data?.__dtControl) return;

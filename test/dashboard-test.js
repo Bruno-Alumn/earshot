@@ -1,0 +1,402 @@
+// The dashboard page in a hidden browser against a fake server (no app, no speech model):
+// lines arriving while a day is being read, rewrites, midnight, very long logs, keyboard use.
+//   node test/dashboard-test.js        (DASHBOARD=<file> tests another copy of the page)
+const { chromium } = require('playwright');
+const fs = require('fs'), path = require('path');
+const html = fs.readFileSync(process.env.DASHBOARD || path.join(__dirname, '..', 'server', 'dashboard', 'index.html'), 'utf8');
+let failed = 0;
+const ok = (name, cond, extra) => { if (cond) console.log('  ok   ' + name); else { failed++; console.log('  FAIL ' + name + (extra === undefined ? '' : ' ' + JSON.stringify(extra).slice(0, 300))); } };
+const dayOf = (t) => { const x = new Date(t); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+// The page's clock is pinned to noon (or just before midnight), so the run doesn't depend on the time of day.
+const noon = new Date(2026, 10, 20, 12).getTime();
+const C1 = { ch: '900000000000000001', chName: 'V1', guild: 'g1', guildName: 'S1' }, C2 = { ch: '900000000000000002', chName: 'V2', guild: 'g1', guildName: 'S1' };
+const L = (id, t, text, ch = C1, more = {}) => ({ id, t, end: t + 500, user: '100000000000000011', speaker: 'Alice', text, ...ch, ...more });
+// calls as the server groups them: one per channel and day (or per `split` ms)
+function callsOf(recs, split = 0) {
+  const g = new Map();
+  for (const r of recs) { const k = dayOf(r.t) + r.ch + (split ? Math.floor(r.t / split) : ''); (g.get(k) || g.set(k, []).get(k)).push(r); }
+  return [...g].map(([id, r]) => { const c = { id, day: dayOf(r[0].t), start: r[0].t, end: Math.max(...r.map((x) => x.end)), ch: r[0].ch, chName: r[0].chName, guild: r[0].guild, guildName: r[0].guildName };
+    return { ...c, parts: [{ id, day: c.day, start: c.start, end: c.end, ch: c.ch }], lines: r.length, words: r.length * 2, total: r.length, people: ['Alice'] }; }).sort((a, b) => b.end - a.end);
+}
+let browser;
+async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/', plugins = [], layout = null }, fn) {
+  const st = { recs, callsFail: false, refuse: false, dayDelay: 0, dayFail: false, asked: [], reads: [], split, settings };
+  const p = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+  const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+  if (layout) await p.addInitScript((l) => localStorage.setItem('ct-layout-share', l), JSON.stringify(layout));
+  await p.addInitScript((at) => {
+    const R = Date, off = at - R.now();
+    window.Date = class extends R { constructor(...a) { a.length ? super(...a) : super(R.now() + off); } static now() { return R.now() + off; } };
+    window.WebSocket = class { constructor() { window.__ws = this; setTimeout(() => this.onopen(), 20); } send() {} close() {} };
+  }, at);
+  await p.route('**/*', async (r) => {
+    const u = new URL(r.request().url()), J = (o, s = 200) => r.fulfill({ status: s, contentType: 'application/json', body: JSON.stringify(o) }).catch(() => {});
+    st.asked.push(u.pathname + u.search);
+    if (u.pathname === '/') return r.fulfill({ contentType: 'text/html', body: html });
+    if (u.pathname === '/api/calls' && st.callsFail) return J({ error: 'x' }, 500);
+    if (/^\/api\/(archive|delete|unmerge)$/.test(u.pathname)) return st.refuse ? J({ error: 'x' }, 500) : J({ ok: true, calls: 1, lines: 1 });
+    if (u.pathname === '/api/plugins') return J(plugins);
+    if (u.pathname.startsWith('/plugins/')) return r.fulfill({ contentType: 'text/javascript', body: plugins.find((x) => u.pathname.includes(x.id)).js });
+    if (u.pathname === '/api/calls') return J(st.calls || callsOf(st.recs, st.split));
+    if (u.pathname === '/api/day') {
+      const d = u.searchParams.get('d'), snap = st.recs.filter((x) => dayOf(x.t) === d); st.reads.push(d);
+      if (st.dayFail) return J({ error: 'x' }, 500);
+      if (st.dayDelay) await new Promise((q) => setTimeout(q, st.dayDelay));
+      return J(snap);
+    }
+    if (u.pathname === '/api/settings') return J({ personality: false, qaLinks: false, ...st.settings });
+    if (u.pathname.startsWith('/api/persona')) return J({ reads: null, error: 'Anthropic refused the API key. Check it in Settings.', lines: 5, first: 50 });
+    if (u.pathname === '/api/people') return J([]);
+    if (u.pathname === '/api/names') return J({});
+    return J({ error: 'no' }, 404);
+  });
+  const h = { p, st, w: (ms) => p.waitForTimeout(ms), send: (m) => p.evaluate((m) => window.__ws.onmessage({ data: JSON.stringify(m) }), m), now: () => p.evaluate(() => Date.now()),
+    line: async (r) => { st.recs.push(r); await h.send({ type: 'line', ...r }); },
+    feed: () => p.evaluate(() => [...document.querySelectorAll('#feed .line .text')].map((x) => x.textContent)),
+    until: (f, arg) => p.waitForFunction(f, arg, { timeout: 15000 }).then(() => true, () => false),
+    shows: (n) => h.until((n) => document.querySelectorAll('#feed .line').length >= n, n) };
+  try { await p.goto('http://127.0.0.1:8799' + url); await h.until(() => !!window.__ws); await fn(h); ok(name + ': no page errors', !errors.length, errors); }
+  catch (e) { ok(name + ': ran', false, e.message); }
+  await p.close();
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const base = () => [L('b1', noon - 700000, 'other channel', C2), L('a1', noon - 60000, 'old one'), L('a2', noon - 50000, 'old two')];
+
+const tests = [
+  () => page('a line during the first read', { recs: base() }, async (h) => {
+    h.st.dayDelay = 700; for (let i = 0; i < 100 && !h.st.reads.length; i++) await h.w(50);
+    await h.send({ type: 'line', ...L('n1', noon, 'came in meanwhile') });      // (the read's copy was taken before it)
+    await h.shows(1); await h.w(500);
+    ok('a line that arrives while the day is first read is shown', (await h.feed()).includes('came in meanwhile'), await h.feed());
+  }),
+  () => page('the first read fails', { recs: base() }, async (h) => {
+    h.st.dayFail = true; await h.w(300); await h.p.evaluate(() => { dayCache.clear(); return showCall(); });
+    h.st.dayFail = false; await h.line(L('n1', noon + 500, 'after the failure'));
+    await h.shows(3);
+    ok('the next line reads the day again', same(await h.feed(), ['old one', 'old two', 'after the failure']), await h.feed());
+  }),
+  () => page('a line the read already had', { recs: base() }, async (h) => {
+    await h.shows(2);
+    const calls = await h.p.evaluate(() => JSON.stringify(calls));
+    const n = L('n1', noon + 500, 'read first, announced second'); h.st.recs.push(n);
+    await h.p.evaluate(async (c) => { calls = JSON.parse(c); rebuildChannels(); await showCall(true); }, calls);
+    await h.send({ type: 'line', ...n }); await h.w(200);
+    const f = await h.feed();
+    ok('shown once', f.filter((x) => x === n.text).length === 1, f);
+  }),
+  () => page('the first sentence arrives last', { recs: base() }, async (h) => {
+    await h.shows(2);
+    await h.line(L('e1', noon - 75000, 'the long opening sentence')); await h.w(200);
+    ok('it shows, in spoken order', same(await h.feed(), ['the long opening sentence', 'old one', 'old two']), await h.feed());
+  }),
+  () => page('a rewrite, then a new line', { recs: base() }, async (h) => {
+    await h.shows(2);
+    const one = L('a1r', noon - 60000, 'rewritten one');
+    // two rewrites: the second one's redraw waits its turn, and a new line lands in between
+    await h.send({ type: 'replace', ids: ['zz'], lines: [] });
+    await h.p.evaluate(([r, l]) => { __ws.onmessage({ data: JSON.stringify(r) }); __ws.onmessage({ data: JSON.stringify(l) }); },
+      [{ type: 'replace', ids: ['a1', 'a2'], lines: [one] }, { type: 'line', ...L('n1', noon + 500, 'new line') }]);
+    ok('drawn right at once', same(await h.feed(), ['rewritten one', 'new line']), await h.feed());
+    await h.w(1000);
+    ok('and still right after the redraw', same(await h.feed(), ['rewritten one', 'new line']), await h.feed());
+  }),
+  () => { const mid = new Date(2026, 10, 21).getTime();
+    return page('past midnight', { at: mid - 1500, recs: [L('b1', mid - 20000, 'other channel', C2), L('a1', mid - 30000, 'before midnight')] }, async (h) => {
+      await h.w(400); await h.p.evaluate(() => openCall(channels.find((c) => c.chName === 'V1').id));
+      await h.p.evaluate(() => { selected = channels.find((c) => c.chName === 'V1').id; });
+      await h.w(Math.max(0, mid + 200 - await h.now()));
+      await h.line(L('n1', await h.now(), 'after midnight')); await h.shows(2);
+      ok('an open channel keeps filling after midnight', same(await h.feed(), ['before midnight', 'after midnight']), await h.feed());
+    }); },
+  () => page('a sync', { recs: [L('y1', noon - 86400000, 'yesterday'), ...base()] }, async (h) => {
+    await h.shows(3); h.st.reads.length = 0; h.st.dayDelay = 300;
+    const s = L('s1', noon - 55000, 'from the other computer'); h.st.recs.push(s);
+    await h.send({ type: 'sync', days: [dayOf(noon)] }); await h.line(L('n1', noon + 500, 'live meanwhile'));
+    const mid = await h.feed();
+    ok('the transcript never goes blank while a sync is read', mid.length >= 4, mid);
+    await h.until(() => document.querySelectorAll('#feed .line').length >= 5);
+    ok('its lines appear', (await h.feed()).includes(s.text), await h.feed());
+    ok('only the days it changed are read again', !h.st.reads.includes(dayOf(noon - 86400000)) && h.st.reads.length > 0, h.st.reads);
+  }),
+  () => page('reading far back in a long log', { recs: Array.from({ length: 6000 }, (_, i) => L('k' + i, noon - 6100000 + i * 1000, 'line ' + i)) }, async (h) => {
+    await h.shows(600);
+    await h.p.evaluate((t) => openCall(channels[0].id, t), noon - 6100000 + 500000);
+    const at = () => h.p.evaluate(() => { const f = document.querySelector('#feed'), m = f.getBoundingClientRect(), e = document.elementFromPoint(m.left + 60, m.top + m.height / 2)?.closest('.line'); return e?.querySelector('.text').textContent || ''; });
+    const near = (s) => Math.abs(Number(s.replace(/\D/g, '')) - 500) < 30;
+    ok('opens at the line asked for', near(await at()), await at());
+    let n = await h.p.evaluate(() => document.querySelectorAll('#feed .line').length);
+    ok('without drawing the whole log', n <= 2000, n);
+    await h.line(L('n1', noon + 500, 'the newest line')); await h.w(100);
+    ok('a new line leaves the reading place alone', near(await at()), await at());
+    ok('and offers the way down', await h.p.evaluate(() => document.querySelector('#jump').style.display === 'block' && !!document.querySelector('#later')));
+    await h.p.evaluate(() => showCall(true)); await h.w(50);
+    ok('reading the days again (a sync, a reconnect) leaves it alone too', near(await at()), await at());
+    const last = await h.p.evaluate(() => [...document.querySelectorAll('#feed .line .text')].at(-1).textContent);
+    await h.p.evaluate(() => document.querySelector('#later').click());
+    ok('"Show later lines" goes on from there', await h.p.evaluate((l) => { const a = [...document.querySelectorAll('#feed .line .text')].map((x) => x.textContent), i = a.indexOf(l); return i >= 0 && a.length - i > 500; }, last));
+    await h.p.focus('#jump'); await h.p.keyboard.press('Enter'); await h.w(200);
+    ok('the button goes, and the focus stays in the transcript', await h.p.evaluate(() => document.activeElement.id === 'feed'), await h.p.evaluate(() => document.activeElement.tagName));
+    const f = await h.feed();
+    ok('"New lines" goes to the newest', f.at(-1) === 'the newest line' && f.length <= 901, [f.length, f.at(-1)]);
+  }),
+  () => page('a channel with hundreds of calls', { settings: { qaLinks: true }, split: 3600000,
+    recs: Array.from({ length: 300 }, (_, i) => L('q' + i, noon - 60000 - (299 - i) * 7200000, 'is this a question, number ' + i + '?')) }, async (h) => {
+    await h.until(() => document.querySelectorAll('#feed .line').length >= 300); await h.w(200);
+    const q = h.st.asked.filter((u) => u.startsWith('/api/qa'));
+    ok('its questions are asked for with an address the server takes', q.length > 0 && q.every((u) => u.length < 8000), q.map((u) => u.length));
+  }),
+  () => page('keyboard', { recs: [...base(), L('w', noon - 40000, 'elephant elephant elephant', C1, { user: '100000000000000012', speaker: 'Bob' })] }, async (h) => {
+    await h.shows(3);
+    for (const [what, sel] of [['a name in Talk time', '#bars .bar-row .name'], ['a name under Activity', '#act-legend [data-k]']]) {
+      await h.p.focus(sel); await h.p.keyboard.press('Enter');
+      ok(`${what} filters with Enter`, await h.p.evaluate(() => !!filter));
+      ok('and keeps focus through the redraw', await h.p.evaluate((s) => document.activeElement.matches(s), sel), await h.p.evaluate(() => document.activeElement.outerHTML.slice(0, 80)));
+      await h.p.keyboard.press(' '); ok('Space takes the filter off', await h.p.evaluate(() => !filter));
+    }
+    await h.p.evaluate(() => document.querySelector('#layout').append(document.querySelector('#words').closest('.card')));   // (this panel is off by default)
+    await h.p.focus('#words .word'); await h.p.keyboard.press('Enter');
+    ok('a word under Most said searches for it', await h.p.evaluate(() => query === 'elephant' && document.querySelectorAll('#feed .line').length === 1));
+    await h.p.focus('#calls .more'); await h.p.evaluate(() => renderCalls());
+    ok('a row\'s options button keeps focus when the list redraws', await h.p.evaluate(() => document.activeElement.classList.contains('more')));
+  }),
+  () => page('the shared view of one account', { url: '/?view=share&ch=' + C1.ch, recs: base() }, async (h) => {
+    const state = { type: 'state', now: noon, people: [{ user: 'u1', name: 'Alice', talking: true, lastSeen: noon, ch: C1.ch }, { user: 'u2', name: 'Zed Elsewhere', talking: true, lastSeen: noon, ch: C2.ch }], accounts: [], ext: { inCall: true, channel: { id: C2.ch, name: 'V2', guildName: 'S1' } }, res: {} };
+    await h.shows(2); await h.send(state); await h.line(L('z1', noon + 400, 'said in the other channel', C2, { user: '100000000000000012', speaker: 'Zed Elsewhere' }));
+    await h.line(L('n1', noon + 500, 'said here')); await h.shows(3); await h.w(1200);
+    const body = await h.p.evaluate(() => document.body.innerText + JSON.stringify(calls));
+    ok('shows its call', (await h.feed()).at(-1) === 'said here', await h.feed());
+    ok('and nothing and nobody from another one', !/Elsewhere|other channel|V2/.test(body), body.match(/.{40}(Elsewhere|other channel|V2).{20}/s)?.[0]);
+  }),
+  () => page('scrolling the shared view by keyboard', { url: '/?view=share&ch=' + C1.ch, recs: Array.from({ length: 200 }, (_, i) => L('k' + i, noon - 300000 + i * 1000, 'line ' + i)) }, async (h) => {
+    await h.shows(200); let n = 0; while (n++ < 40 && !await h.p.evaluate(() => document.activeElement.id === 'feed')) await h.p.keyboard.press('Tab');
+    const top = () => h.p.evaluate(() => document.querySelector('#feed').scrollTop), was = await top(); await h.p.keyboard.press('PageUp'); await h.w(500);
+    ok('Tab reaches the transcript, and Page Up scrolls it', await top() < was - 50, [n, was, await top()]);
+  }),
+  () => page('the shared view before anyone speaks', { url: '/?view=share&ch=' + C1.ch, recs: [L('b1', noon - 60000, 'in the other call', C2)] }, async (h) => {
+    await h.w(400);
+    await h.send({ type: 'state', now: noon, people: [], accounts: [{ id: 'm', inCall: true, channel: { id: C1.ch, name: 'V1', guildName: 'S1' } }], ext: { inCall: true, channel: { id: C2.ch, name: 'V2' } }, res: {} });
+    await h.w(100); const where = await h.p.evaluate(() => document.querySelector('#where').innerText);
+    ok('waits in its own channel', /V1/.test(where) && !(await h.feed()).length, [where, await h.feed()]);
+  }),
+  () => page('the shared view of a merged call', { url: '/?view=share&ch=' + C1.ch, recs: base() }, async (h) => {
+    const [x, y] = callsOf(base()).sort((a, b) => a.start - b.start), pt = (c) => ({ ...c.parts[0], chName: c.chName, guild: c.guild, guildName: c.guildName });
+    const v1 = x.ch === C1.ch ? x : y, v2 = { ...(x.ch === C1.ch ? y : x), chName: 'Secret', guildName: 'Elsewhere', guild: 'g9' };
+    h.st.calls = [{ ...v2, merged: true, parts: [pt(v1), { ...pt(v2), end: noon }] }]; await h.p.evaluate(async () => { await loadCalls(); await showCall(true); });
+    const where = await h.p.evaluate(() => document.querySelector('#where').innerText);
+    ok('has its own channel\'s name', /V1/.test(where) && !/Secret|Elsewhere/.test(where), where);
+  }),
+  () => { const mid = new Date(2026, 10, 21).getTime();
+    return page('the shared view just after midnight', { url: '/?view=share&ch=' + C1.ch, at: mid + 60000, recs: [L('a1', mid - 30000, 'before midnight')] }, async (h) => {
+      ok('still shows the call', await h.shows(1), await h.feed());
+    }); },
+  () => page('typing while the live call changes', { recs: base() }, async (h) => {
+    await h.shows(2); await h.p.focus('#q'); await h.p.keyboard.type('old'); await h.w(200);
+    h.st.recs.push(L('c1', noon + 100, 'a new channel', { ...C1, ch: '900000000000000003', chName: 'V3' })); await h.p.evaluate(async () => { await loadCalls(); await showCall(true); });
+    ok('keeps what you typed', await h.p.evaluate(() => document.querySelector('#q').value === 'old'));
+  }),
+  () => page('two people\'s direct calls', { recs: [L('d1', noon - 90000, 'with Ana', { ch: '900000000000000008', chName: 'Private call' }), L('d2', noon - 60000, 'with Bo', { ch: '900000000000000009', chName: 'Private call' })] }, async (h) => {
+    await h.shows(1); const f = await h.feed();
+    ok('and told apart by who is in them', await h.p.evaluate(() => [...document.querySelectorAll('#calls .call .ch')].every((x) => /Alice/.test(x.textContent))));
+    ok('are kept apart', f.length === 1 && await h.p.evaluate(() => channels.length) === 2, f);
+  }),
+  () => page('saving a file while a day can\'t be read', { recs: [L('y1', noon - 86400000, 'yesterday'), ...base()] }, async (h) => {
+    await h.shows(3);
+    const save = () => h.p.evaluate(async () => { window.saved = []; saveFile = (n, t) => saved.push([n, t]); await exportCalls({ label: 'x', calls: currentCall().calls }, 'txt'); return saved; });
+    h.st.dayFail = true; await h.p.evaluate(() => dayCache.clear());
+    ok('saves nothing rather than a part', !(await save()).length);
+    h.st.dayFail = false; const [[name, text]] = await save();
+    ok('its dates say the day, not Today', !/Today|Yesterday/.test(text) && /2026/.test(text) && name.includes('2026-11-19-to-2026-11-20'), [name, text.slice(0, 80)]);
+    ok('a line break in a line stays in its entry', await h.p.evaluate(() => { const c = currentCall().calls[0]; return render('srt', [{ call: c, lines: [{ t: 1, end: 2, speaker: 'A\n9\nB', text: 'x\n\n2\ny' }] }], 't'); }) === '1\n00:00:00,000 --> 00:00:00,800\nA 9 B: x 2 y\n');
+  }),
+  () => page('the list of calls fails to load once', { recs: base() }, async (h) => {
+    await h.shows(2); h.st.callsFail = true; await h.p.evaluate(async () => { await loadCalls(); await showCall(); });
+    ok('what is shown stays', (await h.feed()).length === 2, await h.feed());
+    h.st.callsFail = false; h.st.recs.push(L('c1', noon - 5000, 'a new channel', { ...C1, ch: '900000000000000003', chName: 'V3' })); await h.p.evaluate(() => { __ws.readyState = 1; });
+    ok('and it is read again soon', await h.until(() => /V3/.test(document.querySelector('#calls').innerText)));
+  }),
+  () => page('an archive or delete the server refuses', { recs: base() }, async (h) => {
+    await h.shows(2); h.st.refuse = true;
+    for (const [a, said] of [['archive', /Could not archive/], ['delete', /Could not delete/]]) {
+      await h.p.click('#calls .call', { button: 'right' }); await h.p.click(`#ctx button[data-a="${a}"]`); await h.w(400);
+      const t = await h.p.evaluate(() => [...document.querySelectorAll('body *')].filter((e) => !e.children.length && /Could not (archive|delete)/.test(e.textContent)).map((e) => e.textContent).join());
+      ok(`${a}: says it didn't work`, said.test(t), t);
+    }
+  }),
+  () => page('switching to another call', { recs: base() }, async (h) => {
+    await h.shows(2); await h.p.fill('#q', 'nothing says this'); await h.p.evaluate(() => document.activeElement.blur()); await h.w(300);
+    await h.p.evaluate(() => { selected = channels.find((c) => c.chName === 'V2').id; return showCall(); });
+    ok('drops the search typed for the one before', (await h.feed()).length === 1 && await h.p.evaluate(() => document.querySelector('#q').value === ''), await h.feed());
+  }),
+  () => page('the shared view and the keyboard', { url: '/?view=share&ch=' + C1.ch, recs: base() }, async (h) => {
+    await h.shows(2); await h.p.evaluate(() => { localStorage.setItem('ct-closed', '["g:other"]'); localStorage.setItem('ct-tl-range', '5'); });
+    for (const k of ['Control+Shift+K', 'Meta+Shift+K', 'Meta+Shift+F', 'Meta+\\']) await h.p.keyboard.press(k);
+    await h.p.evaluate(() => { document.querySelector('#toggle-compact').click(); document.querySelector('#toggle-side').click(); }); await h.w(200);
+    ok('no key or button opens the calls list or search', await h.p.evaluate(() => !document.querySelector('.side').getClientRects().length && document.activeElement.id !== 'hq' && document.body.classList.contains('compact')));
+    await h.p.evaluate(() => { reveal(channels[0]); document.querySelector('#tl-range button').click(); saveLayout(); });
+    ok('and it changes nothing you saved for yourself', await h.p.evaluate(() => localStorage.getItem('ct-closed') === '["g:other"]' && localStorage.getItem('ct-tl-range') === '5' && !Object.keys(localStorage).some((k) => k.startsWith('ct-layout-'))), await h.p.evaluate(() => ({ ...localStorage })));
+  }),
+  () => page('private panels in the shared view', { url: '/?view=share&ch=' + C1.ch, recs: base(), settings: { personality: true }, layout: { kpis: true, cols: [{ w: 1, panels: ['transcript', 'resources', 'persona', 'live'].map((id) => ({ id, grow: 1 })) }, { w: 1, panels: [{ id: 'spot:100000000000000011', grow: 1 }, { id: 'spot:name:Alice', grow: 1 }] }] } }, async (h) => {
+    await h.shows(2);
+    await h.send({ type: 'state', now: noon, people: [], accounts: [{ id: 'x', label: 'MyOtherAccount', audioLost: true, inCall: true, channel: { id: C2.ch, name: 'V2' } }], ext: { inCall: true, channel: { id: C1.ch, name: 'V1' } }, res: { cpu: 5 } });
+    await h.w(700);
+    const shown = await h.p.evaluate(() => [...document.querySelectorAll('[data-panel]')].filter((e) => e.getClientRects().length).map((e) => e.dataset.panel));
+    ok('a saved layout can\'t put them there', shown.includes('transcript') && !shown.includes('resources') && !shown.includes('persona'), shown);
+    const body = await h.p.evaluate(() => document.body.innerText);
+    ok('nor is another account\'s trouble shown', !/MyOtherAccount|decrypt/.test(body));
+    ok('a read that failed doesn\'t say why', shown.filter((x) => x.startsWith('spot:')).length === 2 && !/API key/.test(body) && /No read yet/.test(body), [shown, body.match(/.{0,40}API key/)?.[0]]);
+    ok('and watching never starts a read', !h.st.asked.some((u) => u.startsWith('/api/persona') && /ask=1|fresh=1|start/.test(u)), h.st.asked.filter((u) => u.includes('persona')));
+  }),
+  () => page('the shared view after a change elsewhere', { url: '/?view=share&ch=' + C1.ch, recs: base(), settings: { background: 'show' } }, async (h) => {
+    h.st.recs.push(L('bg1', noon - 20000, 'a video in the room', C1, { bg: true })); await h.p.evaluate(() => { dayCache.clear(); return loadCalls().then(() => showCall(true)); });
+    ok('background voices are shown at first', await h.shows(3), await h.feed());
+    h.st.settings.background = 'hide'; await h.p.evaluate(() => dispatchEvent(new StorageEvent('storage', { key: 'ct-settings-changed', newValue: '1' }))); await h.w(400);
+    ok('background voices you just hid go from it', !(await h.feed()).includes('a video in the room'), await h.feed());
+    h.st.recs = h.st.recs.filter((r) => r.id !== 'a1'); await h.send({ type: 'sync', days: [], deleted: 1 }); await h.w(900);
+    ok('and lines you just deleted', !(await h.feed()).includes('old one') && (await h.feed()).includes('old two'), await h.feed());
+  }),
+  () => page('a reconnect', { recs: base() }, async (h) => {
+    await h.shows(2); const day = dayOf(noon - 86400000);
+    h.st.dayFail = true; await h.p.evaluate((d) => { dayCache.set(d, []); return __ws.onopen(); }, day); await h.w(200);
+    ok('days that aren\'t on screen are read again when opened', !(await h.p.evaluate((d) => dayCache.has(d), day)));
+    ok('what is on screen stays', (await h.feed()).length === 2);
+  }),
+  () => page('a rewrite while a button in the transcript has the focus', { recs: Array.from({ length: 700 }, (_, i) => L('k' + i, noon - 700000 + i * 900, 'line ' + i)) }, async (h) => {
+    await h.shows(600); await h.p.focus('#earlier');
+    await h.send({ type: 'replace', ids: ['k690'], lines: [L('k690b', noon - 700000 + 690 * 900, 'rewritten')] }); await h.w(1000);
+    ok('the button keeps it', (await h.feed()).includes('rewritten') && await h.p.evaluate(() => document.activeElement.id === 'earlier'), await h.p.evaluate(() => document.activeElement.tagName));
+    await h.p.evaluate(() => toast('Saved it')); await h.w(200);
+    ok('a message is read out by a screen reader', await h.p.evaluate(() => { const s = document.querySelector('#said'); return s.getAttribute('role') === 'status' && s.textContent === 'Saved it' && getComputedStyle(s).display !== 'none'; }));
+  }),
+  () => page('focus on one of two buttons', { recs: [L('p1', noon - 60000, 'first?'), L('p2', noon - 60000, 'middle, what about you?'), L('p3', noon - 50000, 'last')] }, async (h) => {
+    await h.shows(3);
+    const go = (title) => h.p.evaluate(async (title) => {
+      const feed = document.querySelector('#feed'), draw = () => { document.querySelectorAll('#feed .line').forEach((l) => l.querySelectorAll('button.qa').forEach((b) => b.remove())); const l = [...document.querySelectorAll('#feed .line')].find((x) => shownLines[+x.dataset.li].id === 'p2');
+        for (const t of ['Go to the question this answers', 'Go to the answer']) { const b = document.createElement('button'); b.className = 'qa'; b.title = t; b.textContent = t; l.append(b); } };
+      draw(); [...feed.querySelectorAll('button.qa')].find((b) => b.title === title).focus({ preventScroll: true });
+      const back = keepFocus(feed); draw(); const top = feed.scrollTop; back(); return document.activeElement.title + (feed.scrollTop === top ? '' : ' moved');
+    }, title);
+    ok('the same one of the two gets it back, also with two lines at the same moment', await go('Go to the answer') === 'Go to the answer' && await go('Go to the question this answers') === 'Go to the question this answers', [await go('Go to the answer')]);
+    await h.p.evaluate(() => toastUndo('Archived it', () => {})); await h.w(200);
+    ok('a message with Undo is read out too', await h.p.evaluate(() => document.querySelector('#said').textContent === 'Archived it'));
+    await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('select[data-set="background"], [data-set="splitLines"]'));
+    await h.p.route('**/api/settings?*', (r) => r.fulfill({ contentType: 'application/json', body: '{"ok":true}' }));
+    await h.p.evaluate(() => document.querySelector('select[data-set="background"], [data-set="splitLines"]').dispatchEvent(new Event('change')));
+    ok('changing a setting tells the other windows', await h.until(() => !!localStorage.getItem('ct-settings-changed')));
+  }),
+  () => page('archiving a channel', { recs: base() }, async (h) => {
+    await h.shows(2); const [v1, v2] = await h.p.evaluate(() => ['V1', 'V2'].map((n) => channels.find((c) => c.chName === n).chKeys[0]));
+    let on = new Set(), said = 0, slow = 0;
+    await h.p.route('**/api/archive?*', async (r) => {
+      const u = new URL(r.request().url()).searchParams; u.get('on') === '1' ? on.add(u.get('key')) : on.delete(u.get('key'));
+      h.st.calls = callsOf(h.st.recs).map((c) => { const k = c.ch === C1.ch ? v1 : v2; return on.has(k) ? { ...c, archived: 'channel:' + k } : c; });
+      if (slow) await h.w(slow);
+      said++; await h.send({ type: 'sync', days: [], deleted: 0 });                        // (the server tells every window, this one too, before it answers)
+      await r.fulfill({ contentType: 'application/json', body: '{"ok":true}' });
+    });
+    await h.p.evaluate(() => { const real = showCall; window.draws = 0; showCall = (...a) => { draws++; return real(...a); }; });
+    const undo = () => h.p.evaluate(() => { const b = [...document.querySelectorAll('.undo')].find((x) => x.getClientRects().length); return !b ? 'gone' : document.activeElement === b ? 'focused' : 'there'; });
+    const names = () => h.p.evaluate(() => [...document.querySelectorAll('#calls .call')].map((x) => x.dataset.label));
+    const before = await names();
+    await h.p.focus('#calls .call'); await h.p.keyboard.press('Shift+F10'); await h.p.evaluate(() => { if (document.querySelector('#ctx').style.display !== 'block') document.activeElement.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+    await h.p.focus('#ctx [data-a="archive"]'); await h.p.keyboard.press('Enter');
+    ok('with the keyboard: Undo gets the focus', await h.until(() => document.activeElement.classList.contains('undo')), await undo());
+    await h.w(1300); ok('one change, one redraw', said === 1 && await h.p.evaluate(() => draws) === 1, [said, await h.p.evaluate(() => draws)]);
+    await h.w(7000); ok('Undo stays while it has the focus', await undo() === 'focused', await undo());
+    await h.p.keyboard.press('Enter'); await h.until((n) => document.querySelectorAll('#calls .call').length === n, before.length); await h.w(900);
+    ok('Undo puts it back, in one redraw', on.size === 0 && same(await names(), before) && await h.p.evaluate(() => draws) === 2, [await names(), await h.p.evaluate(() => draws)]);
+    ok('and the focus is on a call, not lost', await h.p.evaluate(() => !!document.activeElement.closest('#calls')), await h.p.evaluate(() => document.activeElement.tagName));
+    await h.p.click('#calls .call', { button: 'right' }); await h.p.click('#ctx button[data-a="archive"]'); await h.w(700);
+    ok('with the mouse: Undo is there, without the focus', await undo() === 'there', await undo());
+    ok('and the focus is in the list', await h.p.evaluate(() => !!document.activeElement.closest('#calls, #hq')), await h.p.evaluate(() => document.activeElement.tagName));
+    const box = await h.p.locator('.undo').boundingBox(); await h.p.mouse.move(box.x + 3, box.y + 3); await h.w(7300); ok('it stays under the pointer', await undo() === 'there', await undo());
+    await h.p.mouse.move(5, 5); await h.w(7300); ok('it goes by itself', await undo() === 'gone', await undo());
+    slow = 500; await h.p.click('#calls .call', { button: 'right' }); await h.p.focus('#ctx [data-a="archive"]'); await h.p.keyboard.press('Enter'); await h.p.focus('#hq'); await h.p.keyboard.type('two', { delay: 10 }); await h.until(() => [...document.querySelectorAll('.undo')].some((x) => x.getClientRects().length)); await h.p.keyboard.type(' words');
+    ok('typing elsewhere while it is archived goes on, and doesn\'t press Undo', await h.p.evaluate(() => document.querySelector('#hq').value === 'two words') && on.size > 0, [await h.p.evaluate(() => document.querySelector('#hq').value), on.size]);
+    slow = 0; await h.p.fill('#hq', ''); await h.w(400); on = new Set(); h.st.calls = null; await h.p.evaluate(() => reloadNow());
+    await h.p.click('#calls .call', { button: 'right' }); await h.p.focus('#ctx [data-a="archive"]'); await h.p.keyboard.press('Enter'); await h.until(() => document.activeElement.classList.contains('undo')); await h.w(300); await h.p.keyboard.press('Escape');
+    ok('Escape takes Undo away, and the focus goes back to the list', await undo() === 'gone' && await h.p.evaluate(() => !!document.activeElement.closest('#calls, #hq')), await h.p.evaluate(() => document.activeElement.tagName));
+    on = new Set(); h.st.calls = null; await h.p.evaluate(() => reloadNow()); await h.p.evaluate(() => openCall(channels.find((c) => c.chName === 'V1').id));
+    h.st.recs.push(L('s1', noon - 20000, 'from the other computer')); h.st.callsFail = true; await h.p.evaluate(() => { __ws.readyState = 1; });
+    await h.send({ type: 'sync', days: [dayOf(noon)] }); await h.p.evaluate(() => reloadNow()); h.st.callsFail = false;
+    h.st.recs.push(L('s2', noon - 19000, 'and one more')); h.st.dayFail = true; await h.send({ type: 'sync', days: [dayOf(noon)] }); await h.p.evaluate(() => reloadNow()); h.st.dayFail = false;
+    ok('also when only the day can\'t be read just then', await h.until(() => /and one more/.test(document.querySelector('#feed').textContent)));
+    ok('a sync that came just before still shows when the list can\'t be read just then', await h.until(() => /from the other computer/.test(document.querySelector('#feed').textContent)));
+  }),
+  () => page('selected words while the transcript redraws', { recs: base() }, async (h) => {
+    await h.shows(2);
+    const pick = (a, i, b, j) => h.p.evaluate(([a, i, b, j]) => { const t = [...document.querySelectorAll('#feed .line .text')].map((x) => x.firstChild); getSelection().setBaseAndExtent(t[a], i, t[b], j); return getSelection().toString(); }, [a, i, b, j]);
+    const sel = () => h.p.evaluate(() => getSelection().toString());
+    const redraw = async (id) => { await h.send({ type: 'replace', ids: [id || 'zz'], lines: id ? [L(id + 'x', noon - 50000, 'other words')] : [] }); await h.p.evaluate(() => showCall(true)); await h.w(100); };
+    for (const [what, at, want] of [['inside a line', [0, 4, 0, 7], 'one'], ['across lines', [0, 4, 1, 3], null], ['backwards', [1, 3, 0, 4], null]]) {
+      const was = await pick(...at); await redraw(); ok(`stay selected: ${what}`, was.length > 2 && await sel() === was && (!want || was === want), [was, await sel()]);
+    }
+    ok('and backwards stays backwards', await h.p.evaluate(() => { const s = getSelection(); return s.anchorNode.data !== s.focusNode.data && !!(s.anchorNode.compareDocumentPosition(s.focusNode) & Node.DOCUMENT_POSITION_PRECEDING); }));
+    await h.p.evaluate(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('#feed')); getSelection().removeAllRanges(); getSelection().addRange(r); });
+    await redraw(); ok('everything selected: it still redraws', (await h.feed()).length === 2);
+    await pick(1, 0, 1, 3); h.st.recs = h.st.recs.filter((r) => r.id !== 'a2'); h.st.recs.push(L('a2x', noon - 50000, 'other words')); await redraw('a2');
+    ok('a line that is gone takes no other words with it', await sel() === '', await sel());
+  }),
+  () => page('names in the transcript by keyboard', { recs: [...base(), L('w', noon - 40000, 'Bob here', C1, { user: '100000000000000012', speaker: 'Bob' })] }, async (h) => {
+    await h.shows(3); const stops = () => h.p.evaluate(() => { const w = [...document.querySelectorAll('#feed .who.link')]; return [w.length, w.filter((x) => x.tabIndex === 0).length, w.indexOf(document.activeElement), w.every((x) => x.getAttribute('role') === 'button')]; });
+    let s = await stops(); ok('one Tab stop for all names, and they are buttons', s[0] >= 2 && s[1] === 1 && s[3], s);
+    await h.p.focus('#feed .who.link[tabindex="0"]'); s = await stops(); ok('the newest first', s[2] === s[0] - 1, s);
+    await h.p.keyboard.press('ArrowUp'); let u = await stops(); ok('Up goes to the one before', u[2] === s[2] - 1 && u[1] === 1, u);
+    await h.p.evaluate(() => { showCall(true); }); await h.w(100); ok('and it stays through a redraw', same(await stops(), u), await stops());
+    await h.p.keyboard.press('ArrowDown'); u = await stops(); ok('Down goes to the next', u[2] === s[2], u);
+    let at = noon + 1000; const add = async (n) => { for (let i = 0; i < n; i++) await h.line(L('m' + at, at += 100, 'more ' + i, C1, i % 2 ? {} : { user: '100000000000000012', speaker: 'Bob' })); await h.w(300); }, gap = () => h.p.evaluate(() => { const f = document.querySelector('#feed'); return Math.round(f.scrollHeight - f.scrollTop - f.clientHeight); });
+    await add(60); const vis = await h.p.evaluate(() => { const r = document.activeElement.getBoundingClientRect(), f = document.querySelector('#feed').getBoundingClientRect(); return document.activeElement.matches('.who.link') && r.top > f.top - 5 && r.top < f.bottom - 5; });
+    ok('the name you are on stays in view while lines come in', vis); ok('leaving it, the transcript follows again', await gap() > 40 && await h.p.evaluate(() => { document.querySelector('#q').focus(); return new Promise((r) => setTimeout(r, 200)); }).then(gap) < 5, await gap());
+    await add(6); ok('and goes on doing so', await gap() < 5, await gap());
+    await h.p.keyboard.press('Shift+Tab'); await h.p.focus('#feed .who.link[tabindex="0"]'); const on = () => h.p.evaluate(() => { const r = document.activeElement.getBoundingClientRect(), f = document.querySelector('#feed').getBoundingClientRect(); return document.activeElement.matches('.who.link') && r.top > f.top - 5 && r.top < f.bottom - 5; });
+    await add(60); ok('reached with Tab: it stays in view too', await on()); await h.p.focus('#q'); await h.w(100); ok('and following goes on after it', await gap() < 5, await gap());
+    s = await stops(); ok('coming back starts at the newest name', await h.p.evaluate(() => { const w = [...document.querySelectorAll('#feed .who.link')]; return w.at(-1).tabIndex === 0; }) && s[1] === 1, s);
+    await h.p.focus('#feed .who.link[tabindex="0"]'); await h.p.keyboard.press('ArrowUp'); await h.p.focus('#q'); await h.w(100); await add(5); ok('leaving from an older name, it stays there', await gap() > 5, await gap());
+    await h.p.focus('#feed .who.link[tabindex="0"]'); await h.p.keyboard.press('End');
+    await h.p.keyboard.press('Enter'); ok('Enter opens the person', await h.until(() => curView === 'people'));
+  }),
+  () => page('pressing the mouse on a name', { recs: Array.from({ length: 60 }, (_, i) => L('k' + i, noon - 60000 + i * 900, 'line ' + i, C1, i % 2 ? {} : { user: '100000000000000012', speaker: 'Bob' })) }, async (h) => {
+    await h.shows(60); let t = noon; const more = async () => { for (let i = 0; i < 12; i++) await h.line(L('m' + t, t += 100, 'more ' + i)); await h.w(300); return h.p.evaluate(() => { const f = document.querySelector('#feed'); return f.scrollHeight - f.scrollTop - f.clientHeight; }); };
+    const name = async () => { const b = await h.p.locator('#feed .who.link').last().boundingBox(); await h.p.mouse.move(b.x + 4, b.y + b.height / 2); return b; };
+    let b = await name(); await h.p.mouse.down(); await h.p.mouse.move(b.x + 150, b.y + b.height / 2, { steps: 4 }); await h.p.mouse.up(); await h.p.waitForTimeout(1600); let g = await more();
+    ok('selecting text from a name: the transcript goes on following', g < 5, g);
+    await name(); await h.p.mouse.click(b.x + 4, b.y + b.height / 2, { button: 'right' }); await h.p.keyboard.press('Escape'); await h.p.waitForTimeout(1600); g = await more(); ok('so does a right click on one', g < 5, g);
+  }),
+  () => page('editing the layout by keyboard', { recs: base() }, async (h) => {
+    await h.shows(2); await h.p.focus('#customize'); await h.p.keyboard.press('Enter');
+    ok('the button says it is on', await h.p.evaluate(() => document.querySelector('#customize').getAttribute('aria-pressed') === 'true'));
+    const at = (id) => h.p.evaluate((id) => curLayout.cols.map((c) => c.panels.findIndex((p) => p.id === id)), id), here = () => h.p.evaluate(() => [document.activeElement.closest('[data-panel]')?.dataset.panel, document.activeElement.dataset.p || document.activeElement.dataset.l]);
+    const id = await h.p.evaluate(() => curLayout.cols.find((c) => c.panels.length > 1).panels[0].id), a = await at(id);
+    const press = async (what) => { await h.p.focus(`#layout [data-panel="${id}"] .pctl [data-p="${what}"]`); await h.p.keyboard.press('Enter'); };
+    ok('only the ways it can go are offered', await h.p.evaluate((id) => document.querySelector(`#layout [data-panel="${id}"] [data-p="up"]`).disabled && !document.querySelector(`#layout [data-panel="${id}"] [data-p="down"]`).disabled, id));
+    ok('every control has a name', await h.p.evaluate(() => [...document.querySelectorAll('#layout .pctl select, #layout .pctl button')].every((x) => x.getAttribute('aria-label'))));
+    await press('down'); const b = await at(id); ok('Down: one place down', b.some((x, i) => x === a[i] + 1 && a[i] === 0), [a, b]);
+    ok('and the button keeps the focus', (await here())[0] === id && ['down', 'up'].includes((await here())[1]), await here());
+    await press('up'); ok('Up: back', same(await at(id), a), await at(id)); ok('at the top "Up" is off, and the focus stays with the panel', (await here())[0] === id, await here());
+    const from = a.findIndex((x) => x >= 0), way = from ? 'left' : 'right', other = from + (from ? -1 : 1); await press(way); const c = await at(id); ok('to the next column: at its end', c[other] > 0 && c.filter((x) => x >= 0).length === 1 && c[other] === await h.p.evaluate((o) => curLayout.cols[o].panels.length - 1, other), [a, c]);
+    await h.p.evaluate((id) => { const L = curLayout.cols.find((c) => c.panels.some((p) => p.id === id)); L.panels.splice(L.panels.findIndex((p) => p.id === id), 0, { id: 'gone-plugin', grow: 1 }); saveLayout(); applyLayout(); }, id);
+    const seen = () => h.p.evaluate((id) => { const x = [...document.querySelector(`#layout [data-panel="${id}"]`).parentElement.querySelectorAll(':scope > [data-panel]')].map((e) => e.dataset.panel); return x.indexOf(id); }, id), v = await seen(); await press('up'); ok('a panel that isn\'t loaded doesn\'t take a step', await seen() === v - 1, [v, await seen()]);
+    await h.p.focus('#layout-bar [data-l="reset"]'); await h.p.keyboard.press('Enter'); ok('Reset keeps the focus', (await here())[1] === 'reset', await here());
+    await h.p.focus('#layout-bar [data-l="which"]'); await h.p.selectOption('#layout-bar [data-l="which"]', 'share'); ok('so does choosing the screen', (await here())[1] === 'which', await here()); await h.p.selectOption('#layout-bar [data-l="which"]', 'mine');
+    await h.p.focus(`#layout [data-panel="${id}"] .pctl [data-p="hide"]`); await h.p.keyboard.press('Enter'); ok('hidden: the focus goes to "Add a panel"', same(await here(), [undefined, 'add']) || (await here())[1] === 'add', await here());
+    await h.p.focus('#layout-bar [data-l="done"]'); await h.p.keyboard.press('Enter'); ok('Done: back to the button, which says it is off', await h.p.evaluate(() => document.activeElement.id === 'customize' && document.activeElement.getAttribute('aria-pressed') === 'false'));
+  }),
+  () => page('shortcuts and an open question', { recs: base() }, async (h) => {
+    await h.shows(2); const state = () => h.p.evaluate(() => [curView, document.body.className, document.querySelector('#shell').className, document.activeElement.id]);
+    await h.p.evaluate(() => { confirmBox('Delete it?', 'text', '', 'Delete'); }); await h.w(100); const was = await state();
+    ok('a question is open', await h.p.evaluate(() => window.dialogOpen()));
+    for (const k of ['Meta+,', 'Control+,', 'Control+Shift+K', 'Meta+\\', 'Control+\\', 'Meta+Shift+F']) { await h.p.keyboard.press(k); await h.w(30); ok(`${k} does nothing behind it`, same(await state(), was), [was, await state()]); }
+    await h.p.keyboard.press('Escape'); await h.w(100); const side = () => h.p.evaluate(() => document.querySelector('#toggle-side').getAttribute('aria-label')), s = await side();
+    await h.p.keyboard.press('Control+\\'); await h.w(400); ok('closed: Ctrl+\\ shows or hides the list', await h.p.evaluate(() => !window.dialogOpen()) && await side() !== s, [s, await side()]);
+    ok('the open channel is marked for a screen reader', await h.p.evaluate(() => [...document.querySelectorAll('#calls [aria-current="true"]')].length === 1 && document.querySelector('#calls [aria-current]').classList.contains('on')));
+  }),
+  () => page('a plugin that never finishes starting', { recs: base(), plugins: [{ id: 'stuck', name: 'Stuck', enabled: true, main: 'main.js', js: 'export default () => new Promise(() => {});' }, { id: 'fine', name: 'Fine', enabled: true, main: 'main.js', js: 'export default () => { window.__fine = true; };' }] }, async (h) => {
+    ok('doesn\'t hold up the next one', await h.p.waitForFunction(() => window.__fine, null, { timeout: 14000 }).then(() => true, () => false));
+  }),
+];
+(async () => {
+  browser = await chromium.launch();
+  await Promise.all([0, 1, 2].map(async () => { while (tests.length) await tests.shift()(); }));
+  await browser.close();
+  console.log(failed ? `\n${failed} FAILED` : '\nPASS');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

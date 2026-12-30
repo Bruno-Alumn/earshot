@@ -4,7 +4,7 @@ const { _electron: electron } = require('playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
 const SCRATCH = path.resolve(process.argv[2]);
 const DESKTOP = path.join(__dirname, '..', 'app', 'desktop');
-const PORT = 8772;
+const [PORT, SITE] = require('./ports')(2);
 const exe = process.env.EXE || (process.platform === 'darwin'
   ? path.join(DESKTOP, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
   : path.join(DESKTOP, 'node_modules', 'electron', 'dist', 'electron.exe'));
@@ -16,13 +16,13 @@ const site = http.createServer((req, res) => {
   const f = path.join(__dirname, 'site', u === '/' ? 'index.html' : u.slice(1));
   if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { 'content-type': f.endsWith('.html') ? 'text/html' : 'audio/wav' }); fs.createReadStream(f).pipe(res);
-}).listen(8897);
+}).listen(SITE);
 (async () => {
   const dir = path.join(SCRATCH, 'create-account'), ud = path.join(dir, 'userdata');
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(ud, { recursive: true });
   fs.writeFileSync(path.join(ud, 'accounts.json'), JSON.stringify([{ id: 'main', role: 'main', partition: 'persist:test-main', testQuery: 'me=1' }]));
-  const app = await electron.launch({ executablePath: exe, args: [DESKTOP],
-    env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: 'http://localhost:8897/', CT_USER_DATA: ud, CT_SERVER_ARGS: `--out ${path.join(dir, 'tx')}` } });
+  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP],
+    env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/`, CT_USER_DATA: ud, CT_SERVER_ARGS: `--out ${path.join(dir, 'tx')}` } });
   let dash;
   for (let i = 0; i < 200 && !dash; i++) { dash = app.windows().find((w) => w.url().startsWith(`http://127.0.0.1:${PORT}`)); if (!dash) await sleep(300); }
   ok(!!dash, 'dashboard opened');

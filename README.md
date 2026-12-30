@@ -51,7 +51,7 @@ dashboard next to the call, and no audio ever leaves your machine.
 **Several accounts, several calls**
 
 - Add more accounts, each with its own call window and sign-in.
-- Give any account its own proxy (HTTP, HTTPS, SOCKS4 or SOCKS5, with or without a username and password), so several accounts can sign in from different networks at once. Webshare's proxy list lines work as they come.
+- Give any account its own proxy (HTTP, HTTPS or SOCKS5, with or without a username and password, or SOCKS4), so several accounts can sign in from different networks at once. Webshare's proxy list lines work as they come.
 - Listener accounts get a silent microphone and start with their sound off, and are still transcribed.
 - **Transcribe a channel** sends the next free account to any channel you pick; you click Join.
 - **Auto-join** (off by default) lets a free account join channels you flag as it finds them open and not full — favourites first — and move on after a few quiet minutes. A channel counts as open only with at least 2 people in it, not counting your own accounts. An account left in a channel with fewer than 2 for a minute moves to the busiest open flagged channel that none of your other accounts is in. If an account's page reloads or crashes it goes back to its channel; if it is kicked, disconnected by a moderator, or you click Leave, it stops auto-joining in that server until you turn Auto off and on. The **Auto** switch at the top of the dashboard turns all of this on and off. Flag channels with the blue and star icons under **Channels**. Discord's terms forbid automating accounts, so it is yours to turn on and judge.
@@ -248,8 +248,11 @@ cd ../app/desktop && npm ci && npx electron .
 - `node test/app-test.js <dir>`: the real app against a fake call with four speakers.
 - `node test/multi-test.js <dir>`: two accounts in separate calls, two in the same call, and Transcribe a channel.
 - `node test/autojoin-test.js` and `node test/autojoin-app-test.js <dir>`: auto-join picks the right open, non-full, flagged channel, and an account left alone moves on (unit, then the real app).
+- `node test/socks-test.js`: signing in to a SOCKS5 proxy (a pretend one on this computer).
 - `node test/proxy-app-test.js <dir>`: per-account proxies (a Webshare list line, SOCKS5, changing and removing it).
 - `node test/proxy-test.js`: the proxy formats accepted per account (no app needed).
+- `cd server && uv run python ../test/recovery_test.py`: both speech models failing at once, the program killed mid-write, a delete the disk refuses (no speech model).
+- `cd server && uv run python ../test/two_computers_test.py`: archived and merged calls stay the same on two computers, whatever happens during a sync.
 - `cd server && uv run python ../test/timing_test.py`: lines split at the right times.
 - `cd server && uv run python ../test/server_e2e.py`: the server alone, with people talking over each other.
 

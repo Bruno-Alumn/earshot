@@ -5,15 +5,16 @@ const { spawn, execSync } = require('child_process');
 const path = require('path'), fs = require('fs');
 const SCRATCH = process.argv[2], OUT = path.join(SCRATCH, 'tx-insights');
 const ok = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };
+const [PORT] = require('./ports')();
 (async () => {
   fs.rmSync(OUT, { recursive: true, force: true });
   execSync(`cp -R "${path.join(__dirname, '..', 'transcripts')}" "${OUT}"`);
-  const srv = spawn(path.join(__dirname, '..', 'server', '.venv', 'bin', 'python'), [path.join(__dirname, '..', 'server', 'server.py'), '--port', '8780', '--out', OUT]);
+  const srv = spawn(path.join(__dirname, '..', 'server', '.venv', 'bin', 'python'), [path.join(__dirname, '..', 'server', 'server.py'), '--port', String(PORT), '--out', OUT]);
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   while (!log.includes('Dashboard:')) await new Promise((r) => setTimeout(r, 300));
   const b = await chromium.launch(); const page = await b.newPage({ viewport: { width: 1320, height: 900 } });
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
-  await page.goto('http://127.0.0.1:8780/'); await page.waitForTimeout(1500);
+  await page.goto(`http://127.0.0.1:${PORT}/`); await page.waitForTimeout(1500);
 
   const api = await page.evaluate(() => fetch('/api/insights').then((r) => r.json()));
   ok(api.totals.lines > 1000 && api.people.length > 5 && api.words.length > 20, `api: ${api.totals.lines} lines, ${api.people.length} people, ${api.words.length} words`);

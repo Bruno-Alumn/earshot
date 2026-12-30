@@ -1,0 +1,416 @@
+// Pieces of the desktop app's main.js run on their own with fake windows and a fake server
+// (nothing opens): what auto-join may join and click, a kick right after joining, a damaged
+// list of stops, and restarting the server twice in a row.
+//   node test/main-test.js        (MAIN=<file> tests another copy)
+const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm'), { EventEmitter } = require('events');
+const DESKTOP = path.join(__dirname, '..', 'app', 'desktop');
+const src = fs.readFileSync(process.env.MAIN || path.join(DESKTOP, 'main.js'), 'utf8');
+let failed = 0;
+const ok = (name, cond, extra) => { console.log((cond ? '  ok   ' : '  FAIL ') + name + (cond || extra === undefined ? '' : ' ' + JSON.stringify(extra))); if (!cond) failed++; };
+const cut = (from, to) => { const a = src.indexOf(from), b = src.indexOf(to, a); if (a < 0 || b < 0) throw new Error('main.js changed: ' + from); return src.slice(a, b); };
+const SPEED = 50, quick = (f, ms) => setTimeout(f, ms / SPEED), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const G = '900000000000000001', CH = '700000000000000001', OTHER = '700000000000000002';
+const AUTO = cut('const CLICK_JOIN_JS', 'function openExternal');
+// One signed-in account with one open, flagged channel; its page answers where it is.
+function world({ here = null } = {}) {
+  const wc = Object.assign(new EventEmitter(), { url: 'about:blank', clicks: 0, here, send() {}, getURL: () => wc.url,
+    executeJavaScript: async (js) => { if (/__dtHook/.test(js)) return wc.here === undefined ? null : { ch: wc.here }; if (/join voice/i.test(js)) { wc.clicks++; if (wc.noButton) return false; } return true; } });
+  const w = { webContents: wc, loads: [], isDestroyed: () => false, loadURL: async (u) => { w.loads.push(u); wc.url = u; quick(() => wc.emit('did-finish-load'), 100); } };
+  const now = Date.now();
+  const a = { id: 'l1', userId: '1', directory: [{ id: G, name: 'Stone Harbor', channels: [{ id: CH, name: 'Voice 4' }, { id: OTHER, name: 'Side room' }] }] };
+  const r = { win: w, wsOpen: true, capturing: true, statusAt: now, status: { me: { id: '1' }, occ: [{ id: CH, count: 3, limit: 0 }] } };
+  const c = { ...require('../app/desktop/autojoin'), console: { log() {} }, setTimeout: quick, Date, JSON, Map, Set, Math, Object, Promise, URL, sleep: (ms) => new Promise((f) => quick(f, ms)),
+    rt: new Map([['l1', r]]), R: () => r, winOf: () => w, accounts: [a], settings: { autoJoin: true }, paused: false, proxiesReady: true, channelFlags: { [CH]: { auto: true } },
+    AUTOJOIN_MIN: 1, AUTOJOIN_ALONE: 60, AUTOJOIN_IDLE: 300, AUTOJOIN_COOLDOWN: 60000, AUTOJOIN_BLIP: 10000, saved: 0,
+    nameOf: () => 'Listener', clearJoinHint() {}, sendWatchList() {}, broadcast() {}, createDiscord() {}, discordUrl: (_a, p) => 'https://discord.com' + p,
+    occOf: (s) => Object.fromEntries((s.occ || []).map((o) => [o.id, o])) };
+  c.appSettings = () => c.settings; c.saveAutoStops = () => { c.saved++; };
+  vm.createContext(c); vm.runInContext(AUTO + '\nthis.tick = autoJoinTick; this.click = CLICK_JOIN_JS; this.noteKicksNow = typeof noteKicksNow === "function" ? noteKicksNow : () => {}; this.afterSleep = typeof afterSleep === "function" ? afterSleep : () => {};', c);
+  return { c, w, wc, r, a };
+}
+const settle = () => sleep(150);
+
+async function joining() {
+  let x = world(); x.c.tick(); await settle();
+  ok('joins the open flagged channel', x.w.loads.length === 1 && x.w.loads[0].endsWith(CH) && x.wc.clicks === 1, [x.w.loads, x.wc.clicks]);
+  x = world(); x.c.channelFlags = {}; x.c.tick(); await settle();
+  ok('never a channel that isn\'t flagged', !x.w.loads.length && !x.wc.clicks);
+  x = world({ here: OTHER }); x.c.tick(); await settle();
+  ok('you joined a call since its last report: the page is left alone', !x.w.loads.length && !x.wc.clicks, x.w.loads);
+  x = world(); x.wc.here = undefined; x.c.tick(); await settle();
+  ok('a page that can\'t say where it is is left alone', !x.w.loads.length && !x.wc.clicks);
+  for (const [what, change] of [['the flag', (y) => { y.c.channelFlags = {}; }], ['Auto', (y) => { y.c.settings.autoJoin = false; }], ['the whole app (paused)', (y) => { y.c.paused = true; }],
+    ['that server (taken out there)', (y) => { y.r.autoStop = { [G]: {} }; }]]) {
+    x = world(); x.wc.once('did-finish-load', () => change(x)); x.c.tick(); await settle();
+    ok(`turning off ${what} while the channel loads: no click`, x.w.loads.length === 1 && !x.wc.clicks, [x.w.loads.length, x.wc.clicks]);
+  }
+  x = world(); x.wc.once('did-finish-load', () => { x.wc.url = 'https://discord.com/channels/@me/5'; }); x.c.tick(); await settle();
+  ok('ended up on another page: no click', !x.wc.clicks);
+  x = world(); x.c.proxiesReady = false; x.c.tick(); await settle();
+  ok('nothing before every account\'s proxy is in place', !x.w.loads.length);
+}
+async function kicked() {
+  const x = world(), now = Date.now();
+  // It joined and was thrown out between two rounds: the reports in between said it was in.
+  Object.assign(x.r, { autoTarget: CH, autoTargetAt: now - 3000, navAt: now - 3000, lastIn: { channelId: CH, guildId: G, at: now - 1000 } });
+  x.c.tick(); await settle();
+  ok('a kick right after joining stops auto-join in that server', !!x.r.autoStop?.[G] && x.c.saved > 0, x.r.autoStop);
+  x.r.statusAt = Date.now(); x.c.tick(); await settle();
+  ok('and it does not go back', !x.w.loads.length && !x.wc.clicks, x.w.loads);
+}
+function clicking() {
+  const { c } = world();
+  const click = (url, texts) => {
+    const u = new URL(url), hit = [];
+    const els = texts.map((t) => ({ textContent: t, getAttribute: () => null, click: () => hit.push(t) }));
+    vm.runInNewContext(c.click(CH), { location: { pathname: u.pathname, search: u.search }, URLSearchParams, document: { querySelectorAll: () => els, querySelector: () => null } });
+    return hit.join();
+  };
+  ok('clicks Join Voice on that channel\'s page', click(`https://discord.com/channels/${G}/${CH}`, ['Mute', 'Join Voice']) === 'Join Voice');
+  ok('never Join Call (someone\'s private call)', click(`https://discord.com/channels/${G}/${CH}`, ['Join Call']) === '');
+  ok('never on another channel\'s page', click(`https://discord.com/channels/${G}/${OTHER}`, ['Join Voice']) === '');
+  ok('never touches the mute or deafen buttons', click(`https://discord.com/channels/${G}/${CH}`, ['Mute', 'Unmute', 'Deafen']) === '');
+}
+// The page tells the app things: only what makes sense is kept.
+function ipc({ here = CH } = {}) {
+  const on = {}, sent = [], saved = [];
+  const kicks = []; const a = { id: 'l1', userId: '1', label: 'L', directory: [{ id: G, name: 'Stone Harbor', channels: [{ id: CH, name: 'Voice 4' }] }] };
+  const r = { capturing: true, status: null, lastIn: null };
+  const c = { ...require('../app/desktop/autojoin'), ...require('../app/desktop/store'), ipcMain: { on: (n, f) => { on[n] = f; } }, accountOfSender: () => a, R: () => r, winOf: () => null, paused: false,
+    writeJson: (_f, d) => { saved.push(d); return true; }, namesFile: () => 'names.json', loadNames: () => ({}), saveAccounts: () => true, sendTo: (_a, m) => sent.push(m), inCallOf: (s) => !!s?.channel,
+    broadcast() {}, buildMenu() {}, hello() {}, clearJoinHint() {}, nameOf: () => 'L', setTimeout: () => 0, Date, Buffer, ArrayBuffer, console: { log() {} }, noteKick: () => { kicks.push(r.lastIn.channelId); } };
+  vm.createContext(c); vm.runInContext(cut("ipcMain.on('ct:hello'", 'setInterval(() => { for (const a of accounts) winOf'), c);
+  return { on, sent, saved, a, r, kicks };
+}
+function pageMessages() {
+  const x = ipc(), odd = (n, ...v) => v.every((y) => { try { x.on[n]({}, y); return true; } catch { return false; } });
+  ok('odd values in the server list don\'t break it', odd('ct:directory', [null, 5, { id: 1, channels: 'x' }, { id: G, name: 'S', channels: [null, { id: CH, name: 'V' }] }]) && x.a.directory.at(-1).channels.length === 1, x.a.directory);
+  x.on['ct:names']({}, { '111111111111111111': 'Al', __x: 'no', '222222222222222222': { a: 1 } });
+  ok('only names for people are saved', JSON.stringify(x.saved) === '[{"111111111111111111":"Al"}]', x.saved);
+  const pcm = new ArrayBuffer(8); x.on['ct:audio']({}, { pcm, user: '1' }); const heard = x.sent.length;
+  x.r.capturing = false; x.on['ct:audio']({}, { pcm, user: '1' });
+  ok('sound is sent on, but not from an account that isn\'t transcribing', heard === 1 && x.sent.length === 1, [heard, x.sent.length]); x.sent.length = 0; x.r.capturing = true;
+  ok('sound that isn\'t sound is not sent on', odd('ct:audio', { pcm: 9e9, user: '1' }, { pcm: 'x', user: '1' }) && !x.sent.length, x.sent.length);
+}
+function kickedThenReloaded() {
+  const { classifyLeave } = require('../app/desktop/autojoin');
+  const { on, r } = ipc(), me = (ch) => ({ me: { id: '1', self: { channelId: ch } }, channel: ch ? { id: ch, guild: G } : null, occ: [] });
+  on['ct:hook-status']({}, me(CH)); if (!r.lastIn) return ok('a report puts the account in its channel', false, r);
+  r.lastIn.at -= 5000; const before = { ...r.lastIn };
+  // the page was told to reload but is still up, and still in voice when it reports; then the new page comes
+  r.navAt = Date.now() - 3000; on['ct:hook-status']({}, me(CH)); r.navAt = r.pageAt = Date.now() + 1; on['ct:hook-status']({}, me(null));
+  ok('a report from the old page during a slow reload doesn\'t make it a kick', classifyLeave({ lastIn: r.lastIn, navAt: r.navAt }) === 'reloaded', r.lastIn);
+  Object.assign(r, { lastIn: before, navAt: 0, pageAt: 0 }); on['ct:hook-status']({}, me(null));
+  ok('a kick, then a reload before the next check: still a kick', classifyLeave({ lastIn: r.lastIn, navAt: Date.now() + 1 }) === 'removed', r.lastIn);
+}
+// Quitting (or updating) before the next check: the kick is still remembered.
+async function quitting() {
+  const now = Date.now(), kick = (more) => { const x = world(); Object.assign(x.r, { lastIn: { channelId: CH, guildId: G, at: now - 3000, outAt: now - 1000 }, ...more }); x.c.noteKicksNow(); return !!x.r.autoStop?.[G] && x.c.saved > 0; };
+  ok('a kick just before quitting is saved', kick({}));
+  ok('also one right after auto-join put it there', kick({ autoTarget: CH, autoTargetAt: now - 5000 }));
+  ok('and one out of a channel auto-join was about to leave', kick({ autoTarget: OTHER, autoTargetAt: now - 2000 }));
+  const x = world(); x.r.lastIn = { channelId: CH, guildId: G, at: now }; x.c.noteKicksNow();
+  ok('quitting while in a call stops nothing', !x.r.autoStop?.[G]);
+}
+async function kickedWhileMoving() {
+  const x = world(); x.wc.once('did-finish-load', () => { x.r.lastIn = { channelId: OTHER, guildId: G, at: Date.now() - 50, outAt: Date.now() }; });
+  x.c.tick(); await settle(); ok('kicked while auto-join is opening the next channel: no click', x.w.loads.length === 1 && !x.wc.clicks, [x.w.loads.length, x.wc.clicks]);
+  x.r.statusAt = Date.now(); x.r.lastIn.outAt -= 10000; x.c.tick(); await settle(); ok('and it stops there', !!x.r.autoStop?.[G] && !x.wc.clicks, x.r.autoStop);
+}
+async function updating() {
+  const did = [], c = { updating: false, noServer() {}, console: { log() {} }, splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, noteKicksNow: () => did.push('kicks'), app: { relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
+  vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.state = () => updating;', c);
+  await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
+  c.updating = false; c.app.relaunch = () => { throw new Error('disk full'); }; did.length = 0; await c.go({}).catch(() => {});
+  const threw = [c.state(), [...did], c.said];
+  Object.assign(c, { IS_MAC: true, run: async () => 1, path, ROOT: '/x', process: { env: {} } }); c.said = null; did.length = 0; await c.go({ rebuild: true });
+  ok('so does a failed rebuild', !did.includes('exit') && c.state() === false && /rebuild failed/.test(c.said?.[0]) && c.said[1].offerStart, [did, c.said]);
+  did.splice(0, 9, ...threw[1]); c.said = threw[2];
+  ok('an update that fails says so, and Start works again', !did.includes('exit') && c.state() === false && /didn't finish/.test(c.said?.[0]) && c.said[1].offerStart, [did, c.said]);
+}
+async function closing() {
+  const did = [], c = { quitting: false, noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
+  vm.createContext(c); vm.runInContext(cut('async function quit()', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c); await c.go();
+  ok('quitting saves kicks before the server stops, and ones from while it did', did.join() === 'kicks,stop,kicks,quit', did);
+}
+// A proxy that refuses the login: not asked again with the same one, and the page waits longer each time.
+function refusedLogin() {
+  const on = {}; let answered = 0, held = 0;
+  const c = { app: { on: (n, f) => { on[n] = f; } }, proxyDetailsFor: () => ({ username: 'u', password: 'p' }) };
+  vm.createContext(c); vm.runInContext(cut("app.on('login', (event", '// ----'), c);
+  const ask = (first) => on.login({ preventDefault: () => held++ }, null, { firstAuthAttempt: first }, { isProxy: true }, () => answered++);
+  ask(true); ask(false); ok('a proxy gets the login once, and a refused one is not sent again', answered === 1 && held === 1, [answered, held]);
+  const wc = new EventEmitter(), waits = [], r = {}; wc.getURL = () => '';
+  const c2 = { wc, w: { isDestroyed: () => false, loadURL: async () => {} }, a: { id: 'l1' }, R: () => r, quitting: false, console: { log() {} }, Math, Date, nameOf: () => 'L', isDiscordUrl: () => true, discordUrl: () => '', clearTimeout() {}, setTimeout: (_f, ms) => { waits.push(ms); return 1; } };
+  vm.createContext(c2); vm.runInContext(cut('let reloadTimer = 0, loadFails = 0;', "w.on('page-title-updated'"), c2);
+  const fail = (code) => { wc.emit('did-navigate', {}, 'https://discord.com/', code); wc.emit('did-fail-load', {}, -111, 'refused', 'https://discord.com/', true); };
+  fail(407); fail(407); fail(407); wc.emit('did-navigate', {}, 'https://discord.com/', 200); wc.emit('did-fail-load', {}, -106, 'offline', 'https://discord.com/', true);
+  ok('and the waits grow until a page loads', waits.join() === '5000,10000,20000,5000', waits);
+}
+async function nobodyKnowsTheServer() {
+  const x = world(), now = Date.now(); x.a.directory = []; x.r.lastIn = { channelId: CH, guildId: null, at: now - 1000 }; x.r.statusAt = now;
+  x.c.tick(); await settle();
+  ok('a kick from a channel whose server isn\'t known stops that channel', !!x.r.autoStop?.['ch:' + CH], x.r.autoStop);
+  const y = world(); y.wc.once('did-finish-load', () => { y.r.autoStop = { ['ch:' + CH]: {} }; }); y.c.tick(); await settle();
+  ok('and a stopped channel isn\'t clicked', y.w.loads.length === 1 && !y.wc.clicks, [y.w.loads.length, y.wc.clicks]);
+}
+// The disk refuses the app's settings: they are used anyway, and saved when it can.
+async function fullDisk() {
+  let full = true, later; const files = {};
+  const c = { ...require('../app/desktop/store'), fs, path, JSON, Object, Set, console: { log() {} }, app: { getPath: () => '/none', setLoginItemSettings() {} }, TEST: true, IS_WIN: false, process, setTimeout: () => 0, setInterval: (f) => { later = f; },
+    writeJson: (f, d) => { if (full) return false; files[path.basename(f)] = JSON.parse(JSON.stringify(d)); return true; }, readJson: (f) => ({ data: files[path.basename(f)] || null }),
+    rt: new Map([['l1', { autoStop: { [G]: {} } }]]), accounts: [{ id: 'l1' }], broadcast() {}, safeStorage: { isEncryptionAvailable: () => false }, accountsFile: () => 'accounts.json' };
+  files['settings.json'] = { autoJoin: true };
+  vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('function saveAutoStops', 'const R = ') .replace(/^/, "const autoStopsFile = () => 'stops.json';\n") + cut('const APP_DEFAULTS', '// Sound on/off for you') + '\nthis.set = setAppSetting; this.get = appSettings;', c);
+  c.set('autoJoin', false);
+  ok('turning Auto off works with a full disk', c.get().autoJoin === false && files['settings.json'].autoJoin === true, c.get());
+  full = false; later();
+  ok('and is saved when there is room again, stops too', files['settings.json'].autoJoin === false && !!files['stops.json'], files);
+}
+async function hint() {
+  let x = world(); x.r.hint = { at: Date.now() - 1000 }; x.c.tick(); await settle();
+  ok('an account waiting for you to click Join Voice is left alone', !x.w.loads.length);
+  x = world(); x.r.hint = { at: Date.now() - 3600000 }; x.c.tick(); await settle();
+  ok('one never used in an hour goes back to auto-join', x.w.loads.length === 1);
+}
+function chatButtons() {
+  const { c } = world(); let hit = 0;
+  const e = { textContent: 'Join Voice', getAttribute: () => null, closest: (q) => (/chat-messages/.test(q) ? {} : null), click: () => hit++ };
+  vm.runInNewContext(c.click(CH), { location: { pathname: `/channels/${G}/${CH}`, search: '' }, URLSearchParams, document: { querySelectorAll: () => [e], querySelector: () => null } });
+  ok('never a button inside a chat message, whatever it says', !hit);
+}
+// Sharing: nothing is captured before you pick it, however the page asks.
+async function sharing() {
+  const get = (role, url = 'https://discord.com/x') => {
+    const h = {}, asked = []; let answer;
+    const ses = { setUserAgent() {}, setPermissionRequestHandler: (f) => { h.req = f; }, setPermissionCheckHandler() {}, setDisplayMediaRequestHandler: (f) => { h.show = f; } };
+    const c = { session: { fromPartition: () => ses }, chromeUserAgent: () => '', acct: () => ({ role }), isDiscordUrl: (u) => /^https:\/\/discord\.com\//.test(u), TEST: false, process, setTimeout, console,
+      pickShareSource: () => { asked.push(1); return new Promise((r) => { answer = r; }); } };
+    vm.createContext(c); vm.runInContext(cut('function setupDiscordSession', '// ----------------------------------------------------------------- screen share') + '\nthis.go = setupDiscordSession;', c);
+    c.go({ id: 'm', role, partition: 'p' });
+    const req = (perm, types) => { const o = { v: null }; h.req(null, perm, (v) => { o.v = v; }, { requestingUrl: url, mediaTypes: types }); return o; };
+    return { req, show: () => { let v; h.show({}, (x) => { v = x; }); return v; }, asked, pick: async (v) => { answer?.(v); await sleep(5); } };
+  };
+  let s = get('main'), o = s.req('display-capture', ['video']); await sleep(5);
+  ok('asking for the screen opens the picker and waits', s.asked.length === 1 && o.v === null, [s.asked.length, o.v]);
+  await s.pick(null); ok('nothing picked: refused', o.v === false, o.v);
+  s = get('main'); o = s.req('display-capture', ['video']); await sleep(5); await s.pick({ video: 'win' });
+  ok('picked: the page gets that, and only once', o.v === true && s.show()?.video === 'win' && !s.show()?.video, o.v);
+  s = get('listener'); o = s.req('display-capture', ['video']); await sleep(5);
+  ok('a listener account can\'t share, and nothing opens', o.v === false && !s.asked.length, o.v);
+  ok('nor use the camera', s.req('media', ['video']).v !== true);
+  s = get('main', 'https://evil.example/'); o = s.req('display-capture', ['video']); await sleep(5);
+  ok('nor can another site', o.v === false && !s.asked.length, o.v);
+  s = get('main'); o = s.req('media', ['audio']); await sleep(5); const cam = s.req('media', ['video']); await sleep(5);
+  ok('the microphone stays refused, the camera works', o.v === false && cam.v === true, [o.v, cam.v]);
+  o = s.req('geolocation'); await sleep(5); ok('and nothing else is allowed', o.v === false, o.v);
+}
+async function oldScreenCapture() {
+  const real = [], md = function () {}; md.prototype.getUserMedia = async (c) => { real.push(c); return {}; };
+  const nav = function () { this.mediaDevices = new md(); }; nav.prototype.webkitGetUserMedia = (x, yes) => { real.push(x); yes('GOT IT'); };
+  const c = { MediaDevices: md, Navigator: nav, window: { AudioContext: class { createMediaStreamDestination() { return { stream: 'silent' }; } } }, DOMException: class extends Error {}, Promise, JSON, localStorage: { getItem: () => null } };
+  vm.createContext(c); vm.runInContext(cut('const KRISP_OFF', "let hookSource = ''") + '\nthis.prelude = MIC_OFF_PRELUDE;', c); vm.runInContext(c.prelude, c);
+  const g = (x) => new md().getUserMedia(x).then((v) => v, () => 'refused');
+  ok('the old way to capture the screen is refused', await g({ video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: 'screen:1:0' } } }) === 'refused' && !real.length, real);
+  ok('by its older name too', await new Promise((r) => new nav().webkitGetUserMedia({ video: { mandatory: { chromeMediaSource: 'desktop' } } }, r, () => r('refused'))) === 'refused' && !real.length, real);
+  ok('the camera is still asked for, the microphone never', typeof await g({ video: true }) === 'object' && await g({ audio: true }) === 'silent' && real.length === 1, real);
+}
+async function proxySave() {
+  const a = { id: 'l1', partition: 'p', proxy: 'old.example.com:80' }; let applied = 0;
+  const c = { ...require('../app/desktop/proxy'), acct: () => a, saveAccounts: () => false, applyProxy: async () => { applied++; return { ok: true }; }, winOf: () => null, broadcast() {}, buildMenu() {}, accountSummary: () => ({}) };
+  vm.createContext(c); vm.runInContext(cut('const proxyTurn', '// ----------------------------------------------------------------- Webshare') + '\nthis.set = setAccountProxy;', c);
+  const r = await c.set('l1', 'new.example.com:80');
+  ok('a proxy that can\'t be saved is not used, and says so', !!r.error && a.proxy === 'old.example.com:80' && !applied, [r, a.proxy, applied]);
+  c.saveAccounts = () => true; c.applyProxy = async () => ({ ok: false, error: 'no' });
+  const r2 = await c.set('l1', 'new.example.com:80'); ok('nor is one that can\'t be used', r2.error === 'no' && a.proxy === 'old.example.com:80', [r2, a.proxy]);
+}
+async function proxyTwice() {
+  // Two changes in a row: each is finished (or taken back) before the next begins, so what is saved is what is used.
+  const a = { id: 'l1', partition: 'p', proxy: 'old.example.com:80' }, b = { id: 'l2', partition: 'q' }, used = {}, order = [];
+  const c = { ...require('../app/desktop/proxy'), acct: (id) => (id === 'l1' ? a : b), saveAccounts: () => true, winOf: () => null, broadcast() {}, buildMenu() {}, accountSummary: () => ({}), Map, Promise,
+    applyProxy: async (x) => { const p = x.proxy || ''; order.push(p); await sleep(/slow/.test(p) ? 60 : 5); if (/slow/.test(p)) return { ok: false, error: 'no' }; used[x.id] = p; return { ok: true }; } };
+  vm.createContext(c); vm.runInContext(cut('const proxyTurn', '// ----------------------------------------------------------------- Webshare') + '\nthis.set = setAccountProxy;', c);
+  const [r1, r2] = await Promise.all([c.set('l1', 'slow.example.com:80'), c.set('l1', 'new.example.com:80'), c.set('l2', 'b.example.com:80').then(() => order.push('other done'))]);
+  ok('two proxy changes in a row: the last one is saved and in use', r1.error === 'no' && r2.ok && a.proxy === 'new.example.com:80' && used.l1 === a.proxy, [r1, r2, a.proxy, used, order]);
+  ok('another account doesn\'t wait for it', order.indexOf('other done') < order.indexOf('new.example.com:80') && used.l2 === 'b.example.com:80', order);
+  c.saveAccounts = () => { throw new Error('odd'); }; await c.set('l1', 'x.example.com:80').catch(() => {}); c.saveAccounts = () => true;
+  ok('and one that breaks doesn\'t block the next', (await c.set('l1', 'last.example.com:80')).ok && used.l1 === 'last.example.com:80', used);
+}
+function stops() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stops-')), file = path.join(dir, 'autojoin-stops.json');
+  const load = (text) => {
+    for (const f of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, f));
+    fs.writeFileSync(file, text);
+    const rt = new Map(), settings = { autoJoin: true };
+    const c = { ...require('../app/desktop/store'), fs, path, console: { log() {} }, app: { getPath: () => dir }, accounts: [{ id: 'l1' }], rt, R: (id) => rt.get(id) || rt.set(id, {}).get(id),
+      appSettings: () => settings, setAppSetting: (k, v) => { settings[k] = v; } };
+    vm.createContext(c); vm.runInContext(cut('const autoStopsFile', 'function saveAutoStops') + '\nloadAutoStops();', c);
+    return { settings, stop: rt.get('l1')?.autoStop };
+  };
+  ok('a stop is remembered', !!load(JSON.stringify({ l1: { [G]: { guildId: G } } })).stop[G]);
+  ok('a stop that lost its details is still a stop', !!load(JSON.stringify({ l1: { [G]: null } })).stop[G]);
+  ok('a list of stops that can\'t be read turns Auto off', load('{"l1": {"9000').settings.autoJoin === false);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+async function restart() {
+  const said = []; let owner = null, n = 0;                        // the process holding the port
+  const c = { console: { log() {} }, setTimeout: quick, process: { env: {}, pid: 1 }, fs: { openSync: () => 1, closeSync() {}, existsSync: () => true }, path, LOG: 'x', SERVER_DIR: '/s', PORT: 1,
+    TEST: false, IS_WIN: false, quitting: false, stoppedByUser: false, stopping: null, updating: false, server: null, splash: (t) => said.push(t), showDashboard() {}, updateTray() {}, killTree: async () => {},
+    sleep: (ms) => new Promise((f) => quick(f, ms)), serverUp: async () => !!owner, listeningPids: async () => [],
+    request: async () => { const p = owner; quick(() => { if (owner === p) owner = null; if (p) { p.exitCode = 0; p.emit('exit', 0); } }, 700); },
+    spawn: () => { const p = Object.assign(new EventEmitter(), { pid: ++n, exitCode: null }); quick(() => { if (owner) { p.exitCode = 1; p.emit('exit', 1); } else owner = p; }, 300); return p; } };
+  vm.createContext(c); vm.runInContext(cut('function serverPython', '// ----------------------------------------------------------------- accounts') + '\nthis.start = startServer; this.again = restartServer; this.stop = stopServer; this.now = () => server; this.upd = (v) => { updating = v; };', c);
+  const settled = async (f) => { for (let i = 0; i < 300 && !f(); i++) await sleep(20); await sleep(100); };
+  await c.start(); c.again(); await sleep(200 / SPEED); c.again(); await sleep(6000 / SPEED); await settled(() => owner && c.now()?.pid === owner.pid);
+  ok('Restart pressed twice: one server runs, and the app knows it', !!owner && c.now()?.pid === owner.pid, [owner?.pid, c.now()?.pid]);
+  const was = owner; said.length = 0; c.stop(); await sleep(200 / SPEED); await Promise.race([c.start(), sleep(300)]);
+  ok('Start pressed while it is still stopping: a new server runs', !!owner && owner !== was && c.now() === owner && !said.some((t) => /unexpectedly/.test(t)), [owner?.pid, was.pid, said]);
+  c.stop(); await sleep(200 / SPEED); c.start(); await sleep(100 / SPEED); await c.stop(); await sleep(3000 / SPEED);
+  ok('Stop, Start, Stop: it stays stopped', !owner && !c.now(), [owner?.pid]);
+  await c.start(); await settled(() => owner && c.now()?.pid === owner.pid);
+  c.stop(); await sleep(200 / SPEED); c.start(); c.upd(true); await sleep(4000 / SPEED); ok('an update that begins while Start waits: no server is started under it', !owner, owner?.pid); c.upd(false); await c.start();
+  said.length = 0; c.upd(true); await c.stop({ quiet: true }); await sleep(1500 / SPEED); await c.start();
+  c.stop(); c.again();
+  ok('during an update the server stays stopped, and no Start button appears', !owner && said.length === 3 && said.every((t) => /Installing/.test(t)), said);
+}
+// A voice blip, a kick that is overtaken by the next join, and one too quick to be seen.
+async function blips() {
+  const now = Date.now(), out = (ago) => ({ channelId: CH, guildId: G, at: now - ago - 1000, outAt: now - ago });
+  let x = world(); x.r.lastIn = out(1500); x.c.tick(); await settle();
+  ok('out of voice for a moment: no stop yet, and nothing is joined', !x.r.autoStop?.[G] && !x.w.loads.length && !x.wc.clicks, [x.r.autoStop, x.w.loads]);
+  x.r.status = { ...x.r.status, me: { id: '1', self: { channelId: CH } } }; x.r.lastIn = { channelId: CH, guildId: G, at: now }; x.c.tick(); await settle();
+  ok('back by itself: auto-join goes on', !x.r.autoStop?.[G]);
+  x = world(); x.r.lastIn = out(11000); x.c.tick(); await settle();
+  ok('still out after that: it stops there, and does not go back', !!x.r.autoStop?.[G] && !x.w.loads.length && !x.wc.clicks, x.r.autoStop);
+  x = world(); x.c.paused = true; x.r.lastIn = out(1500); x.c.tick(); x.c.noteKicksNow();
+  ok('quitting during the wait saves the stop at once', !!x.r.autoStop?.[G]);
+  const p = ipc(); p.r.lastIn = { channelId: OTHER, guildId: G, at: now - 3000, outAt: now - 1000 };
+  p.on['ct:hook-status']({}, { me: { id: '1', self: { channelId: CH } }, occ: [] });
+  ok('taken out of one channel and in another before the next check: the first one counts', p.kicks.join() === OTHER && p.r.lastIn.channelId === CH, [p.kicks, p.r.lastIn]);
+  p.r.lastIn.outAt = Date.now(); p.on['ct:hook-status']({}, { me: { id: '1', self: { channelId: CH } }, occ: [] });
+  ok('back in the same channel is not a kick', p.kicks.length === 1 && !p.r.lastIn.outAt);
+}
+async function neverGetsIn() {
+  const x = world();
+  for (let i = 0; i < 4; i++) {
+    x.r.cooldowns = {}; x.r.statusAt = Date.now(); x.c.tick(); await settle();
+    if (x.r.autoTarget) { x.r.autoTargetAt -= 21000; if (x.r.clickedAt) x.r.clickedAt -= 21000; }
+    x.r.statusAt = Date.now(); const cands = x.r.status.occ; x.r.status.occ = []; x.c.tick(); x.r.status.occ = cands;
+  }
+  ok('Join clicked twice and it never got in (thrown out at once): it stops there', x.wc.clicks === 2 && !!x.r.autoStop?.['ch:' + CH] && x.c.saved > 0, [x.wc.clicks, x.r.autoStop]);
+}
+async function noButton() {
+  const x = world(); x.wc.noButton = true;                    // the page has no Join button (it is slow, or the channel is full)
+  for (let i = 0; i < 4; i++) { x.r.cooldowns = {}; x.r.statusAt = Date.now(); x.c.tick(); await settle(); if (x.r.autoTarget) x.r.autoTargetAt -= 21000; x.r.statusAt = Date.now(); const cands = x.r.status.occ; x.r.status.occ = []; x.c.tick(); x.r.status.occ = cands; }
+  ok('no Join button found is not being thrown out: no stop', x.wc.clicks === 4 && !Object.keys(x.r.autoStop || {}).length && !x.r.clickedAt, [x.wc.clicks, x.r.autoStop]);
+  ok('ten seconds out of voice before it counts as left', new Function('process', cut('const AUTOJOIN_BLIP', '\n') + '\nreturn AUTOJOIN_BLIP;')({ env: {} }) === 10000);
+}
+function crashing() {
+  const waits = [], wc = new EventEmitter(), r = {}, clock = { t: 1e9 }; wc.getURL = () => 'u';
+  const c = { wc, a: { id: 'l1' }, R: () => r, Date: { now: () => clock.t }, Math, console: { log() {} }, nameOf: () => '', quitting: false, reloadIn: (ms) => waits.push(ms) };
+  vm.createContext(c); vm.runInContext(cut("wc.on('render-process-gone', (_e, det)", "w.on('page-title-updated'"), c);
+  for (let i = 0; i < 9; i++) wc.emit('render-process-gone', {}, { reason: 'crashed' });
+  ok('a page that keeps crashing waits longer each time, five minutes at most', waits.join() === '3000,6000,12000,24000,48000,96000,192000,300000,300000', waits);
+  waits.length = 0; clock.t += 600001; wc.emit('render-process-gone', {}, { reason: 'crashed' }); ok('ten quiet minutes later it is quick again', waits.join() === '3000', waits);
+  waits.length = 0; wc.emit('render-process-gone', {}, { reason: 'clean-exit' }); ok('one that was closed isn\'t brought back', !waits.length, waits);
+}
+function viewMenu() {
+  const ran = [], c = { dash: { isDestroyed: () => false, webContents: { executeJavaScript: async (x) => { ran.push(x); } } } };
+  vm.createContext(c); vm.runInContext(cut('  const js = (code) =>', '  t.push({ label: \'View\'') + '\nthis.js = js;', c);
+  const did = []; for (const open of [true, false]) { c.js('go()')(); vm.runInNewContext(ran.at(-1), { window: { dialogOpen: () => open }, go: () => did.push(open) }); }
+  ok('the View menu does nothing behind an open question', did.join() === 'false', did);
+}
+// The same with several flagged channels: each failure counts, whatever was tried in between.
+async function neverGetsInAnywhere() {
+  const CH3 = '900000000000000013', x = world(), all = [CH, OTHER, CH3];
+  x.a.directory[0].channels.push({ id: CH3, name: 'Third room' });
+  x.c.channelFlags = Object.fromEntries(all.map((id) => [id, { auto: true }])); x.r.status.occ = all.map((id) => ({ id, count: 3, limit: 0 }));
+  const clicked = [];
+  for (let i = 0; i < 10; i++) {
+    x.r.cooldowns = Object.fromEntries(Object.entries(x.r.cooldowns || {}).map(([k, t]) => [k, t - 25000]).filter(([, t]) => t > Date.now()));
+    x.r.statusAt = Date.now(); const was = x.wc.clicks; x.c.tick(); await settle(); if (x.wc.clicks > was) clicked.push(x.r.autoTarget);
+    if (x.r.autoTarget) { x.r.autoTargetAt -= 21000; if (x.r.clickedAt) x.r.clickedAt -= 21000; }
+    x.r.statusAt = Date.now(); const cands = x.r.status.occ; x.r.status.occ = []; x.c.tick(); x.r.status.occ = cands;
+  }
+  ok('several flagged channels, thrown out of each at once: three clicks, then that server is left alone', clicked.length === 3 && new Set(clicked).size > 1 && !!x.r.autoStop?.[G], [clicked, x.r.autoStop]);
+}
+// Rooms made on the spot (a flagged server, a bot that throws it out of each new one), and what must not count.
+async function newRooms() {
+  const miss = async (x, n, ago = 0, movedTo = null) => { for (let i = 0; i < n; i++) {
+    x.r.cooldowns = {}; const id = '90000000000000010' + i; x.r.status.occ = [{ id, count: 3, limit: 0 }]; x.r.status.lobby = { guilds: [{ id: G, channels: [{ id, name: 'Room', people: [{ id: '7' }] }] }] };
+    x.r.statusAt = Date.now(); x.c.tick(); await settle(); if (!x.r.autoTarget) continue;
+    x.r.autoTargetAt -= 21000; x.r.clickedAt -= 21000; x.r.statusAt = Date.now(); const st = x.r.status;
+    x.r.status = { ...st, occ: [], lobby: null, me: movedTo ? { id: '1', self: { channelId: movedTo } } : st.me }; x.c.tick(); x.r.status = st; x.r.lastIn = null;
+    for (const m of x.r.noShow || []) m.at -= ago;
+  } };
+  const make = () => { const x = world(); x.c.channelFlags = { [require('../app/desktop/autojoin').guildKey(G)]: { auto: true } }; return x; };
+  let x = make(); await miss(x, 7);
+  ok('thrown out of rooms made on the spot: three clicks, then that server is left alone', x.wc.clicks === 3 && x.r.autoStop?.[G]?.guildName === 'Stone Harbor', [x.wc.clicks, x.r.autoStop, x.r.noShow]);
+  x = make(); await miss(x, 4, 3600001); ok('an hour apart they don\'t add up', x.wc.clicks === 4 && !x.r.autoStop?.[G], [x.wc.clicks, x.r.autoStop]);
+  x = make(); await miss(x, 4, 0, OTHER); ok('moved to another channel by the server is not thrown out', x.wc.clicks === 4 && !Object.keys(x.r.autoStop || {}).length && !x.r.noShow?.length, [x.wc.clicks, x.r.autoStop, x.r.noShow]);
+}
+// What the app sets up when it starts, and what goes with an account.
+async function starting() {
+  const h = {}, c = { session: { defaultSession: { setPermissionRequestHandler: (f) => { h.ask = f; }, setPermissionCheckHandler: (f) => { h.check = f; } } }, powerMonitor: { on: (n, f) => { h[n] = f; } }, afterSleep() {} };
+  vm.createContext(c); vm.runInContext(cut('  const dashMay =', '  accounts = loadAccounts()'), c);
+  const ask = (p) => { let a; h.ask(null, p, (v) => { a = v; }); return a; }, no = ['media', 'geolocation', 'notifications', 'midiSysex', 'display-capture', 'clipboard-read', 'openExternal'];
+  ok('our own pages may copy text and nothing else', ask('clipboard-sanitized-write') && h.check(null, 'clipboard-sanitized-write') && no.every((p) => ask(p) === false && h.check(null, p) === false));
+  ok('waking up is noticed', h.resume === c.afterSleep);
+  const closed = [], d = { acct: () => ({ id: 'b', role: 'listener', partition: 'p' }), dialog: { showMessageBox: async () => ({ response: 0 }) }, dash: null, nameOf: () => '', accounts: [{ id: 'b' }], saveAccounts() {}, winOf: () => null, rt: new Map(), useRelay: (id, y) => closed.push([id, y]), session: { fromPartition: () => ({ clearStorageData: async () => {} }) }, buildMenu() {}, broadcast() {} };
+  vm.createContext(d); vm.runInContext(cut('async function removeAccount', 'function setRole') + '\nthis.go = removeAccount;', d); await d.go('b');
+  ok('removing an account closes its relay', JSON.stringify(closed) === '[["b",null]]', closed);
+}
+function sleeping() {
+  const x = world(), old = Date.now() - 3600000; Object.assign(x.r, { inSince: old, aloneSince: old }); x.c.afterSleep();
+  ok('an hour asleep is not an hour of silence or of being alone', Date.now() - x.r.inSince < 1000 && Date.now() - x.r.aloneSince < 1000);
+}
+function picking() {
+  const go = (lastIn, ch) => { const kicks = [], r = { lastIn }, wc = { once() {} }, w = { webContents: wc, loadURL: async () => {}, show() {}, focus() {} };
+    const c = { accounts: [{ id: 'l1', directory: [{ id: G }] }], accountSummary: () => ({}), nameOf: () => '', R: () => r, discordUrl: () => '', winOf: () => w, createDiscord() {}, broadcast() {}, setTimeout, Date, noteKick: () => kicks.push(1) };
+    vm.createContext(c); vm.runInContext(cut('function transcribeChannel', 'const JOIN_CSS') + '\nthis.go = transcribeChannel;', c); c.go(G, ch); return [kicks.length, r.lastIn]; };
+  const kicked = { channelId: OTHER, guildId: G, at: 1, outAt: 2 };
+  ok('picking a channel right after a kick from another keeps that stop', JSON.stringify(go({ ...kicked }, CH)) === '[1,null]');
+  ok('picking the same one again is your choice', JSON.stringify(go({ ...kicked }, OTHER)) === '[0,null]');
+}
+// Our own windows: a page that crashed or didn't load comes back.
+async function windows() {
+  const made = [];
+  const c = { updating: false, noServer: () => c.splash('The server is stopped.'), quitting: false, dash: null, server: {}, shareWins: new Map(), BASE: 'http://127.0.0.1:1/', path, __dirname: '/x', shell: {}, Math, Date, Promise, encodeURIComponent, URL, setTimeout: quick, windowBg: () => '', icon: () => undefined, openExternal() {}, isDashUrl: () => true, appState: () => ({}), serverUp: async () => true, stoppedByUser: false,
+    shown: 0, splash: (t) => { c.said = t; }, showDashboard: () => { c.shown++; }, up: true,
+    BrowserWindow: class extends EventEmitter { constructor() { super(); this.dead = false; this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send() {} }); made.push(this); } show() {} hide() {} showInactive() {} isDestroyed() { return this.dead; } destroy() { this.dead = true; this.emit('closed'); }
+      async loadURL() { quick(() => this.webContents.emit('did-finish-load'), 50); if (!c.up) throw new Error('refused'); } } };
+  vm.createContext(c); vm.runInContext(cut('function createDashboard', 'function chromeUserAgent') + cut('function openShareView', 'async function sourceFor') + '\nthis.make = createDashboard; this.share = openShareView;', c);
+  c.make(); c.dash.webContents.emit('render-process-gone', {}, { reason: 'oom' }); await sleep(1500 / SPEED);
+  ok('a crashed dashboard loads again', c.shown === 1, c.shown);
+  c.server = null; c.dash.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); await sleep(3000 / SPEED);
+  ok('or offers to start the server when that is stopped', c.shown === 1 && /stopped/.test(c.said), c.said);
+  c.up = false; const bad = await c.share('1'); c.up = true; const good = await c.share('1');
+  ok('a shared view that couldn\'t load is not kept', bad === null && !!good && !good.dead, [!!bad, !!good]);
+  ok('the next one is reused', await c.share('1') === good);
+  good.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); const next = await c.share('1');
+  ok('a crashed shared view is replaced', next !== good && good.dead && !next.dead);
+}
+// A SOCKS5 proxy with a login goes through the app's own relay; whatever fails, the account stays offline.
+async function socksLogin() {
+  const set = [], closed = []; let n = 0, refuse = false, noRelay = false;
+  const ses = { setProxy: async (x) => { if (refuse && !/:9$/.test(x.proxyRules)) throw new Error('no'); set.push(x.proxyRules || x.mode); }, clearAuthCache: async () => {}, closeAllConnections: async () => {} };
+  const c = { ...require('../app/desktop/proxy'), needsRelay: require('../app/desktop/socks-relay').needsRelay, session: { fromPartition: () => ses }, Map, Set, Number,
+    startRelay: async (p) => { if (noRelay) throw new Error('no'); const k = ++n; return { host: '127.0.0.1', port: 5000 + k, username: 'earshot', password: 'pw' + k, up: p, close: () => closed.push(k) }; }, accountOfWebContents: (x) => x, accounts: [{ id: 'a' }, { id: 'b' }] };
+  vm.createContext(c); vm.runInContext(cut('const relays = new Map()', '// One change at a time per account') + cut('function proxyDetailsFor', 'function setupDiscordSession') + '\nthis.apply = applyProxy; this.login = proxyDetailsFor;', c);
+  const a = { id: 'a', partition: 'pa', proxy: 'socks5://bob:pw@s.example:1080' }, b = { id: 'b', partition: 'pb', proxy: 'socks5://eve:pw@s.example:1080' };
+  await c.apply(a); await c.apply(b);
+  ok('each account with a SOCKS5 login gets its own relay', set.join() === 'http://127.0.0.1:5001,http://127.0.0.1:5002', set);
+  const ask = (who, port) => c.login(who, { isProxy: true, host: '127.0.0.1', port })?.password;
+  ok('and only its own login', ask(a, 5001) === 'pw1' && ask(b, 5002) === 'pw2' && ask(b, 5001) === undefined && ask(null, 5002) === 'pw2', [ask(a, 5001), ask(b, 5001)]);
+  a.proxy = 'socks5://s.example:1080'; await c.apply(a);
+  ok('without a login the browser uses the proxy itself, and the old relay closes', set.at(-1) === 'socks5://s.example:1080' && closed.join() === '1', [set.at(-1), closed]);
+  noRelay = true; a.proxy = 'socks5://bob:pw@s.example:1080'; let r = await c.apply(a);
+  ok('no relay: offline, not on your own address', !r.ok && set.at(-1) === 'http://127.0.0.1:9', [r, set.at(-1)]);
+  noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
+}
+(async () => {
+  for (const t of [joining, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, quitting, kickedWhileMoving, closing, refusedLogin, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  console.log(failed ? `\n${failed} FAILED` : '\nPASS');
+  process.exit(failed ? 1 : 0);
+})();

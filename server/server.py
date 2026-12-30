@@ -15,6 +15,7 @@ import asyncio
 import base64
 import datetime as dt
 import gc
+import glob
 import json
 import os
 import queue
@@ -25,6 +26,7 @@ import re
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -161,6 +163,7 @@ class Segmenter:
         self.silence_ms, self.max_ms, self.preroll_ms = silence_ms, max_ms, preroll_ms
         self.pre: deque[tuple[float, np.ndarray]] = deque()
         self.cur: list[tuple[float, np.ndarray]] = []
+        self.cur_ms = 0.0            # sound in the current utterance (ms)
         self.silent_ms = 0.0
         self.noise = threshold
         self.last_seen = time.time()
@@ -180,6 +183,8 @@ class Segmenter:
         # silence that was skipped: count it, and end the utterance if it's long.
         gap = t - self.last_end if self.last_end else 0
         self.last_end = t + dur
+        if gap < -300:
+            self.pre.clear()                     # the clock was set back: this sound isn't from just before
         if gap > 300:
             self.vad.reset()                     # unrelated audio follows: start the VAD fresh
             self.pre.clear()                     # and the sound before the gap is no lead-in to it
@@ -212,17 +217,19 @@ class Segmenter:
             self.noise = 0.98 * self.noise + 0.02 * rms   # (only the loudness-only gate uses it)
         if self.cur:
             self.cur.append((t, pcm))
+            self.cur_ms += dur
             self.voiced_ms += voiced * VAD_WINDOW / SR * 1000
             self.silent_ms = 0 if speech else self.silent_ms + dur
             if self.silent_ms >= self.silence_ms:
                 self.flush()
-            elif self.cur[-1][0] + dur - self.cur[0][0] >= self.max_ms:
+            elif self.cur[-1][0] + dur - self.cur[0][0] >= self.max_ms or self.cur_ms >= self.max_ms:   # (by length too: the clock can be set back)
                 self.flush()
                 self.carry = True                # mid-speech cut: the rest is the same person still talking
         elif speech:
             # the lead-in: only the sound just before this, never something left from long ago
             self.cur = [(pt, pp) for pt, pp in self.pre if t - pt <= self.preroll_ms + 50] + [(t, pcm)]
             self.pre.clear()
+            self.cur_ms = sum(len(pp) for _, pp in self.cur) / SR * 1000
             self.silent_ms = 0
             self.voiced_ms = voiced * VAD_WINDOW / SR * 1000
             self.cur_vad = score is not None
@@ -234,6 +241,11 @@ class Segmenter:
             self.pre.append((t, pcm))
             while self.pre and t - self.pre[0][0] > self.preroll_ms:
                 self.pre.popleft()
+
+    def set_channel(self, ch: dict):
+        if self.cur and (self.channel or {}).get("id") not in (None, ch.get("id")):
+            self.flush()                         # moved to another channel mid-sentence: what was said belongs to the first
+        self.channel = ch
 
     def flush(self):
         if not self.cur:
@@ -267,6 +279,118 @@ class Segmenter:
 # Held for every write to a .jsonl transcript (append or rewrite), so sync and
 # deletes never lose a line being written at the same moment.
 JSONL_LOCK = threading.RLock()
+WRITER = None                        # the Writer (set by main), so deletes can drop .md lines still waiting
+
+
+def read_lines(path: Path) -> list[str]:
+    """A transcript file's lines. A write cut off inside a character (é, an emoji) costs
+    that one line, not the whole file; only a line feed ends a line (a name can hold
+    other separators, which splitlines() would split at)."""
+    lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def swap_in(tmp: Path, path: Path):
+    """Put a finished temporary file in place of the real one, safely on disk first:
+    after a power cut the old file or the new one is there, never an empty one."""
+    with open(tmp, "rb+") as f:
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def read_saved(path: Path) -> dict:
+    """A small JSON file this app keeps ({} when there is none yet). One that can't be read
+    is copied to <name>.damaged first: the next save replaces it, and it may hold things
+    that can still be rescued (names, personality reads, test scores)."""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            return d
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        pass
+    try:
+        dst = path.with_suffix(path.suffix + ".damaged")
+        if path.exists() and not dst.exists():
+            shutil.copy(path, dst)                    # (keeps who may read it)
+            print(f"{path.name} can't be read; a copy is kept as {dst.name}", flush=True)
+    except OSError:
+        pass
+    return {}
+
+
+def line_start(r: dict) -> int:
+    """When a line started. Lines written before the lead-in fix could start minutes early
+    (a scrap of old sound was glued to the front): a few words can't take minutes, so such
+    a line starts where its words could have (about 2.6 words a second, at least 1.5 s)."""
+    t, end, text = r["t"], r.get("end"), r.get("text")
+    if isinstance(end, (int, float)) and isinstance(text, str) and text and end - t > 30000:
+        need = max(1500, len(text.split()) / 2.6 * 1000)
+        if end - t > need * 4:
+            return int(end - need)
+    return t
+
+
+def md_times(base: dt.datetime, h: int, mi: int, se: int) -> list[int]:
+    """The moment(s) an .md line's clock time can mean: two in the hour the clocks go back."""
+    w = base.replace(hour=h, minute=mi, second=se)
+    return sorted({int(w.replace(fold=f).timestamp() * 1000) for f in (0, 1)})
+
+
+def plain(v):
+    """Text that can always be written and sent: half an emoji (a name cut in the middle of one)
+    becomes "?" instead of making every later save fail."""
+    if isinstance(v, str):
+        return v if v.isascii() else v.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(v, dict):
+        return {plain(k): plain(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [plain(x) for x in v]
+    return v
+
+
+def append_jsonl(path: Path, recs: list[dict]):
+    """Append records to a .jsonl file. If the file ends mid-line (the app was killed
+    during a write), start on a fresh line first, so the next record isn't glued to
+    the broken one and lost with it."""
+    data = "".join(json.dumps(plain(r), ensure_ascii=False) + "\n" for r in recs)
+    if not data:
+        return
+    with JSONL_LOCK:
+        try:
+            if path.stat().st_size:
+                with path.open("rb") as f:
+                    f.seek(-1, os.SEEK_END)
+                    if f.read(1) != b"\n":
+                        data = "\n" + data
+        except FileNotFoundError:
+            pass
+        with path.open("a", encoding="utf-8") as f:
+            f.write(data)
+
+
+def good_rec(r) -> bool:
+    """A transcript record the code can rely on (a stray or broken line is skipped, not fatal)."""
+    return isinstance(r, dict) and isinstance(r.get("t"), (int, float)) and not isinstance(r.get("t"), bool)
+
+
+def this_run() -> list:
+    import psutil
+    return [os.getpid(), psutil.Process().create_time()]
+
+
+def other_run(note) -> bool:
+    """Was this written by another server that is still running? (Its start time tells it from a
+    later program that got the same number.)"""
+    import psutil
+    try:
+        pid, born = note["run"]
+        return pid != os.getpid() and abs(psutil.Process(pid).create_time() - born) < 2
+    except (TypeError, KeyError, ValueError, psutil.Error):
+        return False
 
 
 class Writer:
@@ -277,7 +401,13 @@ class Writer:
         self.hub = hub
         self.q = None                    # the utterance queue (set by main)
         self.pending: list = []          # .md lines waiting for anything said earlier
+        self.unsaved: list = []          # (file, record) the disk refused: tried again with the next line
+        self.md_warned = 0.0
+        self.noted: list = []            # what is in .md-waiting.json now
         self.lock = threading.Lock()
+
+    def _jl(self, when) -> Path:
+        return TRANSCRIPTS / f"{when:%Y-%m-%d}.jsonl"
 
     def _paths(self, when):
         TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
@@ -286,9 +416,71 @@ class Writer:
             md.write_text(f"# Voice call transcript, {when:%A %B} {when.day}, {when.year}\n\n", encoding="utf-8")
         return md, TRANSCRIPTS / f"{when:%Y-%m-%d}.jsonl"
 
+    # Lines wait in memory for anything said before them, so a hard kill (or a power cut) used to
+    # cost them their place in the .md. Their ids are kept in a small file meanwhile; at the next
+    # start they are looked up in the .jsonl and added. The .md itself is never compared or
+    # rebuilt: people can have edited it, and old lines exist only there.
+    def note_waiting(self, more=()):
+        """Save which lines aren't in the .md yet. Never in the way of the lines themselves."""
+        try:
+            with JSONL_LOCK:
+                with self.lock:
+                    now = [[x[6], f"{x[1]:%Y-%m-%d}"] for x in self.pending] + [list(x) for x in more]
+                if now == self.noted:
+                    return
+                p = TRANSCRIPTS / WAITING_FILE
+                if now:
+                    tmp = p.with_suffix(".tmp")
+                    tmp.write_text(json.dumps({"run": this_run(), "lines": now}), encoding="utf-8")
+                    os.replace(tmp, p)
+                else:
+                    p.unlink(missing_ok=True)
+                self.noted = now
+        except Exception:
+            pass
+
+    def recover_md(self, wait: float = 10) -> int:
+        """At start: lines the last run saved but didn't get into the .md any more."""
+        end = time.time() + wait                 # (a server that is still stopping, or one started twice, writes its lines itself)
+        while other_run((_read_json(TRANSCRIPTS / WAITING_FILE, None) or {})):
+            if time.time() > end:
+                return 0
+            time.sleep(0.1)
+        with JSONL_LOCK:
+            d = _read_json(TRANSCRIPTS / WAITING_FILE, None)
+            self.noted = None                    # (what is in the file is the last run's: it is written or removed below)
+            days: dict[str, set] = {}
+            for x in (d.get("lines") if isinstance(d, dict) and isinstance(d.get("lines"), list) else []):
+                if isinstance(x, list) and len(x) == 2 and all(isinstance(v, str) for v in x) and DAY_NAME.fullmatch(x[1]):
+                    days.setdefault(x[1], set()).add(x[0])
+            if not days:
+                self.note_waiting()
+                return 0
+            dead = {k for e in sync_deletions() for k in e.get("keys") or [] if isinstance(k, str)}      # (a delete that was cut off)
+            found = []
+            for day, ids in days.items():
+                raw, md = _raw_day(day), TRANSCRIPTS / f"{day}.md"
+                gone = {i for r in raw for i in r.get("replaces") or []}
+                have = set(read_lines(md)) if md.exists() else set()
+                for r in raw:
+                    if r.get("id") not in ids or r.get("tomb") or r.get("via") or r["id"] in gone or r["id"] in dead or not r.get("text"):
+                        continue
+                    when = dt.datetime.fromtimestamp(r["t"] / 1000)
+                    who, text, bg = str(r.get("speaker") or ""), str(r["text"]), bool(r.get("bg"))
+                    # (another time zone now: its clock time would be wrong; or it did get in, just before the stop)
+                    if f"{when:%Y-%m-%d}" == day and plain(md_line(when, who, r.get("chName"), text, bg)) not in have:
+                        found.append((r["t"], when, who, text, r.get("chName"), 0.0, r["id"], bg))
+            with self.lock:
+                self.pending += found
+            self.flush_md(force=True)
+            self.note_waiting()
+        if found:
+            print(f"{len(found)} lines from before the last stop added to the .md transcript", flush=True)
+        return len(found)
+
     def write(self, t_ms: float, dur_s: float, uid: str, speaker: str, text: str, ch: dict | None = None, bg: bool = False):
         when = dt.datetime.fromtimestamp(t_ms / 1000)
-        md, jl = self._paths(when)
+        jl = self._jl(when)
         rec = {"id": os.urandom(5).hex(), "t": int(t_ms), "end": int(t_ms + dur_s * 1000), "user": uid, "speaker": speaker, "text": text}
         if SYNC_RECENT and uid:
             with JSONL_LOCK:
@@ -298,17 +490,24 @@ class Writer:
         un = self.hub.username_of(uid)
         if un:
             rec["username"] = un         # their Discord username: the same whatever name they show
-        if uid:
-            self.hub.people_dirty.add(uid)
         if bg:
             rec["bg"] = True             # not the person's own voice (a video, someone in their room)
-        with self.lock:
-            self.pending.append((t_ms, when, speaker, text, (ch or {}).get("name"), time.time(), rec["id"], bg))
-        self.flush_md()
         if ch and ch.get("id"):
             rec.update({"ch": ch["id"], "chName": ch.get("name"), "guild": ch.get("guild"), "guildName": ch.get("guildName")})
-        with JSONL_LOCK, jl.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        # The data file first: trouble with the readable .md must never cost the line itself.
+        with JSONL_LOCK:
+            self.note_waiting([(rec["id"], f"{when:%Y-%m-%d}")])
+            self.unsaved.append((jl, rec))
+            self.save_unsaved()
+            with self.lock:
+                self.pending.append((t_ms, when, speaker, text, (ch or {}).get("name"), time.time(), rec["id"], bg))
+        if uid:
+            self.hub.people_dirty.add(uid)      # (once it is saved: their file is written from the transcripts)
+        try:
+            self._paths(when)            # the day's .md is there from its first line, even while the line waits its turn
+        except OSError:
+            pass                         # (flush_md says so and tries again)
+        self.flush_md()
         print(f"[{when:%H:%M:%S}] {speaker}: {text}", flush=True)
         self.hub.publish({"type": "line", **rec})
         return rec
@@ -320,45 +519,92 @@ class Writer:
             return
         base = old[0]
         ids = [r["id"] for r in old]
-        # Deleted (or archived away) since? Then there is nothing to rewrite.
-        days = {dt.datetime.fromtimestamp(r["t"] / 1000).strftime("%Y-%m-%d") for r in old}
-        alive = {r.get("id") for d in days for r in load_day(d)}
-        if not all(i in alive for i in ids):
-            return
-        new = []
-        for i, (t_ms, end_ms, text) in enumerate(parts):
-            rec = {"id": os.urandom(5).hex(), "t": int(t_ms), "end": int(max(end_ms, t_ms + 300)), "user": base["user"],
-                   "speaker": base["speaker"], "text": text, "refined": True}
-            for k in ("ch", "chName", "guild", "guildName", "bg", "username"):   # the 2B rewrite keeps the background flag
-                if k in base:
-                    rec[k] = base[k]
-            new.append(rec)
-        # A note in every day file that held an old line (a call can cross
-        # midnight), then each new line in its own day's file.
-        for d in sorted(days):
-            _, jl = self._paths(dt.datetime.strptime(d, "%Y-%m-%d"))
-            with JSONL_LOCK, jl.open("a", encoding="utf-8") as f:
-                f.write(json.dumps({"tomb": True, "t": int(min(r["t"] for r in old)), "replaces": ids}) + "\n")
-        for rec in new:
-            _, jl = self._paths(dt.datetime.fromtimestamp(rec["t"] / 1000))
-            with JSONL_LOCK, jl.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        with self.lock:
-            if all(any(x[6] == i for x in self.pending) for i in ids):      # not in the .md yet: swap them
-                self.pending = [x for x in self.pending if x[6] not in ids]
-                for rec in new:
-                    w = dt.datetime.fromtimestamp(rec["t"] / 1000)
-                    self.pending.append((rec["t"], w, rec["speaker"], rec["text"], rec.get("chName"), time.time(), rec["id"], bool(rec.get("bg"))))
+        # Held throughout: a delete between the check and the writes would otherwise
+        # bring the rewritten lines back into a call that was just deleted.
+        with JSONL_LOCK:
+            # Deleted (or archived away) since? Then there is nothing to rewrite.
+            days = {dt.datetime.fromtimestamp(r["t"] / 1000).strftime("%Y-%m-%d") for r in old}
+            alive = {r.get("id") for d in days for r in load_day(d)}
+            if not all(i in alive for i in ids):
+                return
+            new = []
+            for i, (t_ms, end_ms, text) in enumerate(parts):
+                rec = {"id": os.urandom(5).hex(), "t": int(t_ms), "end": int(max(end_ms, t_ms + 300)), "user": base["user"],
+                       "speaker": base["speaker"], "text": text, "refined": True}
+                for k in ("ch", "chName", "guild", "guildName", "bg", "username"):   # the 2B rewrite keeps the background flag
+                    if k in base:
+                        rec[k] = base[k]
+                new.append(rec)
+            # Each new line in its own day's file (a call can cross midnight), and a note in every
+            # day file that held an old one. The notes come last: if the disk fills up in between,
+            # the old line shows next to the new one instead of both being gone.
+            # (the note has its channel too: deleting a call in another channel must not take it, which would bring the old line back)
+            note = {"tomb": True, "t": int(min(r["t"] for r in old)), "replaces": ids, **({"ch": base["ch"]} if base.get("ch") else {})}
+            files: dict[str, list] = {}
+            for rec in new:
+                files.setdefault(dt.datetime.fromtimestamp(rec["t"] / 1000).strftime("%Y-%m-%d"), []).append(rec)
+            # (only if none of it is in the .md yet: the new wording doesn't go next to the old one)
+            with self.lock:
+                unwritten = {x[6] for x in self.pending}
+            if set(ids) <= unwritten:
+                self.note_waiting([(r["id"], d) for d, rs in files.items() for r in rs])
+            for d in sorted(set(files) - days):
+                append_jsonl(self._jl(dt.datetime.strptime(d, "%Y-%m-%d")), files[d])
+            for d in sorted(days, key=lambda d: d not in files):
+                append_jsonl(self._jl(dt.datetime.strptime(d, "%Y-%m-%d")), files.get(d, []) + [note])
+            with self.lock:
+                if all(any(x[6] == i for x in self.pending) for i in ids):      # not in the .md yet: swap them
+                    self.pending = [x for x in self.pending if x[6] not in ids]
+                    for rec in new:
+                        w = dt.datetime.fromtimestamp(rec["t"] / 1000)
+                        self.pending.append((rec["t"], w, rec["speaker"], rec["text"], rec.get("chName"), time.time(), rec["id"], bool(rec.get("bg"))))
+        if base.get("user"):
+            self.hub.people_dirty.add(base["user"])     # their people/ file still has the old wording
         self.hub.publish({"type": "replace", "ids": ids, "lines": new})
         self.flush_md()
+
+    def save_unsaved(self):
+        """Write lines to their day files, oldest first; what the disk refuses stays for next time."""
+        with JSONL_LOCK:
+            while self.unsaved:
+                jl, rec = self.unsaved[0]
+                try:
+                    jl.parent.mkdir(parents=True, exist_ok=True)      # (here: the folder can be on a drive that is unplugged)
+                    append_jsonl(jl, [rec])
+                except OSError as e:
+                    if time.time() - self.md_warned > 60:
+                        self.md_warned = time.time()
+                        print(f"Couldn't write {jl.name} ({e}); {len(self.unsaved)} lines wait in memory and are tried again", flush=True)
+                    return
+                except Exception as e:           # this one line can't be written at all: it mustn't hold up the rest
+                    print(f"A line couldn't be saved and was left out: {type(e).__name__}", flush=True)
+                self.unsaved.pop(0)
+
+    def drop_pending(self, ids) -> list:
+        """Lines deleted before they reached the .md: don't write them there later. Returns them,
+        for put_back if the delete couldn't be done after all."""
+        ids = set(ids)
+        if not ids:
+            return []
+        self.unsaved = [x for x in self.unsaved if x[1].get("id") not in ids]
+        with self.lock:
+            out = [x for x in self.pending if x[6] in ids]
+            self.pending = [x for x in self.pending if x[6] not in ids]
+        self.note_waiting()
+        return out
+
+    def put_back(self, lines: list):
+        with self.lock:
+            self.pending += lines
+        self.note_waiting()
 
     def watermark(self) -> float:
         """Clock time (ms) of the earliest speech that could still produce a line:
         someone mid-sentence, an utterance waiting in the queue, or the one being
         transcribed now. Everything said before it is final."""
         marks = []
-        try:
-            marks += [p.cur[0][0] for p in list(self.hub.people.values()) if p.cur]
+        try:      # (read each person's utterance once: the event loop can empty it meanwhile)
+            marks += [c[0][0] for c in (p.cur for p in list(self.hub.people.values())) if c]
         except Exception:
             pass
         try:
@@ -376,25 +622,104 @@ class Writer:
     def flush_md(self, force: bool = False):
         """Write .md lines in the order they were said, not the order they were
         transcribed (a long sentence finishes after a short reply that came later)."""
-        with self.lock:
-            if not self.pending:
+        if self.unsaved:
+            self.save_unsaved()
+        if not self.pending:
+            return
+        # Under the transcript lock, so a delete that rewrites the .md can't lose a line
+        # appended meanwhile, and lines it drops from pending can't be written after it.
+        with JSONL_LOCK:
+            with self.lock:
+                self._flush(force)
+            self.note_waiting()
+
+    def _flush(self, force: bool):
+        if not self.pending:
+            return
+        wm, now = self.watermark(), time.time()
+        self.pending.sort(key=lambda x: x[0])
+        cut = 0
+        for i, x in enumerate(self.pending):
+            if force or x[0] < wm or now - x[5] > 90:
+                cut = i + 1
+        if not cut:
+            return
+        ready, self.pending = self.pending[:cut], self.pending[cut:]
+        for i, (t_ms, when, speaker, text, chname, _, _, bg) in enumerate(ready):
+            try:
+                md, _ = self._paths(when)
+                append_md(md, plain(md_line(when, speaker, chname, text, bg)) + "\n\n")
+            except OSError as e:          # locked by another program, read-only, a full disk: these lines wait
+                self.pending = ready[i:] + self.pending
+                if time.time() - self.md_warned > 60:
+                    self.md_warned = time.time()
+                    print(f"Couldn't write the .md transcript ({e}); trying again later (nothing is lost)", flush=True)
                 return
-            wm, now = self.watermark(), time.time()
-            self.pending.sort(key=lambda x: x[0])
-            ready = [x for x in self.pending if force or x[0] < wm or now - x[5] > 90]
-            if not ready:
-                return
-            cut = max(i for i, x in enumerate(self.pending) if x in ready) + 1
-            ready, self.pending = self.pending[:cut], self.pending[cut:]
-        for t_ms, when, speaker, text, chname, _, _, bg in ready:
-            md, _ = self._paths(when)
-            with md.open("a", encoding="utf-8") as f:
-                # Background voices are marked, so the readable transcript doesn't put a video's words in their mouth.
-                f.write(f"**[{when:%H:%M:%S}] {speaker}{f' · {chname}' if chname else ''}:** {BG_MARK if bg else ''}{text}\n\n")
 
 
+def md_line(when, speaker: str, chname, text: str, bg: bool) -> str:
+    # Background voices are marked, so the readable transcript doesn't put a video's words in their mouth.
+    return f"**[{when:%H:%M:%S}] {speaker}{f' · {chname}' if chname else ''}:** {BG_MARK if bg else ''}{text}"
+
+
+def append_md(md: Path, text: str):
+    """Add to the end of a day's .md, on a line of its own: someone can have edited the file and
+    saved it without a last line break. A write the disk cuts off is taken back."""
+    with md.open("rb+", buffering=0) as f:      # (unbuffered: closing it must not write what was just taken back)
+        size = f.seek(0, os.SEEK_END)
+        if size:
+            f.seek(size - 1)
+            if f.read(1) not in b"\r\n":
+                text = "\n\n" + text
+        try:
+            f.seek(size); data = text.replace("\n", os.linesep).encode("utf-8")
+            while data:
+                data = data[f.write(data):]
+        except OSError:
+            try:
+                os.truncate(md, size)
+            except OSError:
+                pass
+            raise
+
+
+def md_in(t: int, who: str, stretches) -> bool:
+    """Is an .md line (1-second time, \"Speaker · Channel\") inside one of these (start, end,
+    channel name or None) stretches? Another channel's line at the same time is not."""
+    def same(name):                                 # name: one channel name, a set of them (a renamed channel), or None
+        if not name or " · " not in who:
+            return True
+        # (by its ending: a channel's own name can hold a " · " too)
+        return any(who.endswith(" · " + n) for n in (name if isinstance(name, (set, frozenset)) else (name,)))
+    return any(s0 - 1000 <= t <= e0 + 1000 and same(name) for s0, e0, name in stretches)
+
+
+def md_marks(recs: list[dict]) -> set:
+    """(second, text) of lines that stay, to tell apart .md lines in the hour the clocks go back."""
+    return {(int(r["t"] // 1000), r.get("text")) for r in recs if not r.get("tomb")}
+
+
+def md_hit(base: dt.datetime, m, stretches, kept: set) -> bool:
+    """Does this .md line (a MD_LINE match) belong to the stretches being deleted?"""
+    times = md_times(base, *(int(x) for x in m.groups()[:3]))
+    if not any(md_in(t, m.group(4), stretches) for t in times):
+        return False
+    text = m.group(5)[len(BG_MARK):] if m.group(5).startswith(BG_MARK) else m.group(5)
+    return len(times) == 1 or not any((t // 1000, text) in kept for t in times)
+
+
+def tomb_needed(r: dict, kept_ids: set) -> bool:
+    """A note that the 2B pass replaced a line, while that line stays in the file (another
+    channel's call): without the note the replaced line would come back."""
+    return bool(r.get("tomb")) and any(i in kept_ids for i in r.get("replaces") or [])
+
+
+WAITING_FILE = ".md-waiting.json"     # in transcripts/: ids of lines that aren't in the .md yet
 BG_MARK = "(background voice) "      # .md prefix for lines that didn't sound like the speaker
 MD_LINE = re.compile(r"^\*\*\[(\d\d):(\d\d):(\d\d)\] (.+?):\*\* (.*)$")
+
+
+DAY_NAME = re.compile(r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])")
 
 
 def load_day(day: str) -> list[dict]:
@@ -403,11 +728,13 @@ def load_day(day: str) -> list[dict]:
     recs: list[dict] = []
     jl, md = TRANSCRIPTS / f"{day}.jsonl", TRANSCRIPTS / f"{day}.md"
     if jl.exists():
-        for line in jl.read_text(encoding="utf-8").splitlines():
+        for line in read_lines(jl):
             try:
-                recs.append(json.loads(line))
+                r = json.loads(line)
             except ValueError:
-                pass
+                continue
+            if good_rec(r):                 # (a stray value or a broken record is skipped)
+                recs.append(r)
     synced_text: dict = {}
     for r in recs:
         if r.get("via") and r.get("text"):
@@ -415,27 +742,29 @@ def load_day(day: str) -> list[dict]:
     first = min((r["t"] for r in recs if not r.get("via")), default=float("inf"))   # lines synced in don't count:
     if md.exists():                                                                    # the .md holds only this machine's
         base = dt.datetime.strptime(day, "%Y-%m-%d")
-        for line in md.read_text(encoding="utf-8").splitlines():
+        for line in read_lines(md):
             m = MD_LINE.match(line)
             if not m:
                 continue
             h, mi, se, who, text = m.groups()
-            t = int((base.replace(hour=int(h), minute=int(mi), second=int(se))).timestamp() * 1000)
-            if t >= first - 1000:
+            times = md_times(base, int(h), int(mi), int(se))
+            t = times[0]
+            if times[-1] >= first - 1000:
                 continue
             if synced_text and any(abs(x - t) <= 2500 for x in synced_text.get(sync.norm_text(text), ())):
                 continue                                  # the other computer sent this same speech
             words = max(1, len(text.split()))
             recs.append({"t": t, "end": t + int(words / 2.6 * 1000), "user": "", "speaker": who, "text": text})
-    # Lines written before the lead-in fix could start minutes early (a scrap of old
-    # sound was glued to the front): a few words can't take minutes, so such a line
-    # starts where its words could have (about 2.6 words a second, at least 1.5 s).
     for r in recs:
-        span = r.get("end", r["t"]) - r["t"]
-        if span > 30000 and r.get("text"):
-            need = max(1500, len(r["text"].split()) / 2.6 * 1000)
-            if span > need * 4:
-                r["t"] = int(r["end"] - need)
+        if not r.get("tomb"):              # a line missing its end or text still loads, as a short empty one
+            if not isinstance(r.get("end"), (int, float)):
+                r["end"] = r["t"]
+            if not isinstance(r.get("text"), str):
+                r["text"] = "" if r.get("text") is None else str(r["text"])
+            if not isinstance(r.get("speaker"), str):
+                r["speaker"] = "" if r.get("speaker") is None else str(r["speaker"])
+    for r in recs:
+        r["t"] = line_start(r)                        # (a line whose saved start is far too early)
     gone = {x for r in recs for x in (r.get("replaces") or [])}   # lines the 2B pass rewrote
     if gone or any(r.get("tomb") for r in recs):
         recs = [r for r in recs if not r.get("tomb") and r.get("id") not in gone]
@@ -524,6 +853,44 @@ def merges_path() -> Path:
     return TRANSCRIPTS.parent / "merges.json"
 
 
+def json_unreadable(path: Path, field: str) -> bool:
+    """The file is there but can't be read as this app wrote it (cut off, or edited badly).
+    Missing is fine (nothing saved yet); unreadable must never pass for empty in sync, where
+    \"empty\" would undo everything both machines had."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        d = json.loads(raw)
+        return not isinstance(d, dict) or not isinstance(d.get(field, []), list)
+    except ValueError:
+        return True
+
+
+def keep_damaged(path: Path, field: str):
+    """Before replacing an unreadable file, keep a copy of it to look at (once)."""
+    if json_unreadable(path, field):
+        try:
+            dst = path.with_suffix(path.suffix + ".damaged")
+            if not dst.exists():
+                shutil.copyfile(path, dst)
+        except OSError:
+            pass
+        # Starting over here must not read as "everything removed" at the next sync: with no
+        # shared past for it, both computers' lists are put together instead.
+        part = {"groups": "merges", "keys": "archive"}[field]
+        for f in (TRANSCRIPTS.parent / "sync").glob("base-*.json"):
+            b = _read_json(f, None)
+            if isinstance(b, dict):
+                # ... and until that has happened, this short list isn't handed out: the other computer
+                # does have a shared past, and would take everything missing from it as removed.
+                b.pop(part, None); b["reset"] = sorted({*b.get("reset", []), part})
+                _write_json(f, b)
+
+
 def merge_groups() -> list[list[str]]:
     try:
         groups = json.loads(merges_path().read_text(encoding="utf-8")).get("groups", [])
@@ -533,16 +900,22 @@ def merge_groups() -> list[list[str]]:
 
 
 def save_merge_groups(groups: list[list[str]]):
+    keep_damaged(merges_path(), "groups")
     tmp = merges_path().with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"groups": [g for g in groups if len(g) >= 2]}, indent=1), encoding="utf-8")
-    tmp.replace(merges_path())
+    swap_in(tmp, merges_path())
 
 
 def merge_calls(ids: list[str]) -> dict:
     """Merge these calls (and any merged calls they already belong to) into one."""
+    with JSONL_LOCK:                       # (runs off the event loop: two changes at once must not undo each other)
+        return _merge_calls(ids)
+
+
+def _merge_calls(ids: list[str]) -> dict:
     raw = {c["id"] for d in all_days() for c in day_data(d)[1]}
     ids = [i for i in dict.fromkeys(ids) if i in raw]
-    groups = resolved_groups()
+    groups = kept_groups()
     owner = {i: g[0] for g in groups for i in g}
     if len({owner.get(i, i) for i in ids}) < 2:             # two different calls (or merged calls) at least
         return {"error": "pick at least two calls"}
@@ -554,37 +927,89 @@ def merge_calls(ids: list[str]) -> dict:
     parts = sorted(joined, key=lambda i: (i.split("@")[0], int(i.split("@")[1])))
     groups.append(parts)
     save_merge_groups(groups)
-    return {"ok": True, "id": parts[0], "parts": len(parts)}
+    here = [i for i in parts if i in raw]     # (the group can hold calls only the other computer has)
+    return {"ok": True, "id": here[0], "parts": len(here)}
 
 
 def unmerge_call(cid: str) -> dict:
-    groups = resolved_groups()
-    hit = [g for g in groups if cid in g]
-    save_merge_groups([g for g in groups if cid not in g])
+    with JSONL_LOCK:
+        groups = kept_groups()
+        hit = [g for g in groups if cid in g]
+        save_merge_groups([g for g in groups if cid not in g])
     return {"ok": bool(hit), "parts": len(hit[0]) if hit else 0}
 
 
-def resolved_groups() -> list[list[str]]:
-    """merge groups in today's call ids. A call's id is the day and start of its
+def _deleted_stretches() -> list:
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    return [x for e in sync_deletions() for x in e.get("ranges") or [] if isinstance(x, list) and len(x) == 3 and num(x[0]) and num(x[1])]
+
+
+def in_deleted_call(t: float, ch) -> bool:
+    """Was this said in a call that was deleted since? Its first or last words can lie outside the
+    deleted stretch, if they had no line yet."""
+    for e in sync_deletions():
+        at = e.get("at") or 0
+        slack = GAP_MS - 1 if t <= at else 0
+        if sync.in_ranges({"t": t, "ch": ch}, e.get("ranges") or [], slack=slack):
+            return True
+    return False
+
+
+def _call_at(calls: list[dict], t: int, deleted: list) -> dict | None:
+    """The call a stored start time means, when no call has exactly that start: the one covering it
+    with the nearest start (two channels can overlap: the first in the list isn't necessarily it).
+    If a deleted call started nearer to it, that was the one: a call in another channel at the same
+    time must not become archived or merged in its place."""
+    cands = [c for c in calls if c["start"] - 60000 <= t <= c["end"]]
+    best = min(cands, key=lambda c: abs(c["start"] - t), default=None)
+    was = min(((abs(s - t), ch) for s, e, ch in deleted if ch and s - 60000 <= t <= e), default=None, key=lambda x: x[0])
+    if best and was and was[0] < abs(best["start"] - t) and best["ch"] and best["ch"] != was[1]:
+        best = min((c for c in cands if c["ch"] == was[1]), key=lambda c: abs(c["start"] - t), default=None)
+    return best
+
+
+def _call_lookup():
+    """A stored call id -> that call now, or None. A call's id is the day and start of its
     first line, so it changes if an earlier line arrives late: a stored id that no
     longer exists is matched to the call on that day that now covers its time."""
     calls = {d: day_data(d)[1] for d in all_days()}
-    ids = {c["id"] for cs in calls.values() for c in cs}
-    def resolve(i):
+    ids = {c["id"]: c for cs in calls.values() for c in cs}
+    deleted = _deleted_stretches()
+    def find(i):
         if i in ids:
-            return i
+            return ids[i]
         try:
             d, t = i.split("@"); t = int(t)
         except ValueError:
             return None
-        hit = next((c for c in calls.get(d, []) if c["start"] - 60000 <= t <= c["end"]), None)
-        return hit["id"] if hit else None
-    out = []
-    for g in merge_groups():
-        r = list(dict.fromkeys(x for x in map(resolve, g) if x))
-        if len(r) >= 2:
-            out.append(r)
-    return out
+        return _call_at(calls.get(d, []), t, deleted)
+    return find
+
+
+def _joined(groups: list[list[str]]) -> list[list[str]]:
+    """Groups that share a call are one merged call (two calls can grow into one when a
+    line in between arrives late): kept apart, one of them would hide the other's calls."""
+    out: list[list[str]] = []
+    for g in groups:
+        for x in [x for x in out if set(x) & set(g)]:
+            out.remove(x); g = x + g
+        out.append(list(dict.fromkeys(g)))
+    return [g for g in out if len(g) >= 2]
+
+
+def kept_groups() -> list[list[str]]:
+    """The merge groups in today's call ids. A call this computer can't find (it is filed under
+    another day here: the other computer is in another time zone) keeps the id it came with, so
+    saving the groups doesn't break them up."""
+    find = _call_lookup()
+    now = lambda i: (find(i) or {"id": i})["id"]
+    return _joined([list(dict.fromkeys(now(i) for i in g if re.fullmatch(r"\d{4}-\d{2}-\d{2}@\d+", i))) for g in merge_groups()])
+
+
+def resolved_groups() -> list[list[str]]:
+    """The merge groups, with only the calls that are here."""
+    find = _call_lookup()
+    return _joined([list(dict.fromkeys(c["id"] for c in map(find, g) if c)) for g in merge_groups()])
 
 
 def merged_id_of() -> dict[str, str]:
@@ -592,9 +1017,23 @@ def merged_id_of() -> dict[str, str]:
     return {p["id"]: c["id"] for c in all_calls() if c.get("merged") for p in c["parts"]}
 
 
-def prune_merges():
-    """after a delete: keep only groups that still have two calls, in current ids."""
-    save_merge_groups(resolved_groups())
+def merged_before() -> dict:
+    """Which call each merged id means right now; taken before a delete, for prune_merges."""
+    find = _call_lookup()
+    return {i: (c["id"], c["ch"]) for g in merge_groups() for i in g if (c := find(i))}
+
+
+def prune_merges(before: dict):
+    """after a delete: take the calls it removed out of their groups; keep groups that still have two."""
+    with JSONL_LOCK:
+        if merges_path().exists() and not json_unreadable(merges_path(), "groups"):
+            find = _call_lookup()
+            def left(i):
+                was, c = before.get(i), find(i)
+                # (a call in another channel at that time is not what is left of it)
+                return not was or (c is not None and (c["id"] == was[0] or c["ch"] == was[1]))
+            save_merge_groups([[i for i in g if left(i)] for g in merge_groups()])
+            save_merge_groups(kept_groups())
 
 
 def all_calls() -> list[dict]:
@@ -602,7 +1041,8 @@ def all_calls() -> list[dict]:
     Each call lists its parts ({id, day, start, end, ch}); a plain call has one."""
     raw = [c for d in all_days() for c in reversed(day_data(d)[1])]
     by_id = {c["id"]: c for c in raw}
-    part = lambda c: {"id": c["id"], "day": c["day"], "start": c["start"], "end": c["end"], "ch": c["ch"]}
+    part = lambda c: {k: c[k] for k in ("id", "day", "start", "end", "ch")}
+    named = lambda c: {**part(c), **{k: c.get(k) for k in ("chName", "guild", "guildName")}}     # (parts of a merged call can be in different channels)
     merged, used = {}, set()
     for g in resolved_groups():
         cs = sorted((by_id[i] for i in g if i in by_id), key=lambda c: c["start"])
@@ -618,7 +1058,7 @@ def all_calls() -> list[dict]:
                                "people": sorted(talk, key=lambda p: -talk[p]),
                                "lines": sum(c["lines"] for c in cs), "words": sum(c["words"] for c in cs),
                                "total": sum(c["total"] for c in cs), "preview": cs[-1]["preview"],
-                               "merged": True, "parts": [part(c) for c in cs],
+                               "merged": True, "parts": [named(c) for c in cs],
                                "chNames": list(dict.fromkeys(c["chName"] or "" for c in cs))}
         used |= {c["id"] for c in cs[1:]}
     out = []
@@ -642,96 +1082,205 @@ def archived_keys() -> set[str]:
 
 
 def set_archived(key: str, on: bool):
-    keys = archived_keys()
-    (keys.add if on else keys.discard)(key)
-    save_archived(keys)
+    """A merged call is archived with every call in it, so they stay archived if it is split later
+    (here, or on the other computer meanwhile). It shows as archived when its first call is."""
+    with JSONL_LOCK:
+        keys, own = archived_keys(), {key}
+        if key.startswith("call:"):
+            find, i = _call_lookup(), key[5:]
+            now = (find(i) or {"id": i})["id"]
+            ids = next((g for g in resolved_groups() if now in g), [now])
+            own |= {"call:" + x for x in ids}
+            if not on:                     # (also under the id it had when it was archived)
+                own |= {k for k in keys if k.startswith("call:") and (find(k[5:]) or {}).get("id") in ids}
+        save_archived(keys | own if on else keys - own)
+
+
+def archived_now() -> set[str]:
+    """The archived keys, with calls under the id they have today."""
+    find = _call_lookup()
+    return {"call:" + (find(k[5:]) or {"id": k[5:]})["id"] if k.startswith("call:") else k for k in archived_keys()}
 
 
 def save_archived(keys: set):
+    keep_damaged(archive_path(), "keys")
     tmp = archive_path().with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"keys": sorted(keys)}, indent=1), encoding="utf-8")
-    tmp.replace(archive_path())
+    swap_in(tmp, archive_path())
 
 
 def delete_group(kind: str, key: str) -> dict:
     """Remove every line of a call / channel / server from the transcripts.
     Removed lines go to transcripts/.trash/ (recoverable), not into the void.
     The deletion is logged for sync, so the other machine deletes them too."""
-    with JSONL_LOCK:
-        out = _delete_group(kind, key)
-        info = out.pop("_sync", None)
-        if info and (info["keys"] or info["ranges"]):
-            sync_log_deletion(kind, key, info["ranges"], info["keys"], info["touched"])
-    return out
+    touched: dict[str, int] = {}
+    try:
+        with JSONL_LOCK:
+            return _delete_group(kind, key, touched)
+    finally:                                      # (also when it stopped halfway: for the days that did go)
+        lines_went(touched)
 
 
-def _delete_group(kind: str, key: str) -> dict:
-    trash = TRANSCRIPTS / ".trash"
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+def lines_went(touched: dict):
+    """Lines of these people were deleted ({uid: earliest lost line}): what was made from them goes too."""
+    if not touched:
+        return
+    if HUB:
+        HUB.people_dirty |= set(touched)          # their people/ files still have the lines
+    if PERSONA_BOOK:
+        try:
+            PERSONA_BOOK.forget(touched)
+        except OSError as e:
+            print(f"Personality reads made from deleted lines couldn't be saved away: {e}", flush=True)
+
+
+def trash_stamp(tag: str = "") -> str:
+    """A name for this delete's copies in transcripts/.trash that no other delete has."""
+    base = stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S") + tag
+    n = 1
+    while any((TRANSCRIPTS / ".trash").glob(f"*-deleted-{glob.escape(stamp)}.*")):
+        n += 1; stamp = f"{base}-{n}"
+    return stamp
+
+
+def to_trash(name: str, text: str) -> Path:
+    """Keep a copy of what a delete takes away. A copy that couldn't be written whole doesn't stay."""
+    p = TRANSCRIPTS / ".trash" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    f = p.open("x", encoding="utf-8")            # (never into another delete's copy)
+    try:
+        with f:
+            f.write(text)
+    except BaseException:
+        p.unlink(missing_ok=True)
+        raise
+    return p
+
+
+def cut_day(d: str, jl: Path, keep: list, gone: list, gone_ids: list, stretches: list, stamp: str, kept: set, copy: Path | None) -> int:
+    """Take the lines out of a day: the readable .md first, the .jsonl last. If neither could be
+    changed, the copy in the trash goes again (nothing was deleted)."""
+    n_md = 0
+    waited = WRITER.drop_pending(gone_ids) if WRITER else []       # not written to the .md yet: never will be
+    try:
+        n_md = _md_cut(d, stretches, stamp, kept)
+        if gone:
+            tmp = jl.with_suffix(".jsonl.tmp"); tmp.write_text("".join(l + "\n" for l in keep), encoding="utf-8"); swap_in(tmp, jl)
+    except BaseException:
+        if waited:
+            WRITER.put_back(waited)
+        if copy and not n_md:
+            copy.unlink(missing_ok=True)
+        raise
+    finally:
+        _day_cache.pop(d, None)
+    return n_md
+
+
+def _delete_group(kind: str, key: str, touched: dict) -> dict:
+    """In this order, so that stopping anywhere (a crash, a locked file) never half-deletes:
+    work out what goes, copy it to the trash, log it for sync, then per day the readable .md
+    first and the .jsonl last. A line is gone once it is out of the .jsonl; until then the call is still there to
+    delete again. (The other way round, the .md would bring the lines back without their call.)"""
+    stamp = trash_stamp()
     n_lines = n_calls = 0
-    touched: dict[str, int] = {}          # who lost lines -> earliest lost line (their reads since then used it)
+    lost: dict[str, dict] = {}            # day -> who loses lines -> earliest lost line (their reads since then used it)
+    archived, call_of, ids = archived_keys(), _call_lookup(), set()
     del_ranges: list = []                 # for sync: the stretches cut, and the lines that went
     del_keys: list = []
-    parts = merged_id_of()
+    parts, before = merged_id_of(), merged_before()
+    cuts: list = []                       # per day: what to put in the trash, and how each file looks after
     for d in all_days():
-        _, calls = day_data(d)
+        recs_d, calls = day_data(d)
         targets = [c for c in calls if group_match(c, kind, key, parts)]
         if not targets:
             continue
-        n_calls += len(targets)
+        # each call's channel name(s), as its .md lines carry them (a channel renamed mid-call has two)
+        md_names = {c["id"]: ({r.get("chName") for r in recs_d if c["start"] <= r["t"] <= c["end"]
+                               and (not r.get("ch") or not c["ch"] or r.get("ch") == c["ch"])} - {None}) or None for c in targets}
+        n_calls += len(targets); ids |= {c["id"] for c in targets}
+        who = lost.setdefault(d, {})
         ranges = [(c["start"], c["end"], c["ch"]) for c in targets]
         del_ranges.extend([c["start"], c["end"], c["ch"]] for c in targets)
         def hit(t, ch, slack=0):
             return any(s0 - slack <= t <= e0 + slack and (not ch or not cc or ch == cc) for s0, e0, cc in ranges)
-        trash.mkdir(parents=True, exist_ok=True)
         jl, md = TRANSCRIPTS / f"{d}.jsonl", TRANSCRIPTS / f"{d}.md"
+        md_more, kept = [], set()
+        keep, gone, gone_ids = [], [], []
         if jl.exists():
-            keep, gone = [], []
-            for line in jl.read_text(encoding="utf-8").splitlines():
+            stays = [r for r in _raw_day(d) if not hit(line_start(r), r.get("ch"))]
+            kept_ids, kept = {r.get("id") for r in stays if not r.get("tomb")}, md_marks(stays)
+            for line in read_lines(jl):
                 try:
                     r = json.loads(line)
                 except ValueError:
                     keep.append(line); continue
-                if hit(r["t"], r.get("ch")):
+                if not good_rec(r):
+                    keep.append(line); continue
+                if hit(line_start(r), r.get("ch")) and not tomb_needed(r, kept_ids):
                     gone.append(line)
+                    gone_ids.append(r.get("id"))
                     del_keys.append(sync.rec_key(r))
+                    if not r.get("tomb"):
+                        md_more.append((r["t"], r["t"], r.get("chName")))    # (where the .md has it, if its start was put right)
                     if r.get("user"):
-                        touched[r["user"]] = min(touched.get(r["user"], r["t"]), r["t"])
+                        who[r["user"]] = min(who.get(r["user"], r["t"]), r["t"])
                 else:
                     keep.append(line)
+        cuts.append((d, jl, md, keep, gone, gone_ids, [(c["start"], c["end"], md_names.get(c["id"])) for c in targets] + md_more, kept))
+    # The trash first: a disk that can't take it stops the delete before the other computer is told of it.
+    # archived calls among them, by whatever id they were archived under
+    dead = {k for k in archived if k.startswith("call:") and (call_of(k[5:]) or {}).get("id") in ids}
+    copies: dict[str, Path] = {}
+    try:
+        for d, _, _, _, gone, *_ in cuts:
             if gone:
-                with (trash / f"{d}-deleted-{stamp}.jsonl").open("a", encoding="utf-8") as f:
-                    f.write("\n".join(gone) + "\n")
-                tmp = jl.with_suffix(".jsonl.tmp"); tmp.write_text("".join(l + "\n" for l in keep), encoding="utf-8"); tmp.replace(jl)
-                n_lines += len(gone)
-        if md.exists():
-            base = dt.datetime.strptime(d, "%Y-%m-%d")
-            out, gone, skip_blank = [], [], False
-            for line in md.read_text(encoding="utf-8").splitlines():
-                m = MD_LINE.match(line)
-                if m:
-                    h, mi, se = (int(x) for x in m.groups()[:3])
-                    t = int(base.replace(hour=h, minute=mi, second=se).timestamp() * 1000)
-                    if hit(t, None, slack=1000):         # .md has 1-second timestamps
-                        gone.append(line); skip_blank = True; continue
-                if skip_blank and line == "":
-                    skip_blank = False; continue
-                skip_blank = False
-                out.append(line)
-            if gone:
-                with (trash / f"{d}-deleted-{stamp}.md").open("a", encoding="utf-8") as f:
-                    f.write("\n\n".join(gone) + "\n")
-                tmp = md.with_suffix(".md.tmp"); tmp.write_text("\n".join(out) + "\n", encoding="utf-8"); tmp.replace(md)
-                if not jl.exists():
-                    n_lines += len(gone)
-        _day_cache.pop(d, None)
-    set_archived(f"{kind}:{key}", False)
-    if kind == "call":
-        unmerge_call(key)
-    prune_merges()
-    if PERSONA_BOOK and touched:
-        PERSONA_BOOK.forget(touched)
-    return {"calls": n_calls, "lines": n_lines, "_sync": {"ranges": del_ranges, "keys": del_keys, "touched": touched}}
+                copies[d] = to_trash(f"{d}-deleted-{stamp}.jsonl", "\n".join(gone) + "\n")
+        if del_keys or del_ranges:
+            total: dict[str, int] = {}
+            for u, t in ((u, t) for who in lost.values() for u, t in who.items()):
+                total[u] = min(total.get(u, t), t)
+            sync_log_deletion(kind, key, del_ranges, del_keys, total)
+        for d, jl, md, keep, gone, gone_ids, md_stretches, kept in cuts:
+            n_md = cut_day(d, jl, keep, gone, gone_ids, md_stretches, stamp, kept, copies.pop(d, None))
+            n_lines += len(gone) if jl.exists() else n_md
+            for u, t in lost[d].items():
+                touched[u] = min(touched.get(u, t), t)
+    except BaseException:
+        for p in copies.values():         # days it never got to: nothing of them was deleted
+            p.unlink(missing_ok=True)
+        raise
+    # The lines are gone. Tidying the lists that named those calls can't undo that, so it can't fail the delete either.
+    try:
+        rest = archived - {f"{kind}:{key}"} - dead
+        if rest != archived and not json_unreadable(archive_path(), "keys"):       # (a damaged list is left for a person to replace, not emptied here)
+            save_archived(rest)
+        prune_merges(before)              # (first: once its calls are gone, their ids could be taken for another channel's)
+        if kind == "call" and not json_unreadable(merges_path(), "groups"):
+            unmerge_call(key)
+    except OSError as e:
+        print(f"Deleted, but the lists of archived and merged calls couldn't be saved: {e}", flush=True)
+    return {"calls": n_calls, "lines": n_lines}
+
+
+def search_all(q: str, limit: int = 300) -> dict:
+    """Every transcript, newest first: the first `limit` lines whose text or speaker has q
+    (already lower-cased), and how many there are in all. Runs off the event loop."""
+    hits, total, parts = [], 0, merged_id_of()
+    for d in all_days():
+        recs, calls = day_data(d)
+        for r in reversed(recs):
+            if q in (r.get("text") or "").lower() or q in (r.get("speaker") or "").lower():
+                total += 1
+                if len(hits) >= limit:
+                    continue
+                call = next((c for c in calls if c["start"] <= r["t"] <= c["end"]
+                             and (not r.get("ch") or not c.get("ch") or r["ch"] == c["ch"])), None)
+                hits.append({"day": d, "t": r["t"], "speaker": r.get("speaker") or "", "text": r.get("text") or "", "bg": bool(r.get("bg")),
+                             "chName": r.get("chName") or (call or {}).get("chName"),
+                             "guildName": r.get("guildName") or (call or {}).get("guildName"),
+                             "call": call and parts.get(call["id"], call["id"])})
+    return {"hits": hits, "total": total}
 
 
 def parse_parts(raw: str) -> list | None:
@@ -740,7 +1289,7 @@ def parse_parts(raw: str) -> list | None:
     out = []
     for sp in unquote_plus(raw or "").split(";"):
         bits = sp.split("~")
-        if len(bits) == 4 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", bits[0]) and bits[1].isdigit() and bits[2].isdigit():
+        if len(bits) == 4 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", bits[0]) and all(re.fullmatch(r"[0-9]{1,15}", b) for b in bits[1:3]):
             out.append((bits[0], int(bits[1]), int(bits[2]), bits[3]))
     return out or None
 
@@ -759,7 +1308,7 @@ def person_lines(uid: str) -> list[dict]:
         recs, calls = day_data(d)
         for r in recs:
             if r.get("user") == uid and not r.get("bg") and r.get("text"):
-                call = next((c for c in calls if c["start"] <= r["t"] <= c["end"]), None)
+                call = next((c for c in calls if c["start"] <= r["t"] <= c["end"] and (not r.get("ch") or not c.get("ch") or c["ch"] == r["ch"])), None)   # (two channels can overlap)
                 out.append({"day": d, "t": r["t"], "end": r.get("end", r["t"]), "text": r["text"], "speaker": r.get("speaker"),
                             "chName": r.get("chName") or (call or {}).get("chName"), "guildName": r.get("guildName") or (call or {}).get("guildName"),
                             "call": call and call["id"]})
@@ -835,17 +1384,36 @@ def write_people_files(hub, uids) -> int:
     folder = TRANSCRIPTS.parent / "people"
     n = 0
     skip = voice_only_ids(hub)
-    for uid in list(uids):
+    names: dict[str, set] = {}                    # file name (ignoring case, as Mac and Windows do) -> whose
+    for u in list(hub.people_dir):
+        if u not in skip and (n2 := hub.username_of(u)):
+            names.setdefault(safe_file_name(n2).lower(), set()).add(u)
+    twins = {u for own in names.values() if len(own) > 1 for u in own}
+    def file_of(uid, un):                         # (someone else's name can be "alex-1111" itself: then the whole id)
+        name = safe_file_name(un)
+        if uid not in twins:
+            return folder / f"{name}.md"
+        short = f"{name}-{uid[-4:]}"
+        same_end = any(u != uid and u[-4:] == uid[-4:] for u in names.get(name.lower(), ()))
+        return folder / f"{name}-{uid if same_end or short.lower() in names else uid[-4:]}.md"
+    # someone now shares a name with a person written before: both files get their id's last digits
+    late = {u for u in twins if not file_of(u, hub.username_of(u)).exists()} if twins & set(uids) else set()
+    for uid in {**dict.fromkeys(uids), **dict.fromkeys(late)}:
         un = hub.username_of(uid)
         if not un or uid in skip:
             continue
         try:
             folder.mkdir(exist_ok=True)
-            f = folder / f"{safe_file_name(un)}.md"
+            name = safe_file_name(un)             # (alex and _alex would otherwise share alex.md)
+            f = file_of(uid, un)
             tmp = f.with_suffix(".md.tmp"); tmp.write_text(person_markdown(hub, uid), encoding="utf-8"); tmp.replace(f)
+            old = name if uid in twins else f"{name}-{uid[-4:]}"     # from before the name was shared, or while it was
+            if uid in twins or old.lower() not in names:
+                (folder / f"{old}.md").unlink(missing_ok=True)
             n += 1
         except OSError as e:
             print("people file:", e, flush=True)
+            hub.people_dirty.add(uid)              # (tried again in the next round)
     return n
 
 
@@ -914,7 +1482,7 @@ class Presence:
         d = TRANSCRIPTS.parent / "sync"
         for f in d.glob("presence-*.jsonl") if d.exists() else []:
             recs = []
-            for line in f.read_text(encoding="utf-8").splitlines():
+            for line in read_lines(f):
                 try:
                     r = json.loads(line)
                 except ValueError:
@@ -948,14 +1516,14 @@ class Presence:
     def _load(self):
         recs: dict[str, dict] = {}
         if self.file.exists():
-            for line in self.file.read_text(encoding="utf-8").splitlines():
+            for line in read_lines(self.file):
                 try:
                     r = json.loads(line)
                 except ValueError:
                     continue
                 if presence_ok(r):
                     recs[r["id"]] = r                       # a stint that went on after a cut: the later line wins
-        n_lines = sum(1 for _ in self.file.open(encoding="utf-8")) if self.file.exists() else 0
+        n_lines = len(read_lines(self.file)) if self.file.exists() else 0
         self._set_closed(list(recs.values()))
         self.lines = n_lines
         self.prune(force=n_lines != len(self.closed))     # old stints dropped; duplicate lines compacted
@@ -1416,7 +1984,8 @@ def voice_person(hub, uid: str, now: float) -> dict:
 
 
 def all_days() -> list[str]:
-    return sorted({f.stem for f in TRANSCRIPTS.glob("*.md")} | {f.stem for f in TRANSCRIPTS.glob("*.jsonl")}, reverse=True)
+    # (only day files: a copy such as "2026-11-10 2.md", or notes kept there, isn't a day)
+    return sorted({f.stem for ext in ("md", "jsonl") for f in TRANSCRIPTS.glob("*." + ext) if DAY_NAME.fullmatch(f.stem)}, reverse=True)
 
 
 # ---------------------------------------------------------------- updates
@@ -1440,6 +2009,7 @@ class Updater:
     def __init__(self, hub: "Hub"):
         self.hub = hub
         self.lock = threading.Lock()
+        self.check_lock = threading.Lock()   # one git fetch at a time (the 6-hourly check and a click can meet)
         self.state = {"current": self.current(), "latest": None, "available": False, "notes": "",
                       "checked": None, "error": None, "busy": False, "applied": None}
 
@@ -1451,6 +2021,10 @@ class Updater:
             return "0.0.0"
 
     def check(self) -> dict:
+        with self.check_lock:
+            return self._check()
+
+    def _check(self) -> dict:
         st = self.state
         st["current"] = self.current()
         if not (ROOT / ".git").exists():
@@ -1478,12 +2052,16 @@ class Updater:
             try:
                 tag = st["latest"]
                 rc, dirty = git("status", "--porcelain", "--untracked-files=no")
+                if rc != 0:
+                    return {"ok": False, "error": "Couldn't read this copy's state with git: " + dirty[-200:]}
                 if dirty:
                     return {"ok": False, "error": "This copy has local code changes; not touching them. (git status shows them.)"}
                 rc, branch = git("rev-parse", "--abbrev-ref", "HEAD")
                 if branch.strip() != "main":
                     return {"ok": False, "error": f"On branch {branch.strip()!r}, expected main."}
                 rc, changed = git("diff", "--name-only", "HEAD", tag)
+                if rc != 0:                      # (else the error text would be taken for file names)
+                    return {"ok": False, "error": "Couldn't compare this copy with " + tag + ": " + changed[-200:]}
                 files = [f for f in changed.splitlines() if f.strip()]
                 rc, out = git("merge", "--ff-only", "--quiet", tag)
                 if rc != 0:
@@ -1507,6 +2085,9 @@ class Updater:
             except Exception as e:
                 self.state["error"] = str(e)[:200]
             time.sleep(6 * 3600)
+
+
+SEND_WAIT_S = 5                       # a dashboard window that takes nothing for this long is let go
 
 
 class Hub:
@@ -1533,19 +2114,13 @@ class Hub:
         self.presence: "Presence | None" = None      # voice channel members over time (see Presence)
         self.load_people()
         self.names_file = TRANSCRIPTS.parent / "names.json"
-        try:
-            self.names: dict[str, str] = json.loads(self.names_file.read_text(encoding="utf-8"))
-        except Exception:
-            self.names = {}
+        self.names: dict[str, str] = read_saved(self.names_file)
 
     # ---- people: everyone's Discord account, with every name they have used
     def load_people(self):
         self.people_file = TRANSCRIPTS.parent / "people.json"
         self.people_dirty: set = set()
-        try:
-            self.people_dir: dict = json.loads(self.people_file.read_text(encoding="utf-8"))
-        except Exception:
-            self.people_dir = {}
+        self.people_dir: dict = {u: p for u, p in read_saved(self.people_file).items() if isinstance(p, dict)}
 
     def username_of(self, uid: str) -> str | None:
         return (self.people_dir.get(uid) or {}).get("username") if uid else None
@@ -1574,7 +2149,7 @@ class Hub:
         try:
             tmp = self.people_file.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(self.people_dir, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self.people_file)
+            swap_in(tmp, self.people_file)
         except OSError:
             pass
 
@@ -1599,7 +2174,7 @@ class Hub:
         try:
             tmp = self.names_file.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(self.names, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self.names_file)
+            swap_in(tmp, self.names_file)
         except OSError:
             pass
 
@@ -1622,7 +2197,10 @@ class Hub:
                 groups.setdefault(ch, []).append((ws, c))
         chosen, grouped = set(), set()
         for members in groups.values():
-            members.sort(key=lambda m: (m[1].get("role") != "listener", m[1]["since"]))
+            def deaf(ws):                                # a deafened account hears nobody: only when there is no other
+                me = ((self.ext_reports.get(ws, ({}, 0))[0].get("me") or {}).get("self") or {})
+                return bool(me.get("deaf") or me.get("selfDeaf"))
+            members.sort(key=lambda m: (deaf(m[0]), m[1].get("role") != "listener", m[1]["since"]))
             chosen.add(members[0][0])
             grouped.update(m[0] for m in members)
         changes = []
@@ -1657,7 +2235,7 @@ class Hub:
     def state(self) -> dict:
         now = time.time()
         ppl = [{"user": uid, "name": p.label, "talking": bool(p.cur) and now - p.last_seen < 1.5,
-                "lastSeen": int(p.last_seen * 1000)} for uid, p in self.people.items() if now - p.last_seen < 120]
+                "lastSeen": int(p.last_seen * 1000), "ch": (p.channel or {}).get("id")} for uid, p in self.people.items() if now - p.last_seen < 120]
         # Report from the connection that matters: in a call first, then the app, then the latest.
         reports = [r for r in self.ext_reports.values() if now - r[1] < 15] or \
                   sorted(self.ext_reports.values(), key=lambda r: r[1])[-1:]
@@ -1794,12 +2372,18 @@ class Hub:
             self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._send(msg)))
 
     async def _send(self, msg: dict):
-        data = json.dumps(msg, ensure_ascii=False)
-        for c in list(self.clients):
+        data = json.dumps(plain(msg), ensure_ascii=False)
+        async def one(c):
             try:
-                await c.send(data)
+                await asyncio.wait_for(c.send(data), SEND_WAIT_S)
+            except asyncio.TimeoutError:         # it stopped reading: let go of it (the page connects again by itself)
+                self.clients.discard(c)
+                if t := getattr(c, "transport", None):
+                    t.abort()
             except Exception:
                 self.clients.discard(c)
+        # all at once: a window that doesn't take it must not hold up the others
+        await asyncio.gather(*(one(c) for c in list(self.clients)))
 
 
 # ---------------------------------------------------------------- model
@@ -1914,17 +2498,14 @@ def settings_path() -> Path:
 
 
 def load_settings() -> dict:
-    try:
-        return json.loads(settings_path().read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return read_saved(settings_path())
 
 
 def save_settings(**kw):
     st = load_settings(); st.update(kw)
     tmp = settings_path().with_suffix(".json.tmp")      # write then rename: a read never sees half a file
     tmp.write_text(json.dumps(st, indent=1), encoding="utf-8")
-    os.replace(tmp, settings_path())
+    swap_in(tmp, settings_path())
 
 
 # Settings the dashboard can change (stored with the model choice in settings.json).
@@ -1970,11 +2551,9 @@ def plugin_file(rel: str):
     try:
         p = (PLUGINS_DIR / rel).resolve()
         p.relative_to(PLUGINS_DIR.resolve())
+        return p if p.is_file() and p.suffix.lower() in PLUGIN_TYPES else None
     except (ValueError, OSError):
         return None
-    if not p.is_file() or p.suffix.lower() not in PLUGIN_TYPES:
-        return None
-    return p
 
 
 def current_settings() -> dict:
@@ -2339,10 +2918,7 @@ def secrets_path() -> Path:
 
 
 def load_secrets() -> dict:
-    try:
-        return json.loads(secrets_path().read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return read_saved(secrets_path())
 
 
 def save_secret(key: str, val: str | None):
@@ -2356,7 +2932,7 @@ def save_secret(key: str, val: str | None):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # only this user can ever read it
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps(st))
-    os.replace(tmp, secrets_path())
+    swap_in(tmp, secrets_path())
 
 
 def claude_key() -> str:
@@ -2402,10 +2978,8 @@ def claude_persona(name: str, excerpt: str, key: str, n: int = 0, talk_ratio: fl
         got = (data.get("codes") or {})
         return {c: {x for x in (got.get(c) or []) if isinstance(x, int) and a <= x <= b} for c in CODEBOOK}, model
 
-    from concurrent.futures import ThreadPoolExecutor
     jobs = [(ch, k) for ch in chunks for k in range(CODERS)]
-    with ThreadPoolExecutor(6) as pool:
-        runs = list(pool.map(tag, jobs))            # one failed call fails the read: a partial count would skew the scores
+    runs = run_all_or_none(tag, jobs, workers=6)   # one failed call fails the read: a partial count would skew the scores
     codes, agree, total = {c: [] for c in CODEBOOK}, 0, 0
     by_code = {c: [0, 0] for c in CODEBOOK}        # per code: tags both passes gave, tags either gave
     for i in range(len(chunks)):
@@ -2447,6 +3021,25 @@ def claude_persona(name: str, excerpt: str, key: str, n: int = 0, talk_ratio: fl
                              talkRatio=round(talk_ratio, 2) if talk_ratio is not None else None)
         built["tagged"] = sc["lines"]
     return built, model
+
+
+def run_all_or_none(fn, jobs: list, workers: int = 6) -> list:
+    """fn over every job, in order, a few at a time. The first failure stops the rest:
+    calls not started yet are cancelled (each is a paid API call whose result would be
+    thrown away) and the error is raised."""
+    from concurrent.futures import ThreadPoolExecutor, FIRST_EXCEPTION, wait
+    pool = ThreadPoolExecutor(workers)
+    try:
+        futs = [pool.submit(fn, j) for j in jobs]
+        done, _ = wait(futs, return_when=FIRST_EXCEPTION)
+        bad = next((f for f in futs if f.done() and not f.cancelled() and f.exception()), None)
+        if bad:
+            for f in futs:
+                f.cancel()
+            raise bad.exception()
+        return [f.result() for f in futs]
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def claude_json(system: str, schema: dict, user: str, key: str) -> tuple[dict, str]:
@@ -2815,10 +3408,7 @@ def study_path() -> Path:
 
 
 def load_study() -> dict:
-    try:
-        return json.loads(study_path().read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return read_saved(study_path())
 
 
 def study_data(hub, book) -> dict:
@@ -2876,7 +3466,7 @@ def save_test(uid: str, params: dict) -> dict:
         tests[uid] = t
     tmp = study_path().with_suffix(".json.tmp")
     tmp.write_text(json.dumps(st, indent=1), encoding="utf-8")
-    os.replace(tmp, study_path())
+    swap_in(tmp, study_path())
     return {"ok": True, "tests": tests}
 
 
@@ -3231,10 +3821,7 @@ class PersonaBook:
         self.hub, self.reader = hub, reader
         self.file = TRANSCRIPTS.parent / "personas.json"
         self.lock = threading.Lock()
-        try:
-            self.data: dict = json.loads(self.file.read_text(encoding="utf-8"))
-        except Exception:
-            self.data = {}
+        self.data: dict = {u: b for u, b in read_saved(self.file).items() if isinstance(b, dict)}
         if self._rescore():
             self._save()
         self.queue: list[str] = []            # asked for now (opened with no read yet, or Read again)
@@ -3267,7 +3854,7 @@ class PersonaBook:
     def _save(self):
         tmp = self.file.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.file)
+        swap_in(tmp, self.file)
 
     def _person(self, uid: str) -> dict | None:
         return next((p for p in people_summary(self.hub) if p["id"] == uid), None)
@@ -3339,6 +3926,9 @@ class PersonaBook:
         """{uid: [(from ms, until ms)]}: drop reads made inside those spans (a deletion on the other computer)."""
         with self.lock:
             changed = False
+            fa = self.__dict__.setdefault("forgot_at", {})
+            for uid in wins:
+                fa[uid] = time.time()
             for uid, spans in wins.items():
                 book = self.data.get(uid)
                 if not book:
@@ -3355,6 +3945,9 @@ class PersonaBook:
         """Lines were deleted: drop reads that may have used them ({uid: earliest deleted t})."""
         with self.lock:
             changed = False
+            fa = self.__dict__.setdefault("forgot_at", {})
+            for uid in touched:
+                fa[uid] = time.time()           # a read still running from before now used them too
             for uid, t in touched.items():
                 book = self.data.get(uid)
                 if not book:
@@ -3372,16 +3965,23 @@ class PersonaBook:
         while True:
             self.wake.wait(60)
             self.wake.clear()
-            while current_settings()["personality"]:
-                uid = self.queue.pop(0) if self.queue else self._due()
-                if not uid:
-                    break
-                try:
-                    self._read(uid)
-                except PersonaError as e:
-                    self._fail(uid, str(e), e.retry)
-                except Exception as e:
-                    self._fail(uid, f"{type(e).__name__}: {e}"[:300], True)
+            try:
+                self._work()
+            except Exception as e:               # (a day file that can't be read now, say) not the end of all reads
+                print("personality reads:", type(e).__name__, e, flush=True)
+                time.sleep(5)
+
+    def _work(self):
+        while current_settings()["personality"]:
+            uid = self.queue.pop(0) if self.queue else self._due()
+            if not uid:
+                break
+            try:
+                self._read(uid)
+            except PersonaError as e:
+                self._fail(uid, str(e), e.retry)
+            except Exception as e:
+                self._fail(uid, f"{type(e).__name__}: {e}"[:300], True)
 
     def _read(self, uid: str):
         self.status[uid] = {"state": "reading", "since": time.time()}
@@ -3419,6 +4019,10 @@ class PersonaBook:
         if built.get("tagged"):
             rec["tagged"] = built["tagged"]          # the line numbers behind each code (kept for checking, not shown)
         with self.lock:
+            if self.__dict__.get("forgot_at", {}).get(uid, 0) >= t0:
+                # Lines it read were deleted while it ran: this read is built on them, so it goes too.
+                print(f"Personality read: {name} dropped (lines it used were deleted meanwhile)", flush=True)
+                return
             self.data.setdefault(uid, {"reads": []})["reads"].append(rec)
             self._save()
         print(f"Personality read: {name} done in {rec['seconds']}s", flush=True)
@@ -3487,6 +4091,10 @@ class QAJudge:
         judged, waiting, now = {}, 0, time.time() * 1000
         ok = self.available()
         spans = parts or [(d, t0, t1, ch) for d in days]
+        with self.save_lock:                      # (the worker saves these results from its own thread)
+            return self._request(spans, judged, waiting, now, ok)
+
+    def _request(self, spans, judged, waiting, now, ok) -> dict:
         for d in {sp[0] for sp in spans}:
             got = self.day_results(d)
             recs = day_data(d)[0]
@@ -4111,7 +4719,8 @@ def langwords() -> dict:
 def foreign_score(text: str) -> tuple[float, int]:
     """(how much better the best other language fits than English, known words)"""
     z = langwords()
-    ws = [w for w in re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", text.lower()) if w not in LANG_NEUTRAL]
+    # each word once: a stutter ("de de") is one piece of evidence, not two
+    ws = list(dict.fromkeys(w for w in re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", text.lower()) if w not in LANG_NEUTRAL))
     tot, known = [0.0] * 7, 0
     for w in ws:
         v = z.get(w)
@@ -4125,7 +4734,10 @@ def foreign_score(text: str) -> tuple[float, int]:
 def not_english(text: str) -> bool:
     if langwords():
         d, known = foreign_score(text)
-        return d >= 2.5 and d >= 0.8 * known       # tuned on real calls: catches foreign lines, keeps English and filler
+        # Most of the line's words must be ones the table knows: game slang and names it lacks
+        # ("Marooney spawn") leave too little to call a line foreign on one stray word.
+        distinct = len({w for w in re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", text.lower()) if w not in LANG_NEUTRAL})
+        return d >= 2.5 and d >= 0.8 * known and known * 2 > distinct   # tuned on real calls: catches foreign lines, keeps English and filler
     words = re.findall(r"[a-z']+", text.lower())
     if len(words) < 3:
         return bool(words) and all(w in SHORT_FOREIGN for w in words)
@@ -4346,6 +4958,109 @@ def _load_engine(engine: str, repo: str, language: str | None):
     raise SystemExit(f"Unknown engine {engine!r} (use mlx, torch, onnx or auto)")
 
 
+QUEUE_MAX_S = 45 * 60               # seconds of speech that may wait (about 170 MB): more means it can't keep up
+
+
+class AudioQueue(queue.Queue):
+    """Speech waiting to be transcribed. With no working model, or one far behind, the oldest
+    speech is dropped past a limit instead of filling the computer's memory."""
+    def _init(self, maxsize):
+        super()._init(maxsize)
+        self.secs, self.dropped_s, self.told = 0.0, 0.0, 0.0
+
+    def _put(self, item):
+        super()._put(item)
+        self.secs += len(item[1]) / SR
+        while self.secs > QUEUE_MAX_S and len(self.queue) > 1:
+            old = self.queue.popleft()
+            self.secs -= len(old[1]) / SR
+            self.dropped_s += len(old[1]) / SR
+            if time.time() - self.told > 60:
+                self.told = time.time()
+                print(f"Transcription is too far behind: {self.dropped_s:.0f} s of the oldest speech dropped so far", flush=True)
+
+    def _get(self):
+        item = super()._get()
+        self.secs = max(0.0, self.secs - len(item[1]) / SR)
+        return item
+
+
+class Waiting:
+    """Speech a model failed on, or that only the rewrite model ("2b") can take while that isn't
+    loaded. Each piece gets a second try with the model it needs, once that model was loaded
+    again or did other work in between; one model's trouble doesn't use up the other's try.
+    Bounded: two tries per model, a few minutes, ten minutes of audio."""
+    READY_S = 300          # this long with the model there and nothing it worked on: too old to add
+    TOTAL_S = 600          # and never older than this (loading a model again waits 5 minutes at most)
+    AUDIO_S = 600
+
+    def __init__(self, clock=None):
+        self.clock, self.items = clock or (lambda: time.time()), []
+        self.epoch = {"live": 0, "2b": 0}
+
+    def worked(self, model: str):
+        self.epoch[model] += 1
+
+    def loaded(self, model: str):
+        self.epoch[model] += 1
+        for e in self.items:
+            if e["need"] == model:
+                e["at"] = self.clock()
+
+    def _add(self, item, model, e):
+        e = e or {"item": item, "born": self.clock(), "tries": {"live": 0, "2b": 0}}
+        e.update(need=model, at=self.clock(), epoch=self.epoch[model])
+        self.items.append(e)
+        while len(self.items) > 1 and sum(len(x["item"][1]) for x in self.items) > self.AUDIO_S * SR:
+            self._drop([self.items[0]], "too much is waiting")
+
+    def failed(self, item, model: str, e: dict | None = None) -> bool:
+        """`model` failed on it. True: that was its first failure on that model."""
+        e = e or {"item": item, "born": self.clock(), "tries": {"live": 0, "2b": 0}}
+        e["tries"][model] += 1
+        if e["tries"][model] < 2:
+            self._add(item, model, e)
+            return True
+        print(f"{len(item[1]) / SR:.1f} s of speech couldn't be transcribed and was left out", flush=True)
+        return False
+
+    def hold(self, item, e: dict | None = None):
+        """For the rewrite model, which is being loaded."""
+        self._add(item, "2b", e)
+
+    def off(self, model: str):
+        self._drop([e for e in self.items if e["need"] == model], "its model was turned off")
+
+    def _drop(self, which, why):
+        if which:
+            self.items = [e for e in self.items if not any(e is x for x in which)]
+            print(f"{sum(len(e['item'][1]) for e in which) / SR:.1f} s of speech was left out: {why}", flush=True)
+
+    def next(self, ready) -> dict | None:
+        """The oldest piece one of the `ready` models can try now."""
+        now = self.clock()
+        self._drop([e for e in self.items if now - e["born"] > self.TOTAL_S or (e["need"] in ready and now - e["at"] > self.READY_S)], "it waited too long")
+        for e in self.items:
+            if e["need"] in ready and self.epoch[e["need"]] > e["epoch"]:
+                self.items = [x for x in self.items if x is not e]
+                return e
+        return None
+
+
+def drain(q: queue.Queue, hub, limit: float) -> bool:
+    """Give speech already heard a moment to be transcribed before the server stops."""
+    end = time.time() + limit
+    while time.time() < end:
+        if not getattr(hub, "model_ready", False):
+            return False                              # nothing would come of waiting
+        if q.empty() and hub.busy_t0 is None:
+            time.sleep(0.05)                          # (between taking one and marking it busy)
+            if q.empty() and hub.busy_t0 is None:
+                return True
+        time.sleep(0.05)
+    return False
+
+
 def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, language_forced: bool = False):
     """Transcribes queued utterances. Switches models live when hub.want changes
     (utterances wait in the queue while the new model loads)."""
@@ -4364,6 +5079,25 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
     refine_cur, refine_run = None, None
     refine_lang = None                   # the language the rewrite model was loaded for (2B is English-only on "en", else the same)
     loader: dict = {}                    # background load of the rewrite model
+    waiting = hub.waiting = Waiting()    # speech a model failed on, for its second try
+    bad = 0                              # failures of the live model in a row
+    broke = 0                            # times in a row the model had to be loaded again
+    broke_2b = 0                         # times in a row the rewrite model failed
+    second = None                        # what waited and is tried now
+    drop_2b = False                      # it was just let go of: its memory is still to be freed
+    def rewrite_failed(e):
+        """Three in a row: load it again. Three more: leave it off (live lines go on without it)."""
+        nonlocal broke_2b, drop_2b, refine_run, refine_cur
+        broke_2b += 1
+        if broke_2b % 3:
+            return
+        refine_run, refine_cur, hub.refine_id, drop_2b = None, None, None, True
+        hub.refine_q.clear()
+        if broke_2b >= 6:
+            broke_2b = 0
+            waiting.off("2b")
+            hub.model_error = f"The rewrite model stopped working ({str(e)[:120]}), so lines aren't being rewritten."
+            hub.want_refine = None
     def free_memory(engine):
         gc.collect()
         try:
@@ -4374,161 +5108,223 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
         except Exception:
             pass
     while True:
-        lang = "en"      # English only (the --language flag still reaches Whisper/Qwen test models below)
-        want = (*hub.want, lang)                          # (id, engine, repo, language)
-        if want != current and refine_cur and want[:3] == refine_cur and refine_run \
-                and (refine_lang == "en") == (lang == "en"):
-            # Both -> 2B only: the rewrite model is already loaded; make it the live one.
-            model_run, refine_run, refine_cur, hub.refine_id = refine_run, None, None, None
-            hub.refine_q.clear()
-            current = want
-            hub.model_id, hub.engine, hub.model = want[0], want[1], want[2]
-            hub.model_ready, hub.loading, hub.model_error = True, None, None
-            free_memory(hub.engine)
-            print("Model ready (the 2B rewrite model is now live).", flush=True)
-        if want != current:
-            mid, engine, repo, lang = want
-            language = None if lang == "auto" else lang
-            if refine_run is not None and (hub.want_refine is None or (refine_lang == "en") != (language == "en")):
-                # free the rewrite model first (also when English only was turned on or off:
-                # it reloads for that; 2B is the same for every other language)
-                refine_run, refine_cur, hub.refine_id = None, None, None
+        # One bad moment (a full disk, a model error, a bug) must not end this thread:
+        # the server would keep taking audio and never write another line.
+        try:
+            lang = "en"      # English only (the --language flag still reaches Whisper/Qwen test models below)
+            want = (*hub.want, lang)                          # (id, engine, repo, language)
+            if want != current and refine_cur and want[:3] == refine_cur and refine_run \
+                    and (refine_lang == "en") == (lang == "en"):
+                # Both -> 2B only: the rewrite model is already loaded; make it the live one.
+                model_run, refine_run, refine_cur, hub.refine_id = refine_run, None, None, None
                 hub.refine_q.clear()
-                free_memory(engine)
-            hub.model_ready, hub.loading = False, mid
-            print(f"Loading {repo} on {engine} (first run downloads it)…", flush=True)
-            try:
-                new_run = load_engine(engine, repo, language)
-                new_run(np.zeros(SR, dtype=np.float32))  # warm up
-            except Exception as e:
-                print("model load failed:", e, flush=True)
-                hub.model_error = f"{mid}: {str(e)[:200]}"
-                if current is None:
-                    raise
-                hub.want = current[:3]                    # fall back to the previous model
-                hub.model_ready, hub.loading = True, None
-                continue
-            model_run = new_run
-            current = want
-            hub.model_id, hub.engine, hub.model = mid, engine, repo
-            hub.model_ready, hub.loading, hub.model_error = True, None, None
-            hub.audio_s = hub.proc_s = 0.0; hub.latency.clear()
-            gc.collect()
-            try:
-                if engine == "mlx":
-                    sys.modules["mlx.core"].clear_cache()
-                elif engine == "torch":
-                    sys.modules["torch"].cuda.empty_cache()
-            except Exception:
-                pass
-            print("Model ready.", flush=True)
-        # The 2B rewrite pass: loaded when both models are on, dropped when not.
-        target = hub.want_refine
-        if target != refine_cur:
-            if target is None:
-                if refine_run is not None or refine_cur is not None:
+                current = want
+                hub.model_id, hub.engine, hub.model = want[0], want[1], want[2]
+                hub.model_ready, hub.loading, hub.model_error = True, None, None
+                free_memory(hub.engine)
+                print("Model ready (the 2B rewrite model is now live).", flush=True)
+            if want != current:
+                mid, engine, repo, lang = want
+                language = None if lang == "auto" else lang
+                if refine_run is not None and (hub.want_refine is None or (refine_lang == "en") != (language == "en")):
+                    # free the rewrite model first (also when English only was turned on or off:
+                    # it reloads for that; 2B is the same for every other language)
                     refine_run, refine_cur, hub.refine_id = None, None, None
                     hub.refine_q.clear()
-                    free_memory(hub.engine)
-            elif loader.get("target") != target:
-                # Load (and on first use download) 2B in the background: live lines keep coming.
-                loader.clear(); loader["target"] = target
-                hub.refine_loading = target[0]
-                def load_refine(tg=target, lg=language):
-                    try:
-                        print(f"Loading {tg[2]} for the rewrite pass…", flush=True)
-                        if tg[1] == "mlx":
-                            # MLX ties a model to the thread that loads it: only download here
-                            # (the slow part); the transcriber thread loads it, in seconds.
-                            from huggingface_hub import snapshot_download
-                            snapshot_download(tg[2])
-                            loader.update(done=True, run=None, target=tg)
-                        else:
-                            loader.update(done=True, run=load_engine(tg[1], tg[2], lg), target=tg, lang=lg)
-                    except Exception as e:
-                        loader.update(done=True, error=f"{tg[0]}: {str(e)[:200]}", target=tg)
-                threading.Thread(target=load_refine, daemon=True).start()
-            elif loader.get("done"):
-                if loader.get("error"):
-                    print("rewrite model failed:", loader["error"], flush=True)
-                    hub.model_error = loader["error"]
-                    hub.want_refine = None
-                elif loader.get("run") is not None and (loader.get("lang") == "en") != (language == "en"):
-                    loader.clear()                                         # English only changed while loading: load again
-                else:
-                    try:
-                        run = loader["run"] or load_engine(target[1], target[2], language)
-                        run(np.zeros(SR, dtype=np.float32))                # warm up here, on this thread
-                        refine_run, refine_cur, hub.refine_id, refine_lang = run, target, target[0], language
-                        print("Rewrite pass ready.", flush=True)
-                    except Exception as e:
-                        hub.model_error = f"{target[0]}: {str(e)[:200]}"; hub.want_refine = None
-                loader.clear(); hub.refine_loading = None
-        elif loader and loader.get("target") != target:
-            loader.clear(); hub.refine_loading = None      # turned off again while it was loading
-        writer.flush_md()
-        # Live lines first; the rewrite pass uses the time in between.
-        if refine_run and hub.refine_q and q.empty():
-            it = hub.refine_q.popleft()
-            if time.time() - it["queued"] < 60:
+                    free_memory(engine)
+                hub.model_ready, hub.loading = False, mid
+                print(f"Loading {repo} on {engine} (first run downloads it)…", flush=True)
                 try:
-                    res2 = refine_run(it["audio"]) or ""
-                    text2 = tidy((res2["text"] if isinstance(res2, dict) else res2).strip())
-                    old_text = " ".join(r["text"] for r in it["lines"])
-                    if text2 and text2.lower() not in HALLUCINATIONS and text2 != old_text:
-                        writer.replace(it["lines"], refined_parts(text2, it))
-                        hub.refined += 1
+                    new_run = load_engine(engine, repo, language)
+                    new_run(np.zeros(SR, dtype=np.float32))  # warm up
                 except Exception as e:
-                    print("rewrite error:", e, flush=True)
+                    print("model load failed:", e, flush=True)
+                    hub.model_error = f"{mid}: {str(e)[:200]}"
+                    if current is None:            # nothing loaded yet: try again in a while (a download can come back)
+                        hub.loading = None
+                        new_run = None
+                        time.sleep(30)
+                        continue
+                    hub.want = current[:3]                    # fall back to the previous model
+                    if hub.want_refine and hub.want_refine[0] == hub.want[0]:
+                        hub.want_refine = None                # it is the live one again: not a second copy for rewriting
+                    hub.model_ready, hub.loading = True, None
+                    continue
+                model_run, new_run = new_run, None   # (no second reference keeping the old model in memory)
+                current = want
+                hub.model_id, hub.engine, hub.model = mid, engine, repo
+                hub.model_ready, hub.loading, hub.model_error = True, None, None
+                bad = 0; waiting.loaded("live")
+                hub.audio_s = hub.proc_s = 0.0; hub.latency.clear()
+                gc.collect()
+                try:
+                    if engine == "mlx":
+                        sys.modules["mlx.core"].clear_cache()
+                    elif engine == "torch":
+                        sys.modules["torch"].cuda.empty_cache()
+                except Exception:
+                    pass
+                print("Model ready.", flush=True)
+            # The 2B rewrite pass: loaded when both models are on, dropped when not.
+            if drop_2b:
+                drop_2b = False
+                free_memory(hub.engine)
+            target = hub.want_refine
+            if target is None:
+                waiting.off("2b")                # (also when it was turned off while loading)
+            if target != refine_cur:
+                if target is None:
+                    if refine_run is not None or refine_cur is not None:
+                        refine_run, refine_cur, hub.refine_id = None, None, None
+                        hub.refine_q.clear()
+                        free_memory(hub.engine)
+                elif loader.get("target") != target:
+                    # Load (and on first use download) 2B in the background: live lines keep coming.
+                    loader.clear(); loader["target"] = target
+                    hub.refine_loading = target[0]
+                    def load_refine(tg=target, lg=language):
+                        try:
+                            print(f"Loading {tg[2]} for the rewrite pass…", flush=True)
+                            if tg[1] == "mlx":
+                                # MLX ties a model to the thread that loads it: only download here
+                                # (the slow part); the transcriber thread loads it, in seconds.
+                                from huggingface_hub import snapshot_download
+                                snapshot_download(tg[2])
+                                loader.update(done=True, run=None, target=tg)
+                            else:
+                                loader.update(done=True, run=load_engine(tg[1], tg[2], lg), target=tg, lang=lg)
+                        except Exception as e:
+                            loader.update(done=True, error=f"{tg[0]}: {str(e)[:200]}", target=tg)
+                    threading.Thread(target=load_refine, daemon=True).start()
+                elif loader.get("done"):
+                    if loader.get("error"):
+                        print("rewrite model failed:", loader["error"], flush=True)
+                        hub.model_error = loader["error"]
+                        hub.want_refine = None
+                    elif loader.get("run") is not None and (loader.get("lang") == "en") != (language == "en"):
+                        loader.clear()                                         # English only changed while loading: load again
+                    else:
+                        try:
+                            run = loader["run"] or load_engine(target[1], target[2], language)
+                            run(np.zeros(SR, dtype=np.float32))                # warm up here, on this thread
+                            refine_run, refine_cur, hub.refine_id, refine_lang = run, target, target[0], language
+                            run = None                                     # (else turning 2B off later can't free it)
+                            waiting.loaded("2b")
+                            if str(hub.model_error or "").startswith(("The rewrite model", target[0] + ":")):
+                                hub.model_error = None                     # (it works again)
+                            print("Rewrite pass ready.", flush=True)
+                        except Exception as e:
+                            hub.model_error = f"{target[0]}: {str(e)[:200]}"; hub.want_refine = None
+                    loader.clear(); hub.refine_loading = None
+            elif loader and loader.get("target") != target:
+                loader.clear(); hub.refine_loading = None      # turned off again while it was loading
             writer.flush_md()
-            continue
-        try:
-            item = q.get(timeout=0.5)
-            t0, audio, who, uid, ch = item[:5]
-            marks = item[5] if len(item) > 5 else [(0, t0)]
-            hub.busy_t0 = t0
-        except queue.Empty:
-            continue
-        voice = voice_pool.submit(voices.embed, audio) if voices else None
-        try:
-            started = time.time()
-            res = model_run(audio) or ""
-            used_2b = False
-            if isinstance(res, dict) and res.get("foreign") and refine_run:
-                used_2b = True
-                # 470M heard another language: ask 2B, which can only write English, right away
-                res = refine_run(audio) or ""
-                if res:
-                    print(f"  2B instead: {(res['text'] if isinstance(res, dict) else res)[:60]!r}", flush=True)
-            text = (res["text"] if isinstance(res, dict) else res).strip()
-            hub.proc_s += time.time() - started
-            hub.audio_s += len(audio) / SR
-            hub.latency.append(max(0.0, time.time() - (t0 / 1000 + len(audio) / SR)))
-        except Exception as e:  # keep running on one bad chunk
-            print("transcribe error:", e, flush=True)
-            hub.busy_t0 = None
-            continue
-        if not text or tidy(text).lower() in HALLUCINATIONS:
-            hub.busy_t0 = None
-            continue
-        if not current_settings()["splitLines"]:
-            parts = [(text, 0.0, len(audio) / SR)]
-        else:
-            parts = split_timed(res["pieces"]) if isinstance(res, dict) and res.get("pieces") else split_by_text(text, len(audio) / SR)
-        keep = [(p, a, b) for p, a, b in ((tidy(p), a, b) for p, a, b in parts) if p and p.lower() not in HALLUCINATIONS]
-        bg = False
-        if voice and keep:              # only speech that became a line shapes the voices (not music or noise)
+            # Live lines first; the rewrite pass uses the time in between.
+            if refine_run and hub.refine_q and q.empty():
+                it = hub.refine_q.popleft()
+                if time.time() - it["queued"] < 60:
+                    try:
+                        try:
+                            res2 = refine_run(it["audio"]) or ""
+                            broke_2b = 0
+                            waiting.worked("2b")
+                        except Exception as e:
+                            rewrite_failed(e)
+                            raise
+                        text2 = tidy((res2["text"] if isinstance(res2, dict) else res2).strip())
+                        old_text = " ".join(r["text"] for r in it["lines"])
+                        if text2 and text2.lower() not in HALLUCINATIONS and text2 != old_text:
+                            writer.replace(it["lines"], refined_parts(text2, it))
+                            hub.refined += 1
+                    except Exception as e:
+                        print("rewrite error:", e, flush=True)
+                writer.flush_md()
+                continue
             try:
-                bg = voices.judge(uid or who, voice.result(timeout=10), len(audio) / SR)
-            except Exception as e:      # never lose a line over this
-                print("voiceprint error:", e, flush=True)
-        written = []
-        for part, a, b in keep:
-            start = to_clock(marks, a)
-            written.append(writer.write(start, max(0.3, (to_clock(marks, b) - start) / 1000), uid, who, part, ch, bg))
-        if refine_run and written and not used_2b and not any(w.get("_dup") for w in written):   # (2B already wrote it; or the other computer did)
-            hub.refine_q.append({"t0": t0, "audio": audio, "marks": marks, "lines": written, "queued": time.time()})
-        hub.busy_t0 = None
+                # (taking turns: what was missed must not hold up what is being said now)
+                second = None if second and not q.empty() else waiting.next({"live", "2b"} if refine_run else {"live"})
+                item = second["item"] if second else q.get(timeout=0.5)
+                t0, audio, who, uid, ch = item[:5]
+                marks = item[5] if len(item) > 5 else [(0, t0)]
+                if second and in_deleted_call(t0, (ch or {}).get("id")):
+                    continue                     # its call was deleted meanwhile
+                hub.busy_t0 = t0
+            except queue.Empty:
+                continue
+            voice = voice_pool.submit(voices.embed, audio) if voices else None
+            try:
+                started = time.time()
+                res, used_2b = "", False
+                for_2b = bool(second) and second["need"] == "2b"      # (the live model did its part before)
+                if not for_2b:
+                    res = model_run(audio) or ""
+                    bad = broke = 0; waiting.worked("live")
+                    for_2b = isinstance(res, dict) and bool(res.get("foreign"))
+                if for_2b and refine_run:
+                    # 470M heard another language: ask 2B, which can only write English, right away
+                    try:
+                        res = refine_run(audio) or ""
+                        used_2b, broke_2b = True, 0
+                        waiting.worked("2b")
+                        if res:
+                            print(f"  2B instead: {(res['text'] if isinstance(res, dict) else res)[:60]!r}", flush=True)
+                    except Exception as e:        # 2B's trouble, not the live model's
+                        print("rewrite error:", e, flush=True)
+                        res = ""
+                        if waiting.failed(item, "2b", second):       # (its second try says nothing new about the model)
+                            rewrite_failed(e)
+                elif for_2b and hub.want_refine:
+                    res = ""; waiting.hold(item, second)             # it is being loaded
+                text = (res["text"] if isinstance(res, dict) else res).strip()
+                hub.proc_s += time.time() - started
+                hub.audio_s += len(audio) / SR
+                hub.latency.append(max(0.0, time.time() - to_clock(marks, len(audio) / SR) / 1000))   # (skipped silence counts)
+            except Exception as e:  # keep running on one bad chunk
+                print("transcribe error:", e, flush=True)
+                hub.busy_t0 = None
+                waiting.failed(item, "live", second)
+                bad += 1
+                if bad >= 3:
+                    # Not one bad chunk: the model itself stopped working (a graphics card lost after
+                    # sleep, say). Say so, load it again, and give it the speech it missed.
+                    print("The speech model stopped working; loading it again.", flush=True)
+                    model_run, current = None, None
+                    hub.model_ready, hub.loading = False, want[0]
+                    hub.model_error = f"{want[0]} stopped working ({str(e)[:120]}). Loading it again."
+                    end = time.time() + (min(5 * 2 ** broke, 300) if broke else 0)
+                    while time.time() < end and hub.want[:3] == want[:3]:       # (picking another model doesn't wait)
+                        time.sleep(0.2)
+                    broke += 1
+                continue
+            if not text or tidy(text).lower() in HALLUCINATIONS:
+                hub.busy_t0 = None
+                continue
+            if not current_settings()["splitLines"]:
+                parts = [(text, 0.0, len(audio) / SR)]
+            else:
+                parts = split_timed(res["pieces"]) if isinstance(res, dict) and res.get("pieces") else split_by_text(text, len(audio) / SR)
+            keep = [(p, a, b) for p, a, b in ((tidy(p), a, b) for p, a, b in parts) if p and p.lower() not in HALLUCINATIONS]
+            bg = False
+            if voice and keep:              # only speech that became a line shapes the voices (not music or noise)
+                try:
+                    bg = voices.judge(uid or who, voice.result(timeout=10), len(audio) / SR)
+                except Exception as e:      # never lose a line over this
+                    print("voiceprint error:", e, flush=True)
+            written = []
+            for part, a, b in keep:
+                start = to_clock(marks, a)
+                written.append(writer.write(start, max(0.3, (to_clock(marks, b) - start) / 1000), uid, who, part, ch, bg))
+            if refine_run and written and not used_2b and not any(w.get("_dup") for w in written):   # (2B already wrote it; or the other computer did)
+                while hub.refine_q and time.time() - hub.refine_q[0]["queued"] >= 60:
+                    hub.refine_q.popleft()                 # too late to rewrite, and never reached while live lines queue up
+                hub.refine_q.append({"t0": t0, "audio": audio, "marks": marks, "lines": written, "queued": time.time()})
+            hub.busy_t0 = None
+        except Exception as e:
+            import traceback
+            print("transcriber error (carrying on):", type(e).__name__, e, flush=True)
+            traceback.print_exc()
+            hub.busy_t0 = None
+            time.sleep(0.5)
 
 
 def refined_parts(text: str, it: dict) -> list[tuple[float, float, str]]:
@@ -4572,21 +5368,35 @@ def _read_json(path: Path, default):
 def _write_json(path: Path, obj, indent=None):
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=indent), encoding="utf-8")
-    tmp.replace(path)
+    swap_in(tmp, path)
+
+
+_DELETIONS_CACHE: tuple = (None, [])                 # ((mtime_ns, size), entries): the log only grows, read once per change
 
 
 def sync_deletions() -> list[dict]:
-    out = []
+    """Every deletion logged for sync. Read again only when the file has changed (it is
+    asked for on every sync request, and grows with every delete). Entries are shared:
+    read them, don't change them."""
+    global _DELETIONS_CACHE
     f = sync_dir() / "deleted.jsonl"
-    if f.exists():
-        for line in f.read_text(encoding="utf-8").splitlines():
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(e, dict) and e.get("id"):
-                out.append(e)
-    return out
+    try:
+        st = f.stat()
+    except FileNotFoundError:
+        return []
+    stamp = (str(f), st.st_mtime_ns, st.st_size)
+    if _DELETIONS_CACHE[0] == stamp:
+        return list(_DELETIONS_CACHE[1])
+    out = []
+    for line in read_lines(f):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("id"):
+            out.append(e)
+    _DELETIONS_CACHE = (stamp, out)
+    return list(out)
 
 
 def sync_log_deletion(kind, key, ranges, keys, touched, at=None):
@@ -4594,8 +5404,7 @@ def sync_log_deletion(kind, key, ranges, keys, touched, at=None):
     at = at or int(time.time() * 1000)
     e = {"id": os.urandom(6).hex(), "at": at, "kind": kind, "key": key, "ranges": ranges, "keys": keys,
          "forgets": [[u, int(t), at] for u, t in (touched or {}).items()]}
-    with (sync_dir() / "deleted.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    append_jsonl(sync_dir() / "deleted.jsonl", [e])      # (a line cut off by a crash mustn't swallow this one)
     _drop_aliases(ranges)
     return e
 
@@ -4627,7 +5436,7 @@ def _raw_day(day: str) -> list[dict]:
     out = []
     jl = TRANSCRIPTS / f"{day}.jsonl"
     if jl.exists():
-        for line in jl.read_text(encoding="utf-8").splitlines():
+        for line in read_lines(jl):
             try:
                 r = json.loads(line)
             except ValueError:
@@ -4654,7 +5463,7 @@ def sync_day_keys(day: str, aliases: dict | None = None) -> set:
 
 
 def jsonl_days() -> list[str]:
-    return sorted(f.stem for f in TRANSCRIPTS.glob("*.jsonl") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem))
+    return sorted(f.stem for f in TRANSCRIPTS.glob("*.jsonl") if DAY_NAME.fullmatch(f.stem))
 
 
 def _qa_all() -> dict:
@@ -4682,14 +5491,31 @@ def _presence_own() -> list[dict]:
 SYNC_PARTS = ["people", "names", "qa", "merges", "archive", "personas", "study", "presence", "deleted"]
 
 
+# What the other computer was handed in the round it is running: what it sends back was worked out
+# from that, so that is what a change made here since is measured against.
+_SERVED: dict[str, dict] = {}
+
+
+def sync_serve_parts(names: list[str], peer: str) -> dict:
+    """sync_parts for the other computer."""
+    with JSONL_LOCK:
+        out = sync_parts(names)
+        for k in (_read_json(_base_file(peer), {}) or {}).get("reset", []):
+            out.pop(k, None)                     # started over here: theirs comes in first (see keep_damaged)
+        _SERVED[peer] = {k: out[k] for k in ("merges", "archive") if k in out}
+    return out
+
+
 def sync_parts(names: list[str] | None = None) -> dict:
     want = set(names or SYNC_PARTS)
     out = {}
     if "people" in want and HUB: out["people"] = HUB.people_dir
     if "names" in want and HUB: out["names"] = HUB.names
     if "qa" in want: out["qa"] = _qa_all()
-    if "merges" in want: out["merges"] = merge_groups()
-    if "archive" in want: out["archive"] = sorted(archived_keys())
+    # (an unreadable file is left out, not sent as empty: the other machine would take
+    #  that as everything removed)
+    if "merges" in want and not json_unreadable(merges_path(), "groups"): out["merges"] = merge_groups()
+    if "archive" in want and not json_unreadable(archive_path(), "keys"): out["archive"] = sorted(archived_keys())
     if "personas" in want and PERSONA_BOOK:
         with PERSONA_BOOK.lock:
             out["personas"] = json.loads(json.dumps(PERSONA_BOOK.data))
@@ -4741,40 +5567,50 @@ def sync_records(day: str) -> list:
     return [[sync.rec_key(r), r] for r in _raw_day(day)]
 
 
-def _md_cut(d: str, stretches: list, trash: Path, stamp: str) -> int:
-    """Take lines inside these (start, end) stretches out of a day's .md transcript."""
+def _md_cut(d: str, stretches: list, stamp: str, kept: set = frozenset()) -> int:
+    """Take lines inside these (start, end, channel name or None) stretches out of a day's .md transcript."""
     md = TRANSCRIPTS / f"{d}.md"
     if not md.exists() or not stretches:
         return 0
     base = dt.datetime.strptime(d, "%Y-%m-%d")
     out, gone, skip_blank = [], [], False
-    for line in md.read_text(encoding="utf-8").splitlines():
+    for line in read_lines(md):
         m = MD_LINE.match(line)
         if m:
-            h, mi, se = (int(x) for x in m.groups()[:3])
-            t = int(base.replace(hour=h, minute=mi, second=se).timestamp() * 1000)
-            if any(s0 - 1000 <= t <= e0 + 1000 for s0, e0 in stretches):     # .md has 1-second timestamps
+            if md_hit(base, m, stretches, kept):     # .md has 1-second timestamps; same channel only
                 gone.append(line); skip_blank = True; continue
         if skip_blank and line == "":
             skip_blank = False; continue
         skip_blank = False
         out.append(line)
     if gone:
-        trash.mkdir(parents=True, exist_ok=True)
-        with (trash / f"{d}-deleted-{stamp}.md").open("a", encoding="utf-8") as f:
-            f.write("\n\n".join(gone) + "\n")
-        tmp = md.with_suffix(".md.tmp"); tmp.write_text("\n".join(out) + "\n", encoding="utf-8"); tmp.replace(md)
+        copy = to_trash(f"{d}-deleted-{stamp}.md", "\n\n".join(gone) + "\n")
+        try:
+            tmp = md.with_suffix(".md.tmp"); tmp.write_text("\n".join(out) + "\n", encoding="utf-8"); swap_in(tmp, md)
+        except BaseException:
+            copy.unlink(missing_ok=True)     # the .md is as it was
+            raise
     return len(gone)
 
 
 def _apply_deletion(e: dict, trash_tag: str) -> dict:
+    touched: dict[str, int] = {}
+    try:
+        return _apply_deletion_days(e, trash_tag, touched)
+    except BaseException:                         # it stopped halfway: the days that did go aren't seen again next time
+        lines_went(touched)
+        raise
+
+
+def _apply_deletion_days(e: dict, trash_tag: str, touched: dict) -> dict:
     """Delete here what a deletion on the other machine took away: its lines by key, its
     stretches, and this machine's own copy of the same call (or channel, or server), which
     can start a little earlier or end a little later than the other machine's.
     The widening stays on this machine (the logged entry keeps the sender's own stretches),
     so lines the sender kept are never refused when they arrive later."""
-    keys = set(e.get("keys") or [])
-    ranges = [list(x) for x in e.get("ranges") or [] if isinstance(x, list) and len(x) == 3]
+    keys = set(k for k in (e.get("keys") or []) if isinstance(k, str))
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    ranges = [list(x) for x in e.get("ranges") or [] if isinstance(x, list) and len(x) == 3 and num(x[0]) and num(x[1])]
     kind, key, at = e.get("kind"), e.get("key"), e.get("at") or 0
     forgets = {}
     for f in e.get("forgets") or []:
@@ -4783,8 +5619,9 @@ def _apply_deletion(e: dict, trash_tag: str) -> dict:
         except (TypeError, ValueError, IndexError):
             pass
     if not keys and not ranges and kind not in ("channel", "server"):
-        return {"lines": 0, "touched": {}, "lines_touched": {}, "forgets": forgets}      # a forget: reads only
+        return {"lines": 0, "touched": {}, "lines_touched": {}, "forgets": forgets, "extra_keys": []}      # a forget: reads only
     EDGE = 5 * 60000                                  # how far past the sender's own stretch this machine's copy may reach
+    sent_ranges = list(ranges)                        # the sender's own stretches, before widening
     if kind in ("channel", "server", "call"):
         parts = merged_id_of()
         extra = []
@@ -4796,41 +5633,53 @@ def _apply_deletion(e: dict, trash_tag: str) -> dict:
                 else:
                     for rs, re_, rc in ranges:
                         if rc and c["ch"] and rc == c["ch"] and c["start"] - sync.DUP_MS <= re_ and rs <= c["end"] + sync.DUP_MS:
-                            extra.append([max(c["start"], rs - EDGE), min(c["end"], re_ + EDGE), c["ch"]])
+                            # (never past the moment it was deleted: what was said later is a new call)
+                            if not at or c["start"] <= at:
+                                extra.append([max(c["start"], rs - EDGE), min(c["end"], re_ + EDGE, at or re_ + EDGE), c["ch"]])
         ranges = ranges + [x for x in extra if x not in ranges]
-    touched, n = {}, 0
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + trash_tag
-    trash = TRANSCRIPTS / ".trash"
+    n = 0
+    ch_names = {c["ch"]: c.get("chName") for d0 in all_days() for c in day_data(d0)[1] if c.get("ch")}   # channel id -> its name here
+    extra_keys = []                                   # lines cut here beyond what the sender listed (its copy was shorter)
+    stamp = trash_stamp("-" + trash_tag)
     for d in all_days():
         jl = TRANSCRIPTS / f"{d}.jsonl"
-        stretches = [(s, en) for s, en, _ in ranges]
+        day0 = dt.datetime.strptime(d, "%Y-%m-%d").timestamp() * 1000
+        if not any(s <= day0 + 2 * 86400000 and en >= day0 - 86400000 for s, en, _ in ranges) and keys.isdisjoint(sync_day_keys(d, {})):
+            continue                                  # nothing of it on this day: don't read the whole history for each deletion
+        # (a channel this machine has no lines of has none in the .md either)
+        stretches = [(s, en, ch_names.get(c) if c else None) for s, en, c in ranges if not c or ch_names.get(c)]
+        kept: set = set()
+        keep, gone, gone_ids, who = [], [], [], {}
         if jl.exists() and (keys or ranges):
-            keep, gone = [], []
-            for line in jl.read_text(encoding="utf-8").splitlines():
+            def hit(r):
+                return sync.rec_key(r) in keys or sync.in_ranges({**r, "t": line_start(r)}, ranges, slack=sync.DUP_MS if not r.get("tomb") else 0)
+            stays = [r for r in _raw_day(d) if not hit(r)]
+            kept_ids, kept = {r.get("id") for r in stays if not r.get("tomb")}, md_marks(stays)
+            for line in read_lines(jl):
                 try:
                     r = json.loads(line)
                 except ValueError:
                     keep.append(line); continue
-                if sync.rec_key(r) in keys or sync.in_ranges(r, ranges, slack=sync.DUP_MS if not r.get("tomb") else 0):
+                if not good_rec(r):
+                    keep.append(line); continue
+                if hit(r) and not tomb_needed(r, kept_ids):
                     gone.append(line)
+                    gone_ids.append(r.get("id"))
+                    if not r.get("tomb") and sync.rec_key(r) not in keys and not sync.in_ranges(r, sent_ranges, slack=sync.DUP_MS):
+                        extra_keys.append(sync.rec_key(r))
                     if not r.get("tomb"):
-                        stretches.append((r["t"], r.get("end", r["t"])))
+                        stretches.append((r["t"], r.get("end", r["t"]), r.get("chName")))
                         if r.get("user"):
-                            touched[r["user"]] = min(touched.get(r["user"], r["t"]), r["t"])
+                            who[r["user"]] = min(who.get(r["user"], r["t"]), r["t"])
                 else:
                     keep.append(line)
-            if gone:
-                trash.mkdir(parents=True, exist_ok=True)
-                with (trash / f"{d}-deleted-{stamp}.jsonl").open("a", encoding="utf-8") as f:
-                    f.write("\n".join(gone) + "\n")
-                tmp = jl.with_suffix(".jsonl.tmp"); tmp.write_text("".join(l + "\n" for l in keep), encoding="utf-8"); tmp.replace(jl)
-                n += len(gone)
-        n_md = _md_cut(d, stretches, trash, stamp)
-        if not jl.exists():
-            n += n_md
-        _day_cache.pop(d, None)
+        copy = to_trash(f"{d}-deleted-{stamp}.jsonl", "\n".join(gone) + "\n") if gone else None
+        n_md = cut_day(d, jl, keep, gone, gone_ids, stretches, stamp, kept, copy)      # as in _delete_group
+        for u, t in who.items():
+            touched[u] = min(touched.get(u, t), t)
+        n += len(gone) if jl.exists() else n_md
     _drop_aliases(ranges)
-    return {"lines": n, "touched": touched, "lines_touched": dict(touched), "forgets": forgets}
+    return {"lines": n, "touched": touched, "lines_touched": dict(touched), "forgets": forgets, "extra_keys": extra_keys}
 
 
 # Lines that came from the other machine in the last 15 minutes, per person: if this
@@ -4857,6 +5706,42 @@ def sync_alias(day: str, key: str, t, ch, matched):
     _write_json(sync_dir() / "aliases.json", al)
 
 
+def clean_deletion(e: dict):
+    """A deletion from the other machine with anything malformed left out (None: nothing
+    usable), so one bad entry can't be saved here and then trip every later sync."""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    lst = lambda k: e.get(k) if isinstance(e.get(k), list) else []
+    if not isinstance(e.get("id"), str) or not isinstance(e.get("kind"), (str, type(None))) or not isinstance(e.get("key"), (str, type(None))):
+        return None
+    return {**e, "at": e["at"] if num(e.get("at")) else 0, "keys": [k for k in lst("keys") if isinstance(k, str)],
+            "ranges": [x for x in lst("ranges") if isinstance(x, list) and len(x) == 3 and num(x[0]) and num(x[1]) and isinstance(x[2], (str, type(None)))],
+            "forgets": [x for x in lst("forgets") if isinstance(x, list) and len(x) == 3 and isinstance(x[0], str) and num(x[1]) and num(x[2])]}
+
+
+def sync_clean_rec(r):
+    """A record from the other machine, checked: a copy safe to store, or None to skip it.
+    (A newer or older version, or a bug there, must not stop the whole import, and a
+    record this machine can't read must not be written where it would break a day.)"""
+    if not isinstance(r, dict):
+        return None
+    t = r.get("t")
+    if not isinstance(t, (int, float)) or isinstance(t, bool) or not (946684800000 <= t <= 4102444800000):   # 2000..2100
+        return None
+    if r.get("tomb"):
+        rep = r.get("replaces")
+        if not isinstance(rep, list) or not all(isinstance(i, str) for i in rep):
+            return None
+        return r
+    if not isinstance(r.get("text"), str):
+        return None
+    # (Stored as sent otherwise: its key depends on these fields, and load_day copes with a
+    # missing end or speaker.)
+    for k in ("user", "id", "ch", "chName", "guild", "guildName", "speaker", "username"):
+        if r.get(k) is not None and not isinstance(r[k], str):
+            return None
+    return r
+
+
 def sync_import_records(bundle: dict, peer: str) -> dict:
     """Deletions first, then the other machine's lines this one is missing. Runs off the event loop."""
     import bisect
@@ -4864,31 +5749,40 @@ def sync_import_records(bundle: dict, peer: str) -> dict:
     res = {"deleted": 0, "added": 0, "dupes": 0, "days": set(), "users": set(), "touched": {}, "forgets": {}}
     with JSONL_LOCK:
         mine = {e["id"] for e in sync_deletions()}
-        for e in bundle.get("deleted") or []:
-            if not isinstance(e, dict) or not e.get("id") or e["id"] in mine:
+        for e in bundle["deleted"] if isinstance(bundle.get("deleted"), list) else []:
+            if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not e["id"] or e["id"] in mine:
+                continue
+            e = clean_deletion(e)
+            if e is None:
                 continue
             r = _apply_deletion(e, tag)
             res["deleted"] += r["lines"]
+            extra_keys = r.pop("extra_keys", [])
             lines_touched = r.pop("lines_touched", {})
             for u, w in r.pop("forgets", {}).items():
                 res["forgets"].setdefault(u, []).extend(w)
             for u, t in r["touched"].items():
                 res["touched"][u] = min(res["touched"].get(u, t), t)
-            with (sync_dir() / "deleted.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+            append_jsonl(sync_dir() / "deleted.jsonl", [e])
             mine.add(e["id"])
+            if extra_keys:
+                # This machine's copy of that call ran longer than the sender's: tell it, by key,
+                # which lines went here too, or ones it got from here before the deletion
+                # (or gets from here this round) would live on there and come back.
+                mine.add(sync_log_deletion("call", e.get("key"), [], extra_keys, {})["id"])
             if lines_touched and e.get("kind") != "forget":
                 # reads this machine made from those lines before the deletion reached it go too
                 mine.add(sync_log_deletion("forget", e.get("key"), [], [], lines_touched)["id"])
         dels = sync_deletions()
-        dead_keys = {k for e in dels for k in e.get("keys") or []}
-        dead_ranges = [x for e in dels for x in e.get("ranges") or [] if isinstance(x, list) and len(x) == 3]
+        dead_keys = {k for e in dels for k in e.get("keys") or [] if isinstance(k, str)}
+        dead_ranges = [x for e in dels for x in e.get("ranges") or []
+                       if isinstance(x, list) and len(x) == 3 and all(isinstance(v, (int, float)) for v in x[:2])]
         dead_groups = [(e["kind"], e.get("key"), e.get("at") or 0) for e in dels if e.get("kind") in ("channel", "server")]
         def dead_group(r):                            # a whole channel or server deleted: anything said there before
             return any(r["t"] <= at and ((kind == "channel" and ch_key(r) == key) or (kind == "server" and srv_key(r) == key))
                        for kind, key, at in dead_groups)
         raw = bundle.get("records") if isinstance(bundle.get("records"), list) else []
-        incoming = [r for _, r in raw if isinstance(r, dict) and isinstance(r.get("t"), (int, float))]
+        incoming = [c for c in (sync_clean_rec(x[1]) for x in raw if isinstance(x, (list, tuple)) and len(x) == 2) if c]
         if not incoming:
             return res
         al = _aliases()
@@ -4967,9 +5861,7 @@ def sync_import_records(bundle: dict, peer: str) -> dict:
             have.add(k); res["added"] += 1
         TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
         for d, recs in writes.items():
-            with (TRANSCRIPTS / f"{d}.jsonl").open("a", encoding="utf-8") as f:
-                for rec in recs:
-                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            append_jsonl(TRANSCRIPTS / f"{d}.jsonl", recs)
             _day_cache.pop(d, None)
             res["days"].add(d)
         if alias_add:
@@ -4984,6 +5876,7 @@ def _call_resolver():
     start a few seconds apart): the call on that day covering the time, nearest start first."""
     calls = {d: day_data(d)[1] for d in all_days()}
     ids = {c["id"] for cs in calls.values() for c in cs}
+    deleted = _deleted_stretches()
     def resolve(i):
         if i in ids:
             return i
@@ -4991,8 +5884,7 @@ def _call_resolver():
             d, t = i.split("@"); t = int(t)
         except ValueError:
             return i
-        cands = [c for c in calls.get(d, []) if c["start"] - 60000 <= t <= c["end"]]
-        hit = min(cands, key=lambda c: abs(c["start"] - t), default=None)
+        hit = _call_at(calls.get(d, []), t, deleted)
         return hit["id"] if hit else i
     return resolve
 
@@ -5002,113 +5894,201 @@ def _base_file(peer: str, pending=False) -> Path:
     return sync_dir() / f"base-{tag}{'.pending' if pending else ''}.json"
 
 
-def sync_commit(peer: str):
-    """The other machine has what this one merged: what both now hold is the base for next time."""
-    p = _base_file(peer, pending=True)
-    if p.exists():
-        base = _read_json(_base_file(peer), {}) or {}
-        base.update(_read_json(p, {}) or {})
-        _write_json(_base_file(peer), base)
-        p.unlink(missing_ok=True)
+def sync_commit(peer: str, names: list[str]):
+    """The other machine has what this one merged: what both now hold is the base for next time.
+    Only for the lists this round moved and put together here ("round"): one left waiting by an earlier
+    round that broke off isn't agreed on by this."""
+    with JSONL_LOCK:
+        left = _read_json(_base_file(peer, pending=True), {}) or {}
+        done = {k: v for k, v in left.items() if k in names and k in (left.get("round") or [])}
+        if done:
+            base = _read_json(_base_file(peer), {}) or {}
+            base.update(done)
+            _write_json(_base_file(peer), base)
+            _drop_pending_base(peer, done)
 
 
-def sync_settle(peer: str, names: list[str]):
+def sync_settle(peer: str, names: list[str], hashes: dict | None = None):
     """Both machines hold the same of these: that is the base (repairs a round that broke off)."""
-    base = _read_json(_base_file(peer), {}) or {}
-    if "merges" in names: base["merges"] = merge_groups()
-    if "archive" in names: base["archive"] = sorted(archived_keys())
-    if "study" in names: base["study"] = _study_sync()
-    _write_json(_base_file(peer), base)
+    with JSONL_LOCK:
+        now = {"study": _study_sync()}
+        if not json_unreadable(merges_path(), "groups"): now["merges"] = merge_groups()
+        if not json_unreadable(archive_path(), "keys"): now["archive"] = sorted(archived_keys())
+        if hashes:                               # changed since the two were compared: that isn't what both hold
+            have = _part_hashes(now)
+            names = [k for k in names if hashes.get(k) == have.get(k)]
+        done = [k for k in names if k in now]
+        if not done:
+            return
+        for k in done:
+            _SERVED.get(peer, {}).pop(k, None)
+        base = _read_json(_base_file(peer), {}) or {}
+        base.update({k: now[k] for k in done})
+        base["reset"] = [k for k in base.get("reset", []) if k not in done]
+        _write_json(_base_file(peer), base)
+        _drop_pending_base(peer, done)
+
+
+def _drop_pending_base(peer: str, names):
+    """A round that broke off left its lists waiting: these are settled another way."""
+    p = _base_file(peer, pending=True)
+    left = _read_json(p, None)
+    if isinstance(left, dict):
+        left = {k: v for k, v in left.items() if k not in names}
+        if set(left) - {"theirs", "round"}:
+            _write_json(p, left)
+        else:
+            p.unlink(missing_ok=True)
+
+
+@contextmanager
+def one_part(name: str):
+    """Something odd in one kind of data from the other computer must not stop the rest."""
+    try:
+        yield
+    except OSError:
+        # Couldn't be saved. For what is merged against a shared past, going on would tell the other
+        # computer it was, and at the next round its change would read as undone here.
+        if name in ("merges", "archive", "study"):
+            raise
+        print(f"sync: couldn't save the other computer's {name}", flush=True)
+    except Exception as e:
+        print(f"sync: skipped the other computer's {name}: {type(e).__name__} {e}", flush=True)
 
 
 def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
     """The other machine's people, names, Q&A, merges, archive, reads, tests and voice history.
-    Runs on the event loop (the same thread that changes these), after the lines are in.
+    Runs on the event loop, after the lines are in.
     mode "pull": this machine started the round; its base moves only once the push lands (commit).
     mode "push": the other machine already merged; what both hold now is the base."""
     out = {}
     base = _read_json(_base_file(peer), {}) or {}
-    newbase = {}
-    if isinstance(parts.get("people"), dict) and HUB:
-        merged, changed = sync.merge_people(HUB.people_dir, parts["people"])
-        if changed:
-            for u in changed:
-                HUB.people_dir[u] = merged[u]          # one key at a time: other threads never see it empty
-            HUB._save_people()
-            HUB.people_dirty |= {u for u in changed if merged.get(u, {}).get("seen") != "voice"}
-            out["people"] = len(changed)
-    if isinstance(parts.get("names"), dict) and HUB:
-        merged, n = sync.merge_names(HUB.names, parts["names"])
-        if n:
-            for u, v in merged.items():
-                HUB.names.setdefault(u, v)
-            HUB.save_names()
-            out["names"] = n
-    if isinstance(parts.get("qa"), dict) and QA_JUDGE:
-        n = 0
-        gone = {k for e in sync_deletions() for k in e.get("keys") or []}
-        for day, rv in parts["qa"].items():
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)) or not isinstance(rv, dict):
-                continue
-            alive = {r.get("id") for r in day_data(day)[0] if r.get("id")}
-            with QA_JUDGE.save_lock:
-                got = QA_JUDGE.day_results(day)
-                merged, k = sync.merge_qa(got, rv, alive, gone)
-                if k:
-                    for q in [q for q in got if q not in merged]:
-                        got.pop(q, None)
-                    got.update(merged); QA_JUDGE.save_day(day); n += k
-        if n:
-            out["qa"] = n
-    resolve = None
-    if isinstance(parts.get("merges"), list):
-        resolve = resolve or _call_resolver()
-        norm = lambda gs: [list(dict.fromkeys(map(resolve, g))) for g in gs or [] if isinstance(g, list)]
-        mine = norm(merge_groups())
-        groups = sync.merge_groups3(norm(base.get("merges")), mine, norm(parts["merges"]))
-        if sorted(map(sorted, groups)) != sorted(map(sorted, [g for g in mine if len(set(g)) >= 2])):
-            save_merge_groups(groups); out["merges"] = len(groups)
-        newbase["merges"] = norm(parts["merges"]) if mode == "push" else groups
-    if isinstance(parts.get("archive"), list):
-        resolve = resolve or _call_resolver()
-        norm_keys = lambda ks: {("call:" + resolve(k[5:])) if k.startswith("call:") else k for k in ks or [] if isinstance(k, str)}
-        keys = sync.merge_set3(norm_keys(base.get("archive")), norm_keys(archived_keys()), norm_keys(parts["archive"]))
-        if keys != archived_keys():
-            save_archived(keys); out["archive"] = len(keys)
-        newbase["archive"] = sorted(norm_keys(parts["archive"]) if mode == "push" else keys)
-    if isinstance(parts.get("study"), dict):
-        local = _study_sync()
-        tests, cleared = sync.merge_tests(base.get("study") or {}, local, parts["study"])
-        if tests != local["tests"] or cleared != local["cleared"]:
-            st = load_study(); st["tests"], st["cleared"] = tests, cleared
-            _write_json(study_path(), st, indent=1); out["study"] = len(tests)
-        newbase["study"] = {"tests": parts["study"].get("tests") or {}, "cleared": parts["study"].get("cleared") or {}} if mode == "push" else {"tests": tests, "cleared": cleared}
-    if isinstance(parts.get("personas"), dict) and PERSONA_BOOK:
-        forgets = [f for e in sync_deletions() for f in e.get("forgets") or []]
-        with PERSONA_BOOK.lock:
-            merged, n = sync.merge_personas(PERSONA_BOOK.data, parts["personas"], forgets)
+    pending = _read_json(_base_file(peer, pending=True), {}) or {}
+    # (only for the lists in this bundle: a large push comes in pieces, the lists with the last one)
+    handed = _SERVED.get(peer, {})
+    served = {k: handed.pop(k) for k in list(handed) if k in parts}
+    # A round that broke off: either this computer ran it (its lists, and theirs as they were, are in
+    # `pending`), or the other one did and got as far as asking for this one's lists (`served`).
+    broke = {} if mode == "push" else {k: (v, None) for k, v in served.items()}
+    broke.update({k: (v, (pending.get("theirs") or {}).get(k)) for k, v in pending.items() if k in ("merges", "archive")})
+    if mode != "push":
+        served = {}
+    newbase, seen = {}, {}
+    with one_part("people"):
+        if isinstance(parts.get("people"), dict) and HUB:
+            merged, changed = sync.merge_people(HUB.people_dir, parts["people"])
+            if changed:
+                for u in changed:
+                    HUB.people_dir[u] = merged[u]          # one key at a time: other threads never see it empty
+                HUB._save_people()
+                HUB.people_dirty |= {u for u in changed if merged.get(u, {}).get("seen") != "voice"}
+                out["people"] = len(changed)
+    with one_part("names"):
+        if isinstance(parts.get("names"), dict) and HUB:
+            merged, n = sync.merge_names(HUB.names, parts["names"])
             if n:
-                for u in [u for u in PERSONA_BOOK.data if u not in merged]:
-                    PERSONA_BOOK.data.pop(u, None)
-                PERSONA_BOOK.data.update(merged); PERSONA_BOOK._save()
-                out["personas"] = n
-    if isinstance(parts.get("presence"), list) and HUB and HUB.presence:
-        if HUB.presence.set_peer(peer, [r for r in parts["presence"] if presence_ok(r)]):
-            out["presence"] = len(parts["presence"])
-    if newbase:
-        if mode == "push":
+                for u, v in merged.items():
+                    HUB.names.setdefault(u, v)
+                HUB.save_names()
+                out["names"] = n
+    with one_part("qa"):
+        if isinstance(parts.get("qa"), dict) and QA_JUDGE:
+            n = 0
+            gone = {k for e in sync_deletions() for k in e.get("keys") or []}
+            for day, rv in parts["qa"].items():
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)) or not isinstance(rv, dict):
+                    continue
+                alive = {r.get("id") for r in day_data(day)[0] if r.get("id")}
+                with QA_JUDGE.save_lock:
+                    got = QA_JUDGE.day_results(day)
+                    merged, k = sync.merge_qa(got, rv, alive, gone)
+                    if k:
+                        for q in [q for q in got if q not in merged]:
+                            got.pop(q, None)
+                        got.update(merged); QA_JUDGE.save_day(day); n += k
+            if n:
+                out["qa"] = n
+    resolve = None
+    with JSONL_LOCK:                       # merging, splitting and archiving calls happen on other threads
+        with one_part("merges"):
+            if isinstance(parts.get("merges"), list) and not json_unreadable(merges_path(), "groups"):   # (unreadable here: skipped, never merged as empty)
+                resolve = resolve or _call_resolver()
+                norm = lambda gs: [list(dict.fromkeys(map(resolve, g))) for g in gs or [] if isinstance(g, list)]
+                mine = norm(merge_groups())
+                was, theirs = norm(served["merges"] if "merges" in served else base.get("merges")), norm(parts["merges"])
+                if "merges" in broke:
+                    fz = lambda gs: {frozenset(g) for g in gs}
+                    then, their = broke["merges"]
+                    was = (fz(was) if "merges" in served else set()) | sync.agreed_base(fz(was), fz(norm(then)), fz(theirs if their is None else norm(their)), fz(theirs))
+                seen["merges"] = theirs
+                groups = sync.merge_groups3(was, mine, theirs)
+                if sorted(map(sorted, groups)) != sorted(map(sorted, [g for g in mine if len(set(g)) >= 2])):
+                    save_merge_groups(groups); out["merges"] = len(groups)
+                newbase["merges"] = norm(parts["merges"]) if mode == "push" else groups
+        with one_part("archive"):
+            if isinstance(parts.get("archive"), list) and not json_unreadable(archive_path(), "keys"):
+                resolve = resolve or _call_resolver()
+                norm_keys = lambda ks: {("call:" + resolve(k[5:])) if k.startswith("call:") else k for k in ks or [] if isinstance(k, str)}
+                was, theirs = norm_keys(served["archive"] if "archive" in served else base.get("archive")), norm_keys(parts["archive"])
+                if "archive" in broke:
+                    then, their = broke["archive"]
+                    was = (was if "archive" in served else set()) | sync.agreed_base(was, norm_keys(then), theirs if their is None else norm_keys(their), theirs)
+                seen["archive"] = sorted(theirs)
+                keys = sync.merge_set3(was, norm_keys(archived_keys()), theirs)
+                if keys != archived_keys():
+                    save_archived(keys); out["archive"] = len(keys)
+                newbase["archive"] = sorted(norm_keys(parts["archive"]) if mode == "push" else keys)
+    with one_part("study"):
+        if isinstance(parts.get("study"), dict):
+            local = _study_sync()
+            tests, cleared = sync.merge_tests(base.get("study") or {}, local, parts["study"])
+            if tests != local["tests"] or cleared != local["cleared"]:
+                st = load_study(); st["tests"], st["cleared"] = tests, cleared
+                _write_json(study_path(), st, indent=1); out["study"] = len(tests)
+            newbase["study"] = {"tests": parts["study"].get("tests") or {}, "cleared": parts["study"].get("cleared") or {}} if mode == "push" else {"tests": tests, "cleared": cleared}
+    with one_part("personas"):
+        if isinstance(parts.get("personas"), dict) and PERSONA_BOOK:
+            forgets = [f for e in sync_deletions() for f in e.get("forgets") or []]
+            with PERSONA_BOOK.lock:
+                merged, n = sync.merge_personas(PERSONA_BOOK.data, parts["personas"], forgets)
+                if n:
+                    for u in [u for u in PERSONA_BOOK.data if u not in merged]:
+                        PERSONA_BOOK.data.pop(u, None)
+                    PERSONA_BOOK.data.update(merged); PERSONA_BOOK._save()
+                    out["personas"] = n
+    with one_part("presence"):
+        if isinstance(parts.get("presence"), list) and HUB and HUB.presence:
+            if HUB.presence.set_peer(peer, [r for r in parts["presence"] if presence_ok(r)]):
+                out["presence"] = len(parts["presence"])
+    reset = [k for k in base.get("reset", []) if k not in newbase]
+    if reset != base.get("reset", []):               # put together with theirs: this list can be handed out again
+        base["reset"] = reset
+        _write_json(_base_file(peer), base)
+    if mode == "push":
+        if newbase:
             base.update(newbase); _write_json(_base_file(peer), base)
-        else:
-            _write_json(_base_file(peer, pending=True), newbase)
+            _drop_pending_base(peer, newbase)
+    elif newbase or pending.get("round"):
+        _write_json(_base_file(peer, pending=True), {**pending, **newbase, "round": list(newbase), "theirs": {**(pending.get("theirs") or {}), **seen}})
     return out
+
+
+def _people_changed():
+    """Lines went or came outside the usual way: what was worked out from them is worked out again."""
+    global _people_cache, _rec_guilds
+    _people_cache = None
+    _insights_cache.clear()
+    _rec_guilds = (0.0, set(), set())
 
 
 async def sync_import(name: str, peer: str, mode: str) -> dict:
     """Take in a bundle the desktop app saved in sync/inbox/<name>.json."""
-    global _people_cache, _rec_guilds
     f = sync_dir() / "inbox" / f"{name}.json"
     try:
-        bundle = json.loads(f.read_text(encoding="utf-8"))
+        text = f.read_text(encoding="utf-8")
+        bundle = json.loads(text)
+        if "\\ud" in text or "\\uD" in text:
+            bundle = plain(bundle)               # half an emoji in a name
     except Exception as e:
         return {"error": f"Couldn't read what the other computer sent: {type(e).__name__}"}
     finally:
@@ -5116,23 +6096,31 @@ async def sync_import(name: str, peer: str, mode: str) -> dict:
             f.unlink()
         except OSError:
             pass
+    if not isinstance(bundle, dict):
+        return {"error": "Couldn't read what the other computer sent: not a bundle"}
+    before = await asyncio.to_thread(merged_before) if bundle.get("deleted") else {}
     res = await asyncio.to_thread(sync_import_records, bundle, peer)
     if res["touched"] and PERSONA_BOOK:              # lines deleted here: reads since then used them
         await asyncio.to_thread(PERSONA_BOOK.forget, res["touched"])
     if res["forgets"] and PERSONA_BOOK:              # the other machine's deletion: only reads made while those lines existed
         await asyncio.to_thread(PERSONA_BOOK.forget_windows, res["forgets"])
     if res["deleted"]:
-        prune_merges()
+        await asyncio.to_thread(prune_merges, before)
     if HUB:
-        HUB.people_dirty |= res["users"]
-    parts = sync_import_parts(bundle.get("parts") or {}, peer, mode) if isinstance(bundle.get("parts"), dict) else {}
+        HUB.people_dirty |= res["users"] | set(res["touched"])
+    refused = None
+    try:
+        parts = sync_import_parts(bundle.get("parts") or {}, peer, mode) if isinstance(bundle.get("parts"), dict) else {}
+    except OSError as e:
+        parts, refused = {}, e
+        print("sync: couldn't save the lists:", e, flush=True)
     days = sorted(res["days"])
     if days or res["deleted"] or parts:              # only when something changed: caches and the dashboard
-        _people_cache = None
-        _insights_cache.clear()
-        _rec_guilds = (0.0, set(), set())
+        _people_changed()
         if HUB:
             HUB.publish({"type": "sync", "days": days, "deleted": res["deleted"]})
+    if refused:                                      # (the lines are in; the round stops here and is run again)
+        return {"error": "The archived and merged calls couldn't be saved. Is the disk full?"}
     return {"ok": True, "added": res["added"], "dupes": res["dupes"], "deleted": res["deleted"], "days": days, "parts": parts}
 
 
@@ -5183,7 +6171,7 @@ async def main():
                     return
         threading.Thread(target=watch_parent, daemon=True).start()
 
-    q: queue.Queue = queue.Queue()
+    q: queue.Queue = AudioQueue()
     hub = Hub(want[2])
     hub.engine, hub.want, hub.model_id, hub.loading, hub.model_error = engine, want, want[0], want[0], None
     rp = None if args.model else model_plan()["refine"]
@@ -5196,17 +6184,31 @@ async def main():
     threading.Thread(target=hub.sample_resources, daemon=True).start()
     if not args.no_vad:
         Vad.load_async()                 # speech detection; loudness only until it's ready
+    for f in (sync_dir() / "inbox").glob("*.json"):    # sent by the other computer, and this server stopped before taking it in: it is sent again
+        try:
+            f.unlink()
+        except OSError:
+            pass
     writer = Writer(hub)
     writer.q = q
+    globals()["WRITER"] = writer
+    try:
+        writer.recover_md()
+    except Exception as e:                  # (only the readable copy: never a reason not to start)
+        print("md:", type(e).__name__, e, flush=True)
     updater = Updater(hub)
     def people_files_loop():
         """Keep people/<username>.md current for everyone who spoke (every 30 s)."""
-        write_people_files(hub, list(hub.people_dir))          # everyone known, once at start
+        dirty = set(hub.people_dir)                            # everyone known, once at start
         while True:
+            try:
+                if dirty:
+                    write_people_files(hub, dirty)
+            except Exception as e:                             # one bad moment must not end this for good
+                print("people files:", type(e).__name__, e, flush=True)
+                hub.people_dirty |= dirty
             time.sleep(30)
             dirty, hub.people_dirty = hub.people_dirty, set()
-            if dirty:
-                write_people_files(hub, dirty)
     threading.Thread(target=people_files_loop, daemon=True).start()
     persona = PersonalityReader()
     qa_judge = QAJudge(persona)
@@ -5225,22 +6227,28 @@ async def main():
         # tricks where another website pretends to be 127.0.0.1).
         host = request.headers.get("Host", "")
         if host.split(":")[0] not in ("127.0.0.1", "localhost"):
-            return Response(403, "Forbidden", Headers([("Content-Length", "0")]), b"")
-        if request.headers.get("Upgrade", "").lower() == "websocket":
-            origin = request.headers.get("Origin")
-            if origin and not re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$", origin):   # the app (no Origin) or the dashboard
-                return Response(403, "Forbidden", Headers([("Content-Length", "0")]), b"")
-            return None
+            return Response(403, "Forbidden", Headers([("Content-Length", "0"), ("Connection", "close")]), b"")
         path, _, query = request.path.partition("?")
+        # Only the app (it sends no Origin) and this server's own page. A page from another program on
+        # this computer (another localhost port) is a stranger: browsers let it open a WebSocket here
+        # and read everything, and send requests it can't read but that would still start work.
+        origin, site = request.headers.get("Origin"), request.headers.get("Sec-Fetch-Site", "")
+        own_origin = not origin or origin == f"http://{host}"
+        if request.headers.get("Upgrade", "").lower() == "websocket":
+            return None if own_origin else Response(403, "Forbidden", Headers([("Content-Length", "0"), ("Connection", "close")]), b"")
+        if path not in ("/", "/index.html", "/logo.png") and (not own_origin or site in ("cross-site", "same-site")):
+            return Response(403, "Forbidden", Headers([("Content-Length", "0"), ("Connection", "close")]), b"")
         params = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
         def respond(body, ctype="application/json", status=200):
             if isinstance(body, (dict, list)):
                 body = json.dumps(body, ensure_ascii=False)
             if isinstance(body, str):
-                body = body.encode("utf-8")
+                body = body.encode("utf-8", "replace")
             return Response(status, {200: "OK", 400: "Bad Request", 403: "Forbidden"}.get(status, "Not Found"),
-                            Headers([("Content-Type", ctype), ("Cache-Control", "no-store"),
-                                     ("Content-Length", str(len(body)))]), body)
+                            Headers([("Content-Type", ctype), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                                     ("Cross-Origin-Resource-Policy", "same-origin"), ("X-Frame-Options", "SAMEORIGIN"),
+                                     # (one answer per connection: said, so nobody sends the next request on one that is closing)
+                                     ("Content-Length", str(len(body))), ("Connection", "close")]), body)
         if path == "/logo.png":
             return respond((DASHBOARD / "logo.png").read_bytes(), "image/png")
         if path in ("/", "/index.html"):
@@ -5250,17 +6258,18 @@ async def main():
         if path == "/api/names":
             return respond(hub.names)
         if path == "/api/people":
-            return respond(people_summary(hub))
+            return respond(await asyncio.to_thread(people_summary, hub))
         if path == "/api/person":
             from urllib.parse import unquote_plus
             uid = unquote_plus(params.get("id", ""))
             if not re.fullmatch(r"\d{15,22}", uid):
                 return respond({"error": "bad request"}, status=400)
             if params.get("format") == "md":
-                return respond(person_markdown(hub, uid), ctype="text/markdown; charset=utf-8")
+                return respond(await asyncio.to_thread(person_markdown, hub, uid), ctype="text/markdown; charset=utf-8")
             p = hub.people_dir.get(uid) or {}
+            lines = await asyncio.to_thread(person_lines, uid)
             return respond({"id": uid, "username": p.get("username"), "usernames": p.get("usernames", []),
-                            "names": p.get("names", []), "nicks": p.get("nicks", []), "lines": person_lines(uid),
+                            "names": p.get("names", []), "nicks": p.get("nicks", []), "lines": lines,
                             "voice": voice_person_safe(hub, uid, time.time())})
         if path.startswith("/api/sync/"):
             # Only the desktop app (same machine) asks: it carries the data to and from the other computer.
@@ -5274,13 +6283,14 @@ async def main():
                 if path == "/api/sync/keys":
                     days = [d for d in unquote_plus(params.get("days", "")).split(",") if day_ok(d)]
                     al = _aliases()
-                    return respond({d: sorted(sync_day_keys(d, al)) for d in days})
+                    return respond(await asyncio.to_thread(lambda: {d: sorted(sync_day_keys(d, al)) for d in days}))
                 if path == "/api/sync/records":
                     d = params.get("day", "")
                     return respond(await asyncio.to_thread(sync_records, d) if day_ok(d) else [])
                 if path == "/api/sync/parts":
                     names = [x for x in unquote_plus(params.get("names", "")).split(",") if x]
-                    return respond(sync_parts(names))
+                    # (peer: it is for that computer, not for this one's own round)
+                    return respond(sync_serve_parts(names, params["peer"]) if re.fullmatch(r"[A-Za-z0-9-]{4,64}", params.get("peer", "")) else sync_parts(names))
                 peer = unquote_plus(params.get("peer", ""))
                 if path in ("/api/sync/import", "/api/sync/commit", "/api/sync/settle") and not re.fullmatch(r"[A-Za-z0-9-]{4,64}", peer):
                     return respond({"error": "bad request"}, status=400)
@@ -5290,9 +6300,10 @@ async def main():
                         return respond({"error": "bad request"}, status=400)
                     return respond(await sync_import(name, peer, "push" if params.get("mode") == "push" else "pull"))
                 if path == "/api/sync/commit":
-                    sync_commit(peer); return respond({"ok": True})
+                    sync_commit(peer, unquote_plus(params.get("names", "")).split(",")); return respond({"ok": True})
                 if path == "/api/sync/settle":
-                    sync_settle(peer, [x for x in unquote_plus(params.get("names", "")).split(",") if x]); return respond({"ok": True})
+                    sync_settle(peer, [x for x in unquote_plus(params.get("names", "")).split(",") if x],
+                                dict(x.split(":", 1) for x in unquote_plus(params.get("hashes", "")).split(",") if ":" in x)); return respond({"ok": True})
             except Exception as e:
                 print("sync:", type(e).__name__, e, flush=True)
                 return respond({"error": f"Sync failed here: {type(e).__name__}"}, status=500)
@@ -5310,12 +6321,14 @@ async def main():
                 return respond({"error": "bad request"}, status=400)
             return respond(voice_person_safe(hub, uid, time.time()))
         if path == "/api/calls":
-            arch = archived_keys()
-            calls = []
-            for c in all_calls():
-                hit = next((k for k in (f"call:{c['id']}", f"channel:{ch_key(c)}", f"server:{srv_key(c)}") if k in arch), None)
-                calls.append({**c, "srvKey": srv_key(c), "chKey": ch_key(c), "archived": hit})
-            return respond(calls)
+            def calls_view():
+                arch = archived_now()
+                calls = []
+                for c in all_calls():
+                    hit = next((k for k in (f"call:{c['id']}", f"channel:{ch_key(c)}", f"server:{srv_key(c)}") if k in arch), None)
+                    calls.append({**c, "srvKey": srv_key(c), "chKey": ch_key(c), "archived": hit})
+                return calls
+            return respond(await asyncio.to_thread(calls_view))
         if path == "/api/models":
             plan = model_plan()
             return respond({"current": hub.model_id, "loading": hub.loading or hub.refine_loading, "error": hub.model_error,
@@ -5370,7 +6383,7 @@ async def main():
                 t0, t1 = int(params.get("from", 0)), int(params.get("to", 0)) or int(time.time() * 1000)
             except ValueError:
                 return respond({"error": "bad request"}, status=400)
-            return respond(qa_judge.request(days, t0, t1, unquote_plus(params.get("ch", "")), parse_parts(params.get("parts", ""))))
+            return respond(await asyncio.to_thread(qa_judge.request, days, t0, t1, unquote_plus(params.get("ch", "")), parse_parts(params.get("parts", ""))))
         if path == "/api/persona/info":
             return respond(persona.info())
         if path == "/api/persona/start":
@@ -5396,7 +6409,7 @@ async def main():
                 return respond(res, status=400 if "reads" not in res else 200)   # a view carries "error": None
             return respond(persona_book.view(uid))
         if path == "/api/study":
-            return respond(study_data(hub, persona_book))
+            return respond(await asyncio.to_thread(study_data, hub, persona_book))
         if path == "/api/insights":
             per = params.get("period", "all")
             return respond(await asyncio.to_thread(insights, hub, __import__("urllib.parse").parse.unquote_plus(params.get("srv", ""))[:80], per if per in ("all", "7d", "24h") else "all"))
@@ -5446,9 +6459,11 @@ async def main():
                 return respond({"error": "forbidden"}, status=403)
             from urllib.parse import unquote_plus
             if path == "/api/merge":
-                res = merge_calls([i for i in unquote_plus(params.get("ids", "")).split(",") if i])
+                res = await asyncio.to_thread(merge_calls, [i for i in unquote_plus(params.get("ids", "")).split(",") if i])
             else:
-                res = unmerge_call(unquote_plus(params.get("id", "")))
+                res = await asyncio.to_thread(unmerge_call, unquote_plus(params.get("id", "")))
+            if "error" not in res:
+                hub.publish({"type": "sync", "days": [], "deleted": 0})     # other open windows read the calls list again
             return respond(res, status=400 if "error" in res else 200)
         if path in ("/api/archive", "/api/delete"):
             # Changes data: only the dashboard itself may ask (custom header =>
@@ -5460,43 +6475,32 @@ async def main():
             if kind not in ("call", "channel", "server") or not key:
                 return respond({"error": "bad request"}, status=400)
             if path == "/api/archive":
-                set_archived(f"{kind}:{key}", params.get("on", "1") == "1")
+                await asyncio.to_thread(set_archived, f"{kind}:{key}", params.get("on", "1") == "1")
+                hub.publish({"type": "sync", "days": [], "deleted": 0})
                 return respond({"ok": True})
             if params.get("dry") == "1":
-                parts = merged_id_of()
-                n_calls = sum(1 for d in all_days() for c in day_data(d)[1] if group_match(c, kind, key, parts))
-                n_lines = sum(c["total"] for d in all_days() for c in day_data(d)[1] if group_match(c, kind, key, parts))
-                return respond({"calls": n_calls, "lines": n_lines})
-            return respond(delete_group(kind, key))
+                def count():
+                    parts = merged_id_of()
+                    hits = [c for d in all_days() for c in day_data(d)[1] if group_match(c, kind, key, parts)]
+                    return {"calls": len(hits), "lines": sum(c["total"] for c in hits)}
+                return respond(await asyncio.to_thread(count))
+            res = await asyncio.to_thread(delete_group, kind, key)
+            _people_changed()
+            hub.publish({"type": "sync", "days": [], "deleted": res["lines"]})    # and every open window drops the lines
+            return respond(res)
         if path == "/api/search":
             from urllib.parse import unquote_plus
-            q = unquote_plus(params.get("q", "")).strip().lower()
-            if len(q) < 2:
+            q_text = unquote_plus(params.get("q", "")).strip().lower()
+            if len(q_text) < 2:
                 return respond([])
-            # every transcript, newest first: the first 300 matches, and how many there are in all
-            hits, total, parts = [], 0, merged_id_of()
-            for d in all_days():
-                recs, calls = day_data(d)
-                for r in reversed(recs):
-                    if q in r["text"].lower() or q in r["speaker"].lower():
-                        total += 1
-                        if len(hits) >= 300:
-                            continue
-                        same = lambda c: c["start"] <= r["t"] <= c["end"] and (not r.get("ch") or not c.get("ch") or r["ch"] == c["ch"])
-                        call = next((c for c in calls if same(c)), None)
-                        hits.append({"day": d, "t": r["t"], "speaker": r["speaker"], "text": r["text"], "bg": bool(r.get("bg")),
-                                     "chName": r.get("chName") or (call or {}).get("chName"),
-                                     "guildName": r.get("guildName") or (call or {}).get("guildName"),
-                                     "call": call and parts.get(call["id"], call["id"])})
-            return respond({"hits": hits, "total": total})
+            return respond(await asyncio.to_thread(search_all, q_text))
         if path == "/api/days":
-            days = sorted({f.stem for f in TRANSCRIPTS.glob("*.md")} | {f.stem for f in TRANSCRIPTS.glob("*.jsonl")}, reverse=True)
-            return respond(days)
+            return respond(all_days())
         if path == "/api/day":
             day = params.get("d", dt.date.today().isoformat())
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
                 return respond({"error": "bad day"}, status=404)
-            return respond(load_day(day))
+            return respond(await asyncio.to_thread(load_day, day))
         return respond({"error": "not found"}, status=404)
 
     async def dashboard(ws):
@@ -5511,8 +6515,11 @@ async def main():
     async def tick():
         while True:
             await asyncio.sleep(1)
-            if hub.clients:
-                await hub._send(hub.state())
+            try:
+                if hub.clients:
+                    await hub._send(hub.state())
+            except Exception as e:               # one odd report must not end the updates for good
+                print("state:", type(e).__name__, e, flush=True)
     asyncio.create_task(tick())
 
     async def handle(ws):
@@ -5540,52 +6547,61 @@ async def main():
                 for p in list(people.values()):
                     if p.cur and time.time() - p.last_seen > 2.0:
                         p.flush()
+        async def on_message(msg):
+            ev = json.loads(msg)
+            if "\\ud" in msg or "\\uD" in msg:
+                ev = plain(ev)                 # half an emoji in a name
+            if not isinstance(ev, dict):
+                return
+            if ev.get("type") == "track-audio":
+                if not conn["capturing"]:          # another of your accounts is transcribing this channel
+                    return
+                uid = ev["user"]
+                # Two of your accounts in one call both hear this person: take their
+                # audio from one connection only (until it goes quiet for 2 s).
+                own = hub.uid_owner.get(uid)
+                now_t = time.time()
+                if (own and own[0] is not ws and own[0] in hub.conns and hub.conns[own[0]]["capturing"]
+                        and now_t - own[1] < 2.0):
+                    return                         # (hands over at once when that one stands by)
+                hub.uid_owner[uid] = (ws, now_t)
+                if uid not in people:
+                    sens = current_settings()["sensitivity"]
+                    people[uid] = Segmenter(q, args.threshold * SENSITIVITY.get(sens, 1.0),
+                                            label=f"user-{uid[-4:]}", uid=uid,
+                                            vad_threshold=None if args.no_vad else VAD_SENSITIVITY.get(sens, 0.5))
+                if ev.get("name"):
+                    people[uid].label = ev["name"]
+                    hub.learn_name(uid, ev["name"])
+                if isinstance(ev.get("ch"), dict):
+                    people[uid].set_channel(ev["ch"])
+                pcm = np.frombuffer(base64.b64decode(ev["pcm"]), dtype="<i2").astype(np.float32) / 32768.0
+                people[uid].push(ev["t"], pcm)
+            elif ev.get("type") == "hello":
+                conn.update(account=ev.get("account"), role="listener" if ev.get("role") == "listener" else "main",
+                            userId=ev.get("userId") or conn["userId"], label=ev.get("label") or conn["label"])
+                await reelect()
+            elif ev.get("type") == "hook-status":
+                hub.ext_reports[ws] = ({**ev["s"], "paused": ev.get("paused")}, time.time())
+                for uid, acc in (ev["s"].get("accounts") or {}).items():
+                    hub.learn_account(uid, acc)
+                if ev["s"].get("role") in ("main", "listener"):
+                    conn["role"] = ev["s"]["role"]
+                await reelect()
+                try:
+                    presence_feed(hub, ws, time.time())
+                except Exception as e:
+                    print("presence:", e, flush=True)
+                log_status(conn, ev["s"], ev.get("paused"))
         flusher = asyncio.create_task(flush_quiet())
         try:
             async for msg in ws:
                 if isinstance(msg, bytes):
                     continue
-                ev = json.loads(msg)
-                if ev["type"] == "track-audio":
-                    if not conn["capturing"]:          # another of your accounts is transcribing this channel
-                        continue
-                    uid = ev["user"]
-                    # Two of your accounts in one call both hear this person: take their
-                    # audio from one connection only (until it goes quiet for 2 s).
-                    own = hub.uid_owner.get(uid)
-                    now_t = time.time()
-                    if (own and own[0] is not ws and own[0] in hub.conns and hub.conns[own[0]]["capturing"]
-                            and now_t - own[1] < 2.0):
-                        continue                       # (hands over at once when that one stands by)
-                    hub.uid_owner[uid] = (ws, now_t)
-                    if uid not in people:
-                        sens = current_settings()["sensitivity"]
-                        people[uid] = Segmenter(q, args.threshold * SENSITIVITY.get(sens, 1.0),
-                                                label=f"user-{uid[-4:]}", uid=uid,
-                                                vad_threshold=None if args.no_vad else VAD_SENSITIVITY.get(sens, 0.5))
-                    if ev.get("name"):
-                        people[uid].label = ev["name"]
-                        hub.learn_name(uid, ev["name"])
-                    if ev.get("ch"):
-                        people[uid].channel = ev["ch"]
-                    pcm = np.frombuffer(base64.b64decode(ev["pcm"]), dtype="<i2").astype(np.float32) / 32768.0
-                    people[uid].push(ev["t"], pcm)
-                elif ev["type"] == "hello":
-                    conn.update(account=ev.get("account"), role="listener" if ev.get("role") == "listener" else "main",
-                                userId=ev.get("userId") or conn["userId"], label=ev.get("label") or conn["label"])
-                    await reelect()
-                elif ev["type"] == "hook-status":
-                    hub.ext_reports[ws] = ({**ev["s"], "paused": ev.get("paused")}, time.time())
-                    for uid, acc in (ev["s"].get("accounts") or {}).items():
-                        hub.learn_account(uid, acc)
-                    if ev["s"].get("role") in ("main", "listener"):
-                        conn["role"] = ev["s"]["role"]
-                    await reelect()
-                    try:
-                        presence_feed(hub, ws, time.time())
-                    except Exception as e:
-                        print("presence:", e, flush=True)
-                    log_status(conn, ev["s"], ev.get("paused"))
+                try:
+                    await on_message(msg)
+                except Exception as e:         # one bad message must not drop this window's connection
+                    print("Discord window message skipped:", type(e).__name__, str(e)[:120], flush=True)
                 if time.time() - last_status > 30:
                     last_status = time.time()
                     live = [p.label for p in people.values() if time.time() - p.last_seen < 30]
@@ -5604,19 +6620,47 @@ async def main():
                 except Exception:
                     pass
             flusher.cancel()
-            for p in people.values():
-                p.flush()
+            # End what this window was hearing; people another window hears keep talking on.
+            mine = [uid for uid, own in list(hub.uid_owner.items()) if own and own[0] is ws]
+            for uid in mine:
+                hub.uid_owner.pop(uid, None)
+                if uid in people:
+                    people[uid].flush()
+            # People nobody has heard for an hour: let go of their state (it comes back when they speak).
+            for uid, p in list(people.items()):
+                if not p.cur and time.time() - p.last_seen > 3600 and uid not in hub.uid_owner:
+                    people.pop(uid, None)
             print("Discord window disconnected.", flush=True)
 
-    async with websockets.serve(handle, "127.0.0.1", args.port, max_size=2**22, process_request=http):
-        print(f"Dashboard: http://127.0.0.1:{args.port}/  ·  transcripts → {TRANSCRIPTS}", flush=True)
-        await stop.wait()
+    try:                                          # Ctrl-C and the app's own stop signal end it the same clean way
+        import signal
+        loop.add_signal_handler(signal.SIGINT, lambda: request_stop("Stopping."))
+    except (NotImplementedError, RuntimeError, ValueError):
+        pass                                      # (Windows: asyncio has no signal handlers)
+    # open_timeout covers a whole request, and an update or a big sync import takes longer than the usual
+    # 10 s; close_timeout: a page that stopped reading mustn't hold up the stop.
+    live = await websockets.serve(handle, "127.0.0.1", args.port, max_size=2**22, process_request=http, open_timeout=600, close_timeout=1)
+    print(f"Dashboard: http://127.0.0.1:{args.port}/  ·  transcripts → {TRANSCRIPTS}", flush=True)
+    await stop.wait()
+    live.close()                                  # (each window's last sentence is queued as it disconnects)
+    # A connection that never finishes (a program that opened one and says nothing, a long request)
+    # mustn't keep the lines below from being written.
+    closed = asyncio.ensure_future(live.wait_closed())
+    await asyncio.wait({closed}, timeout=2)
+    if not await asyncio.to_thread(drain, q, hub, 2.0) and not q.empty():
+        print(f"{q.qsize()} pieces of speech weren't transcribed before the stop", flush=True)
+    if n := len(getattr(hub, "waiting", None).items if getattr(hub, "waiting", None) else ()):
+        print(f"{n} pieces of speech the model had failed on weren't transcribed before the stop", flush=True)
     writer.flush_md(force=True)                   # write any lines still waiting for earlier speech
+    if writer.unsaved:
+        print(f"{len(writer.unsaved)} lines couldn't be saved before the stop: the disk refused them", flush=True)
     try:
         hub.presence.shutdown()                  # open voice stints: closed where last seen, marked cut
     except Exception as e:
         print("presence:", e, flush=True)
     print("Server stopped.", flush=True)
+    if not closed.done():
+        os._exit(0)                               # all is saved: don't wait for it
 
 
 if __name__ == "__main__":

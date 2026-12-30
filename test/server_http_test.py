@@ -1,0 +1,135 @@
+"""Who may talk to the local server, and that it stops cleanly. Starts the real server on a
+free port with no speech model (offline, empty model folder) and nothing real in it.
+  cd server && uv run python ../test/server_http_test.py       (SERVER=<file> tests another copy)"""
+import asyncio, http.client, json, os, signal, socket, subprocess, sys, tempfile, threading, time, atexit, shutil
+from pathlib import Path
+import websockets
+
+HERE = Path(__file__).resolve().parent
+SERVER = os.environ.get("SERVER") or str(HERE.parent / "server" / "server.py")
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0)); PORT = s.getsockname()[1]
+OWN = f"http://127.0.0.1:{PORT}"
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what, flush=True)
+    if not ok:
+        fails.append(what)
+
+def get(path, **headers):
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
+    try:
+        c.request("GET", path, headers={k.replace("_", "-"): v for k, v in headers.items()})
+        r = c.getresponse(); return r.status, dict((k.lower(), v) for k, v in r.getheaders()), r.read()
+    finally:
+        c.close()
+
+async def ws(origin, host=None):
+    """The first message a page from `origin` gets from the live feed; None: refused."""
+    try:
+        async with websockets.connect(f"ws://{host or '127.0.0.1'}:{PORT}/live", origin=origin, open_timeout=5) as w:
+            return json.loads(await asyncio.wait_for(w.recv(), 5))
+    except websockets.InvalidStatus:
+        return None
+
+root = Path(tempfile.mkdtemp()); atexit.register(shutil.rmtree, root, True)
+(root / "transcripts").mkdir()
+(root / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}))
+(root / "transcripts").mkdir(exist_ok=True)
+(root / "transcripts" / "2026-11-10.jsonl").write_text(json.dumps({"id": "a1", "t": 1794340800000, "end": 1794340801000, "user": "100000000000000012", "speaker": "Bo", "text": "hello", "ch": "900000000000000001"}) + "\n")
+env = dict(os.environ, HF_HUB_OFFLINE="1", HF_HOME=str(root / "hf"), HF_HUB_CACHE=str(root / "hf"), PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+srv = subprocess.Popen([sys.executable, SERVER, "--port", str(PORT), "--out", str(root / "transcripts")],
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+log = []
+reader = threading.Thread(target=lambda: log.extend(iter(srv.stdout.readline, "")), daemon=True); reader.start()
+try:
+    end = time.time() + 40
+    while time.time() < end and srv.poll() is None and not any("Dashboard:" in x for x in log):
+        time.sleep(0.1)
+
+    # the live feed: this server's own page and the app only
+    check(asyncio.run(ws(OWN)) is not None, "the dashboard gets the live feed")
+    check(asyncio.run(ws(f"http://localhost:{PORT}", "localhost")) is not None, "and as localhost")
+    check(asyncio.run(ws(None)) is not None, "the app (no Origin) gets it")
+    for o in ("http://localhost:3000", "http://127.0.0.1:3000", "http://127.0.0.1", f"https://127.0.0.1:{PORT}", "https://discord.com", "null",
+              f"http://127.0.0.1.evil.example:{PORT}"):
+        check(asyncio.run(ws(o)) is None, f"a page from {o} doesn't")
+    check(asyncio.run(ws(f"http://localhost:{PORT}")) is None, "nor one whose address isn't the one it connects to")
+
+    # requests
+    check(get("/api/calls")[0] == 200, "the app can read calls")
+    check(get("/api/calls", Sec_Fetch_Site="same-origin")[0] == 200, "the dashboard can read calls")
+    check(get("/api/calls", Sec_Fetch_Site="none")[0] == 200, "an address typed in the browser works")
+    for site in ("same-site", "cross-site"):          # another localhost port; another website
+        for p in ("/api/calls", "/api/state", "/api/people", "/api/day?d=2026-11-10", "/api/settings", "/api/search?q=hello"):
+            check(get(p, Sec_Fetch_Site=site)[0] == 403, f"a {site} page can't read {p}")
+        check(get("/api/qa?day=2026-11-10", Sec_Fetch_Site=site)[0] == 403, f"a {site} page can't start paid work")
+        check(get("/plugins/example-questions/main.js", Sec_Fetch_Site=site)[0] == 403, f"a {site} page can't load plugin files")
+        check(get("/", Sec_Fetch_Site=site)[0] == 200, f"a {site} link to the dashboard opens it")
+    check(get("/api/names", Origin="http://localhost:3000")[0] == 403, "a request from another origin is refused without Sec-Fetch-Site too")
+    for host in ("evil.example", f"127.0.0.1.evil.example:{PORT}", f"localhost.evil.example:{PORT}"):
+        check(get("/api/state", Host=host)[0] == 403, f"addressed as {host}: refused")
+    h = get("/")[1]
+    check(h.get("x-frame-options") == "SAMEORIGIN" and h.get("cross-origin-resource-policy") == "same-origin", "the page can't be framed or embedded by others")
+    check(h.get("connection") == "close" and get("/api/calls", Sec_Fetch_Site="cross-site")[1].get("connection") == "close", "each answer says the connection ends with it")
+    check(h.get("access-control-allow-origin") is None, "nothing is opened to other origins")
+
+    # odd addresses are refused, not an error inside the server
+    for p in ("/api/qa?t0=%C2%B2&day=2026-11-10", "/api/qa?day=2026-11-10&parts=2026-11-10~%C2%B2~5~c", "/api/persona?day=2026-11-10&t0=%C2%B2&t1=1", "/plugins/" + "x" * 5000 + "/main.js", "/plugins/%00/main.js"):
+        try:
+            code, _, body = get(p)
+        except Exception as e:
+            code, body = type(e).__name__, b""
+        check(isinstance(code, int) and code < 500 and b"Traceback" not in body, f"an odd address ({p[:40]}) gets an answer ({code})")
+    check(not any("Traceback" in x for x in log), "and no error in the log")
+
+    # half an emoji in a name (cut by whoever sent it) mustn't break the live state for everyone
+    async def half():
+        async with websockets.connect(f"ws://127.0.0.1:{PORT}", open_timeout=5) as w:
+            await w.send('{"type": "track-audio", "user": "100000000000000011", "name": "Ana \\ud83d", "t": 1, "pcm": "AAAA"}')
+            for _ in range(50):
+                await asyncio.sleep(0.1)
+                if (root / "names.json").exists():
+                    break
+    asyncio.run(half())
+    st, _, body = get("/api/names")
+    check(st == 200 and json.loads(body).get("100000000000000011", "").startswith("Ana "), f"names still load after half an emoji ({st})")
+    check((root / "names.json").exists() and "Ana" in (root / "names.json").read_text(encoding="utf-8"), "and are saved")
+
+    # every open window hears of a delete, an archived call or a merge made in another
+    def ask(p):
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5); c.request("POST", p, headers={"X-CT": "1"}); return json.loads(c.getresponse().read())
+    async def told(p):
+        async with websockets.connect(f"ws://127.0.0.1:{PORT}/live", origin=OWN) as w:
+            await asyncio.sleep(0.2); await asyncio.to_thread(ask, p)
+            try:
+                while True:
+                    m = json.loads(await asyncio.wait_for(w.recv(), 3))
+                    if m.get("type") == "sync": return m
+            except asyncio.TimeoutError:
+                return None
+    call = json.loads(get("/api/calls")[2])[0]["id"]
+    from urllib.parse import quote
+    check(asyncio.run(told(f"/api/archive?kind=call&key={quote(call)}&on=0")) is not None, "archiving is told to other windows")
+    m = asyncio.run(told(f"/api/delete?kind=call&key={quote(call)}"))
+    check(bool(m and m["deleted"]) and json.loads(get("/api/calls")[2]) == [], f"a delete too, so they drop the lines ({m})")
+
+    # Ctrl-C ends it as cleanly as the app's own stop, even with a program holding a connection it never uses
+    if os.name != "nt":
+        idle = socket.create_connection(("127.0.0.1", PORT))
+        async def stop():
+            async with websockets.connect(f"ws://127.0.0.1:{PORT}/live", origin=OWN):
+                srv.send_signal(signal.SIGINT)
+                await asyncio.sleep(0.2)
+        asyncio.run(stop())
+        try:
+            srv.wait(8)
+        except subprocess.TimeoutExpired:
+            pass
+        reader.join(3)
+        check(srv.poll() == 0 and any("Server stopped." in x for x in log), f"Ctrl-C finishes the pending work first (exit {srv.poll()})")
+finally:
+    if srv.poll() is None:
+        srv.kill()
+print("PASS" if not fails else f"{len(fails)} FAILED\n" + "".join(log[-15:]))
+sys.exit(1 if fails else 0)

@@ -18,8 +18,12 @@ export default function (earshot) {
     lines.forEach((r, i) => {
       if (!isQuestion(r)) return;
       const who = earshot.data.speakerOf(r);
-      // the first other person to speak within 20 s counts as the answer
-      const ans = lines.slice(i + 1).find((x) => x.t - r.end < 20000 && earshot.data.speakerOf(x) !== who);
+      // the first other person to speak within 20 s counts as the answer (lines are in time
+      // order, so the search stops at the first line past 20 s instead of reading to the end)
+      let ans = null;
+      for (let j = i + 1; j < lines.length && lines[j].t - r.end < 20000; j++) {
+        if (earshot.data.speakerOf(lines[j]) !== who) { ans = lines[j]; break; }
+      }
       items.push(`<div class="q-item"><span class="q-who" style="color:${earshot.data.colorFor(who)}">${esc(earshot.data.nameFor(who))}</span> ${esc(r.text)}
         <div class="q-ans">${ans ? `${esc(earshot.data.nameFor(earshot.data.speakerOf(ans)))}: ${esc(ans.text)}` : 'no answer yet'}</div></div>`);
     });
@@ -29,4 +33,5 @@ export default function (earshot) {
   // 3. Keep it current.
   earshot.on('line', () => setTimeout(draw, 50));
   earshot.on('call', draw);
+  earshot.on('replace', () => setTimeout(draw, 1000));   // lines rewritten by the bigger model (the page swaps them within a second)
 }

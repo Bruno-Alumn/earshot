@@ -4,17 +4,20 @@
 //      the listener has a silent microphone and its sound is off.
 //   2. same call: both accounts in one channel -> only one transcribes it.
 //   node test/multi-test.js <scratch-dir>
+// With HF_HUB_OFFLINE=1 no speech model is waited for and nothing about the transcribed
+// text is checked: only microphones, sound, who transcribes, and Transcribe a channel.
 const { _electron: electron } = require('playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
 const SCRATCH = path.resolve(process.argv[2]);
 fs.mkdirSync(SCRATCH, { recursive: true });
 const DESKTOP = path.join(__dirname, '..', 'app', 'desktop');
-const PORT = 8771;
+const [PORT, SITE] = require('./ports')(2);
 const exe = process.env.EXE || (process.platform === 'darwin'
   ? path.join(DESKTOP, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
   : path.join(DESKTOP, 'node_modules', 'electron', 'dist', 'electron.exe'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = false;
+const NO_MODEL = process.env.HF_HUB_OFFLINE === '1';
 const fail = (m) => { console.log('FAIL', m); failed = true; };
 const get = (p) => new Promise((r) => http.get({ host: '127.0.0.1', port: PORT, path: p, agent: false }, (res) => { let b = ''; res.on('data', (d) => (b += d)); res.on('end', () => { try { r(JSON.parse(b)); } catch { r(null); } }); }).on('error', () => r(null)));
 
@@ -23,7 +26,7 @@ const site = http.createServer((req, res) => {
   const f = path.join(__dirname, 'site', u === '/' ? 'index.html' : u.slice(1));
   if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { 'content-type': f.endsWith('.html') ? 'text/html' : 'audio/wav' }); fs.createReadStream(f).pipe(res);
-}).listen(8899);
+}).listen(SITE);
 
 async function scenario(name, listenerQuery) {
   console.log(`\n== ${name}`);
@@ -33,16 +36,16 @@ async function scenario(name, listenerQuery) {
     { id: 'main', role: 'main', partition: 'persist:test-main', testQuery: 'me=1' },
     { id: 'l1', role: 'listener', partition: 'persist:test-l1', muted: true, testQuery: listenerQuery },
   ]));
-  const app = await electron.launch({ executablePath: exe, args: [DESKTOP],
-    env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: 'http://localhost:8899/', CT_USER_DATA: ud,
+  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP],
+    env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/`, CT_USER_DATA: ud,
       CT_SERVER_ARGS: `--out ${out} ${process.env.SERVER_ARGS || ''}` } });
   const logs = []; app.process().stdout.on('data', (d) => logs.push(String(d))); app.process().stderr.on('data', (d) => logs.push(String(d)));
   let wins = [];
-  for (let i = 0; i < 100 && wins.length < 2; i++) { wins = app.windows().filter((w) => w.url().startsWith('http://localhost:8899')); await sleep(300); }
+  for (let i = 0; i < 100 && wins.length < 2; i++) { wins = app.windows().filter((w) => w.url().startsWith(`http://localhost:${SITE}`)); await sleep(300); }
   if (wins.length < 2) { fail('expected two Discord windows, got ' + wins.length); await app.close(); return; }
   const isListener = async (w) => w.evaluate(() => !!window.__ctListener);
   const listener = (await isListener(wins[0])) ? wins[0] : wins[1], main = listener === wins[0] ? wins[1] : wins[0];
-  for (let i = 0; i < 240 && !(await get('/api/state'))?.modelReady; i++) await sleep(500);
+  for (let i = 0; i < 240 && !(NO_MODEL ? await get('/api/state') : (await get('/api/state'))?.modelReady); i++) await sleep(500);
   await sleep(3000);
 
   // listener: silent mic, no camera, real devices refused, sound off
@@ -53,7 +56,7 @@ async function scenario(name, listenerQuery) {
     try { r.perm = (await navigator.permissions.query({ name: 'microphone' })).state; } catch (e) { r.perm = 'n/a'; }
     return r;
   });
-  const muted = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().startsWith('http://localhost:8899')).map((w) => [w.getTitle(), w.webContents.isAudioMuted()]));
+  const muted = await app.evaluate(({ BrowserWindow }, SITE) => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().startsWith(`http://localhost:${SITE}`)).map((w) => [w.getTitle(), w.webContents.isAudioMuted()]), SITE);
   console.log('LISTENER MIC', JSON.stringify(mic), '| sound muted per window', JSON.stringify(muted));
   if (mic.audio !== 1 || mic.label !== 'MediaStreamAudioDestinationNode') fail('listener did not get the silent microphone');
   if (mic.video !== 'NotAllowedError') fail('listener camera not refused');
@@ -64,14 +67,14 @@ async function scenario(name, listenerQuery) {
   if (!muted.some(([t, m]) => /listener/.test(t) && m)) fail('listener window is not muted');
 
   await main.click('#join'); await listener.click('#join');
-  await sleep(15000);
+  await sleep(NO_MODEL ? 9000 : 15000);
   const hk = async (w) => w.evaluate(() => ({ ctx: window.__dtHook?.ctxState, listener: !!window.__ctListener, en: window.__dtHook?.enabled, capture: window.__dtHook?.capture, tracks: window.__dtHook?.tracks, frames: window.__dtHook?.frames, chunks: window.__dtHook?.chunks, errors: window.__dtHook?.errors, harness: window.__harness?.status }));
   console.log('HOOK main', JSON.stringify(await hk(main)), '| listener', JSON.stringify(await hk(listener)));
   // the server settles who transcribes a shared channel within a few seconds; wait for it
   let st = await get('/api/state');
   for (let i = 0; i < 20 && name === 'same' && (st?.accounts || []).filter((x) => x.capturing && x.inCall).length !== 1; i++) { await sleep(500); st = await get('/api/state'); }
   console.log('ACCOUNTS', JSON.stringify((st?.accounts || []).map((a) => ({ role: a.role, ch: a.channel?.name, capturing: a.capturing, present: a.present.length }))), 'own', JSON.stringify(st?.own));
-  await sleep(20000);
+  if (!NO_MODEL) await sleep(20000);
   const calls = await get('/api/calls');
   await app.evaluate(({ app }) => app.quit()); await sleep(3000);
   const lines = fs.existsSync(out) ? fs.readdirSync(out).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(out, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))) : [];
@@ -88,9 +91,9 @@ async function transcribeFlow() {
     { id: 'main', role: 'main', partition: 'persist:test-main', testQuery: 'me=1' },
     { id: 'l1', role: 'listener', partition: 'persist:test-l1', muted: true, testQuery: 'set=b&me=2' },
   ]));
-  const app = await electron.launch({ executablePath: exe, args: [DESKTOP],
-    env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: 'http://localhost:8899/', CT_USER_DATA: ud, CT_SERVER_ARGS: `--out ${out}` } });
-  for (let i = 0; i < 240 && !(await get('/api/state'))?.modelReady; i++) await sleep(500);
+  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP],
+    env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/`, CT_USER_DATA: ud, CT_SERVER_ARGS: `--out ${out}` } });
+  for (let i = 0; i < 240 && !(NO_MODEL ? await get('/api/state') : (await get('/api/state'))?.modelReady); i++) await sleep(500);
   let dash;
   for (let i = 0; i < 60 && !dash; i++) { dash = app.windows().find((w) => w.url().startsWith(`http://127.0.0.1:${PORT}`)); await sleep(300); }
   await sleep(10000);                                  // accounts report their servers
@@ -125,7 +128,11 @@ async function transcribeFlow() {
 (async () => {
   // 1. two accounts, two separate calls
   const a = await scenario('separate', 'set=b&me=2');
-  if (a) {
+  if (a && NO_MODEL) {
+    const acc = a.st?.accounts || [];
+    if (acc.length !== 2 || !acc.every((x) => x.capturing && x.inCall)) fail('both accounts should transcribe (different channels): ' + JSON.stringify(acc.map((x) => [x.role, x.capturing, x.inCall])));
+    if (a.lines.length) fail('lines without a speech model?');
+  } else if (a) {
     const byCh = (n) => a.lines.filter((l) => l.chName === n);
     const sideNames = new Set(byCh('Side room').map((l) => l.speaker));
     if (byCh('Side room').length < 4) fail('second call (listener) was not transcribed: ' + byCh('Side room').length + ' lines');
@@ -145,9 +152,9 @@ async function transcribeFlow() {
   if (b) {
     const cap = (b.st?.accounts || []).filter((x) => x.capturing && x.inCall);
     if (cap.length !== 1 || cap[0].role !== 'listener') fail('exactly the listener should transcribe a shared channel: ' + JSON.stringify(b.st?.accounts?.map((x) => [x.role, x.capturing])));
-    const texts = b.lines.map((l) => l.speaker + l.text);
+    const texts = NO_MODEL ? [] : b.lines.map((l) => l.speaker + l.text);
     if (new Set(texts).size !== texts.length) fail('same call transcribed twice');
-    if (b.lines.length < 4 || b.lines.length > 8) fail('expected the call once (5 utterances), got ' + b.lines.length + ' lines');
+    if (!NO_MODEL && (b.lines.length < 4 || b.lines.length > 8)) fail('expected the call once (5 utterances), got ' + b.lines.length + ' lines');
     const doubled = b.lines.filter((l) => /\b(\w+) \1 (\w+) \2\b/i.test(l.text));
     if (doubled.length) fail('audio from two accounts mixed together: ' + doubled.map((l) => l.text).join(' | '));
   }

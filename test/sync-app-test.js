@@ -3,12 +3,13 @@
 // with a second sync link (as another computer) lists it and syncs.
 //   node test/sync-app-test.js <scratch-dir>
 const { _electron: electron } = require('playwright');
+const http = require('http');
 const fs = require('fs'), path = require('path');
 const { createSync } = require('../app/desktop/sync.js');
 const SCRATCH = path.resolve(process.argv[2] || fs.mkdtempSync(path.join(require('os').tmpdir(), 'ct-syncapp-')));
 fs.mkdirSync(SCRATCH, { recursive: true });
 const DESKTOP = path.join(__dirname, '..', 'app', 'desktop');
-const PORT = 8782, SPORT = 8799;
+const [PORT, SPORT, SPORT2, SITE] = require('./ports')(4);
 const exe = process.env.EXE || (process.platform === 'darwin'
   ? path.join(DESKTOP, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
   : path.join(DESKTOP, 'node_modules', 'electron', 'dist', 'electron.exe'));
@@ -16,15 +17,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) failed++; };
 
+// A blank page for the call window (Playwright can hang on a window whose address refuses to connect).
+const blank = http.createServer((_q, r) => { r.setHeader('content-type', 'text/html'); r.end('<title>Discord</title>'); }).listen(SITE, '127.0.0.1');
+blank.unref();
 (async () => {
   const ud = path.join(SCRATCH, 'userdata-sync');
   fs.rmSync(ud, { recursive: true, force: true }); fs.mkdirSync(ud, { recursive: true });
   fs.writeFileSync(path.join(ud, 'accounts.json'), JSON.stringify([{ id: 'main', role: 'main', partition: 'persist:syt-main' }]));
   const tx = path.join(SCRATCH, 'tx-sync', 'transcripts');
   fs.rmSync(path.dirname(tx), { recursive: true, force: true }); fs.mkdirSync(tx, { recursive: true });
-  const app = await electron.launch({ executablePath: exe, args: [DESKTOP], timeout: 120000,
+  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP], timeout: 120000,
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_USER_DATA: ud, CT_SYNC_PORT: String(SPORT),
-      CT_DISCORD_URL: 'http://127.0.0.1:59998/', CT_SERVER_ARGS: `--out ${tx} ${process.env.SERVER_ARGS || ''}`.trim() } });
+      CT_DISCORD_URL: `http://127.0.0.1:${SITE}/`, CT_SERVER_ARGS: `--out ${tx} ${process.env.SERVER_ARGS || ''}`.trim() } });
   let dash = null;
   for (let i = 0; i < 150 && !dash; i++) { dash = app.windows().find((w) => w.url().startsWith(`http://127.0.0.1:${PORT}`)) || null; if (!dash) await sleep(200); }
   if (!dash) { ok(false, 'dashboard window'); await app.close(); process.exit(1); }
@@ -50,7 +54,7 @@ const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) failed+
 
   // another "computer" types it
   fs.rmSync(path.join(SCRATCH, 'other-sync.json'), { force: true });
-  const other = createSync({ stateFile: path.join(SCRATCH, 'other-sync.json'), serverBase: `http://127.0.0.1:${PORT}`, port: SPORT + 1, name: 'Other PC', log: (m) => console.log('  [other] ' + m) });
+  const other = createSync({ stateFile: path.join(SCRATCH, 'other-sync.json'), serverBase: `http://127.0.0.1:${PORT}`, port: SPORT2, name: 'Other PC', log: (m) => console.log('  [other] ' + m) });
   const j = await other.join(`127.0.0.1:${SPORT} ${code.split(' ')[1]}`);
   ok(j.ok, `the other computer pairs (${j.error || j.name})`);
   await dash.waitForFunction(() => [...document.querySelectorAll('#sync-box .srow b')].some((b) => b.textContent === 'Other PC'), null, { timeout: 10000 });

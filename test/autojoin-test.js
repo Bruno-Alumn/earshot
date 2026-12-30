@@ -1,7 +1,8 @@
 // Unit test for the pure auto-join decision logic (app/desktop/autojoin.js).
 //   node test/autojoin-test.js
 const assert = require('assert');
-const { candidates, isIdle, connectedChannelId, isAlone, busiestFirst, classifyLeave, guildOf, flagFor, withLobby, guildKey } = require('../app/desktop/autojoin.js');
+const { candidates, isIdle, connectedChannelId, isAlone, busiestFirst, classifyLeave, guildOf, flagFor, withLobby, guildKey,
+  isManaged, withoutStops, goBackTo, onChannelPage } = require('../app/desktop/autojoin.js');
 
 let failed = false;
 const ok = (name, cond) => { if (cond) console.log('  ok  ' + name); else { console.log('  FAIL ' + name); failed = true; } };
@@ -90,6 +91,8 @@ ok('min 2: one person plus your other account is still alone', isAlone({ occ: { 
 
 // 10. classifyLeave: a reload since we last saw it there is ours; anything else is a removal.
 ok('page reloaded: goes back', classifyLeave({ lastIn: { channelId: 'c1', at: 1000 }, navAt: 2000 }) === 'reloaded');
+ok('already out before the reload: removed', classifyLeave({ lastIn: { channelId: 'c1', at: 1000, outAt: 1500 }, navAt: 2000 }) === 'removed');
+ok('out while a reload was still waiting for its page: removed too', classifyLeave({ lastIn: { channelId: 'c1', at: 1000, outAt: 2500 }, navAt: 2000 }) === 'removed');
 ok('no reload: removed (kick, disconnect, Leave)', classifyLeave({ lastIn: { channelId: 'c1', at: 2000 }, navAt: 1000 }) === 'removed');
 ok('never in a channel: nothing to do', classifyLeave({ lastIn: null, navAt: 5 }) === null);
 ok('guildOf finds the server', guildOf(directory, 'cHot')?.guildId === 'g1' && guildOf(directory, 'nope') === null);
@@ -119,6 +122,40 @@ const wc = candidates({ directory: L.directory, flags: gflags, occ: L.occ, now: 
 ok('server flag: Join to Create never a candidate', !wc.some((c) => c.channelId === 'jtc'));
 ok('busiest channel picked first', busiestFirst(wc)[0]?.channelId === 'v18');
 ok('no lobby: directory unchanged', withLobby({ directory: wd, lobby: null, flags: gflags, occ: {}, selfId: 'me' }).directory === wd);
+
+// Guardrails: auto-join never ends a call it doesn't manage, never goes back into an
+// unflagged channel, and a stop after a kick holds.
+ok('managed: a flagged channel', isManaged({ directory, flags, channelId: 'cHot' }));
+ok('managed: the channel auto-join itself joined', isManaged({ directory, flags: {}, channelId: 'cHot', autoJoined: 'cHot' }));
+ok('not managed: an unflagged channel you joined yourself', !isManaged({ directory, flags, channelId: 'cPlain' }));
+ok('not managed: a private call (in no server)', !isManaged({ directory, flags, channelId: 'dm123' }));
+ok('not managed: no channel', !isManaged({ directory, flags, channelId: null }));
+ok('managed: a channel in a server flagged as a whole', isManaged({ directory: wd, flags: gflags, channelId: 'v1' }));
+ok('not managed: Join to Create in a flagged server', !isManaged({ directory: [{ id: 'gW', channels: [{ id: 'jtc', name: 'Join to Create' }] }], flags: gflags, channelId: 'jtc' }));
+
+const stopped = withoutStops(directory, { g1: { guildId: 'g1' } });
+ok('a stopped server is left out', stopped.length === 0);
+const chStop = withoutStops(directory, { 'ch:cHot': { channelId: 'cHot' } });
+ok('a stopped channel is left out, the rest of its server stays', !chStop[0].channels.some((c) => c.id === 'cHot') && chStop[0].channels.some((c) => c.id === 'cFav'));
+ok('no candidates in a stopped channel', !candidates({ directory: chStop, flags, occ, now: 1000 }).some((c) => c.channelId === 'cHot'));
+ok('no stops: same directory', withoutStops(directory, {}) === directory);
+
+const back = { channelId: 'cHot', guildId: 'g1', at: 1 };
+ok('goes back to a flagged channel after a reload', goBackTo({ back, directory, flags, occ, now: 1000, minPeople: 2 })?.channelId === 'cHot');
+ok('never back into an unflagged channel', goBackTo({ back: { channelId: 'cPlain', guildId: 'g1' }, directory, flags, occ, now: 1000, minPeople: 2 }) === null);
+ok('never back into a private call', goBackTo({ back: { channelId: 'dm1', guildId: null }, directory, flags, occ, now: 1000 }) === null);
+ok('not back where auto-join stopped (server)', goBackTo({ back, directory, flags, occ, stops: { g1: {} }, now: 1000, minPeople: 2 }) === null);
+ok('not back where auto-join stopped (channel)', goBackTo({ back, directory, flags, occ, stops: { 'ch:cHot': {} }, now: 1000, minPeople: 2 }) === null);
+ok('not back into a channel another account holds', goBackTo({ back, directory, flags, occ, held: true, now: 1000, minPeople: 2 }) === null);
+ok('not back into a full channel', goBackTo({ back: { channelId: 'cFull', guildId: 'g1' }, directory, flags, occ, now: 1000, minPeople: 2 }) === null);
+ok('not back into one cooling down', goBackTo({ back, directory, flags, occ, cooldowns: { cHot: 5000 }, now: 1000, minPeople: 2 }) === null);
+ok('back even before occupancy is known again', goBackTo({ back, directory, flags, occ: {}, now: 1000, minPeople: 2 })?.channelId === 'cHot');
+
+ok('on the target page', onChannelPage('https://discord.com/channels/111/222', '222'));
+ok('not on a private call page', !onChannelPage('https://discord.com/channels/@me/333', '222'));
+ok('not on another channel', !onChannelPage('https://discord.com/channels/111/2222', '222'));
+ok('test harness: channel in the query', onChannelPage('http://localhost:8899/?me=2&ch=222', '222'));
+ok('no URL', !onChannelPage('', '222'));
 
 console.log(failed ? '\nFAILED' : '\nPASS');
 process.exit(failed ? 1 : 0);

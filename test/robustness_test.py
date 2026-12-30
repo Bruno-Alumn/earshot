@@ -1,0 +1,718 @@
+"""Robustness of the transcript store and the transcriber: broken or stray records,
+a line cut off by a crash, deletes against lines still waiting for the .md, merged
+calls in overlapping channels, records from the other computer, and a transcriber
+that must keep going (and free a model it no longer uses).
+  cd server && uv run python ../test/robustness_test.py"""
+import gc, json, queue, sys, tempfile, threading, time, types, weakref, atexit, shutil
+from collections import deque
+from pathlib import Path
+sys.argv = ["x"]; sys.path.insert(0, "."); sys.stdout.reconfigure(errors="replace")     # (as the server does)
+import numpy as np
+import server as S
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+tempfile.tempdir = tempfile.mkdtemp()      # everything below goes in here, and goes away at the end
+atexit.register(shutil.rmtree, tempfile.tempdir, True)
+root = Path(tempfile.mkdtemp())
+S.TRANSCRIPTS = root / "transcripts"; S.TRANSCRIPTS.mkdir()
+(root / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}))
+day = "2026-11-10"
+T = int(time.mktime(time.strptime(day + " 20:00:00", "%Y-%m-%d %H:%M:%S")) * 1000)
+CH = {"ch": "900000000000000001", "chName": "Voice 1", "guild": "800000000000000001", "guildName": "Test"}
+def rec(i, t, text, **kw):
+    return {"id": f"r{i:08d}", "t": t, "end": t + 1000, "user": "111111111111111111", "speaker": "Alice", "text": text, **CH, **kw}
+
+# 1. stray values and broken records in a day file are skipped, not fatal
+jl = S.TRANSCRIPTS / f"{day}.jsonl"
+jl.write_text("\n".join([
+    json.dumps(rec(1, T, "a good line")),
+    "123", "null", "[1, 2]", json.dumps({"x": 1}), json.dumps({"t": "soon", "text": "t is not a number"}),
+    json.dumps({"id": "r00000002", "t": T + 2000, "user": "111111111111111111", "text": "no end, no speaker"}),
+    json.dumps(rec(3, T + 4000, "another good line")),
+]) + "\n")
+try:
+    recs, calls = S.day_data(day)
+    check(len(recs) == 3 and len(calls) == 1, f"day_data skips stray values and loads the rest ({len(recs)} lines, {len(calls)} calls)")
+    r2 = next(r for r in recs if r["id"] == "r00000002")
+    check(r2["end"] == r2["t"] and r2["speaker"] == "", "a line missing its end and speaker still loads")
+except Exception as e:
+    check(False, f"day_data on a broken file raised {type(e).__name__}: {e}")
+try:
+    res = S.search_all("good")
+    check(res["total"] == 2, f"search works over a broken file ({res['total']} hits)")
+except Exception as e:
+    check(False, f"search raised {type(e).__name__}: {e}")
+
+# 2. a record cut off by a crash doesn't swallow the next one
+jl2 = S.TRANSCRIPTS / "2026-11-11.jsonl"
+jl2.write_text(json.dumps(rec(10, T + 86400000, "before the crash")) + "\n" + '{"id": "r00000011", "t": 17')
+S.append_jsonl(jl2, [rec(12, T + 86400000 + 5000, "after the crash")])
+got = [r["id"] for r in S.load_day("2026-11-11")]
+check(got == ["r00000010", "r00000012"], f"the line after a cut-off record is kept ({got})")
+
+# 3. delete with broken lines in the file, and lines still waiting for the .md
+hub = types.SimpleNamespace(people={}, busy_t0=None, publish=lambda m: None, people_dirty=set(), username_of=lambda uid: None)
+w = S.Writer(hub); w.q = queue.Queue()
+S.WRITER = w
+d3 = "2026-11-12"
+T3 = T + 2 * 86400000
+hub.busy_t0 = T3 - 10000                    # someone mid-sentence from before: new lines wait for the .md
+r_a = w.write(T3, 1.0, "111111111111111111", "Alice", "this line is deleted before it reaches the md", CH)
+r_b = w.write(T3 + 2000, 1.0, "111111111111111111", "Alice", "so is this one", CH)
+with (S.TRANSCRIPTS / f"{d3}.jsonl").open("a") as f:
+    f.write("42\n")
+check(len(w.pending) == 2, "two lines wait for the .md")
+call = S.day_data(d3)[1][0]
+try:
+    out = S.delete_group("call", call["id"])
+    check(out["lines"] == 2, f"delete_group with a stray value in the file ({out['lines']} lines)")
+except Exception as e:
+    check(False, f"delete_group raised {type(e).__name__}: {e}")
+check(not w.pending, "deleted lines are no longer waiting for the .md")
+hub.busy_t0 = None
+w.flush_md(force=True)
+md = S.TRANSCRIPTS / f"{d3}.md"
+check(not md.exists() or "deleted before it reaches" not in md.read_text(), "and never get written to the .md afterwards")
+
+# 4. watermark: a person whose utterance empties between two reads (the event loop flushes it)
+class Flaky:
+    def __init__(self): self.n = 0
+    @property
+    def cur(self):
+        self.n += 1
+        return [(1000.0, None)] if self.n % 2 else []
+hub4 = types.SimpleNamespace(people={"a": Flaky(), "b": types.SimpleNamespace(cur=[(5000.0, None)])}, busy_t0=None)
+w4 = S.Writer(hub4); w4.q = queue.Queue()
+check(w4.watermark() in (1000.0, 5000.0), f"watermark keeps the other people's marks when one empties mid-read ({w4.watermark()})")
+
+# 5. merged calls: a stale id resolves to the nearest call, not the first that covers the time
+calls5 = {"2026-11-13": [
+    {"id": "2026-11-13@1000", "start": 1000, "end": 9_000_000, "ch": "c1"},
+    {"id": "2026-11-13@3599998", "start": 3_599_998, "end": 5_000_000, "ch": "c2"},
+    {"id": "2026-11-13@100", "start": 100, "end": 900, "ch": "c3"},
+]}
+old = (S.day_data, S.all_days, S.merge_groups)
+S.day_data = lambda d: ([], calls5.get(d, []))
+S.all_days = lambda: list(calls5)
+S.merge_groups = lambda: [["2026-11-13@3600000", "2026-11-13@100"]]
+try:
+    g = S.resolved_groups()
+    check(g == [["2026-11-13@3599998", "2026-11-13@100"]], f"a stale merge id goes to the nearest call in time ({g})")
+finally:
+    S.day_data, S.all_days, S.merge_groups = old
+
+# 6. records from the other computer are checked one by one
+good = {"id": "x1", "t": T, "end": T + 1000, "user": "1", "speaker": "A", "text": "hi"}
+check(S.sync_clean_rec(good) == good, "a normal record passes unchanged")
+check(S.sync_clean_rec({"tomb": True, "t": T, "replaces": ["a", "b"]}) is not None, "a tombstone passes")
+for bad, why in [(None, "not an object"), ({"t": "x", "text": "a"}, "t not a number"), ({"t": True, "text": "a"}, "t a boolean"),
+                 ({"t": 10 ** 16, "text": "a"}, "t far in the future"), ({"t": T}, "no text"), ({"t": T, "text": 5}, "text not a string"),
+                 ({"tomb": True, "t": T, "replaces": "abc"}, "replaces not a list"), ({"t": T, "text": "a", "user": 5}, "user not a string")]:
+    check(S.sync_clean_rec(bad) is None, f"skipped: {why}")
+before = S.load_day(day)
+res6 = S.sync_import_records({"records": [["k1", None], "junk", ["k2", {"t": "bad"}], ["k3", {**rec(50, T + 9000, "from the peer")}]]}, "peer-test")
+check(res6["added"] == 1 and len(S.load_day(day)) == len(before) + 1, f"an import with broken records keeps the good one ({res6['added']} added)")
+res6b = S.sync_import_records({"deleted": [{"id": "dd1", "kind": "call", "key": "x", "ranges": [["a", "b", None], [1, 2]], "keys": [5, None]}]}, "peer-test")
+check(res6b["deleted"] == 0, "a deletion with broken stretches and keys is applied safely (nothing matched)")
+
+# 7. a deletion from the other computer that cut lines this machine's copy had beyond the
+#    sender's own stretch is logged again, by key, so they can't come back from here
+d7 = "2026-11-14"
+T7 = T + 4 * 86400000
+lines7 = [rec(70, T7, "both heard this"), rec(71, T7 + 60000, "both heard this too"), rec(72, T7 + 180000, "only this machine heard the end")]
+(S.TRANSCRIPTS / f"{d7}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines7))
+S._day_cache.pop(d7, None)
+entry = {"id": "del7", "at": T7 + 600000, "kind": "call", "key": f"{d7}@{T7}", "ranges": [[T7, T7 + 61000, CH["ch"]]], "keys": []}
+S.sync_import_records({"deleted": [entry]}, "peer-test")
+left = [r["id"] for r in S.load_day(d7)]
+logged = [json.loads(l) for l in (S.sync_dir() / "deleted.jsonl").read_text().splitlines()]
+follow = [e for e in logged if e["id"] != "del7" and "r00000072" in (e.get("keys") or [])]
+check(not left, f"the whole local copy of the call went ({left})")
+check(len(follow) == 1 and not follow[0]["ranges"] and "r00000070" not in follow[0]["keys"],
+      "the line beyond the sender's stretch is logged again by key only")
+
+# 8. the transcriber survives a failing write, and lets go of a model it no longer uses
+class Model:                                     # something a weakref can watch
+    def __init__(self, name): self.name = name
+    def __call__(self, audio): return {"text": "Hello there.", "pieces": [("Hello", 0.0, 0.3), (" there.", 0.3, 0.6)]}
+made = {}
+def fake_load(engine, repo, language):
+    m = Model(repo); made[repo] = weakref.ref(m); return m
+S.load_engine = fake_load
+sys.modules["voiceprint"] = None                 # own-voice detection off (no model download)
+class FlakyWriter:
+    def __init__(self): self.calls, self.lines = 0, []
+    def write(self, *a, **k):
+        self.calls += 1
+        if self.calls == 1:
+            raise OSError("disk full")
+        self.lines.append(a); return {"id": str(self.calls)}
+    def flush_md(self, force=False): pass
+    def replace(self, *a): pass
+q8 = queue.Queue()
+hub8 = types.SimpleNamespace(want=("granite-470m", "onnx", "small"), want_refine=None, refine_q=deque(), latency=deque(maxlen=50),
+                             model_ready=False, loading=None, model_error=None, refine_id=None, refine_loading=None, refined=0,
+                             busy_t0=None, audio_s=0.0, proc_s=0.0, model_id=None, engine=None, model=None)
+fw = FlakyWriter()
+th = threading.Thread(target=S.transcriber, args=(q8, fw, hub8, "en"), daemon=True); th.start()
+audio = np.zeros(S.SR, np.float32)
+for i in range(2):
+    q8.put((time.time() * 1000, audio, "Alice", "111111111111111111", None, [(0, time.time() * 1000)]))
+for _ in range(100):
+    if fw.lines: break
+    time.sleep(0.05)
+check(th.is_alive() and len(fw.lines) >= 1, f"a failed write doesn't stop the transcriber ({len(fw.lines)} written, alive {th.is_alive()})")
+hub8.want_refine = ("granite-2b", "onnx", "big")
+for _ in range(100):
+    if hub8.refine_id: break
+    time.sleep(0.05)
+check(hub8.refine_id == "granite-2b", "the rewrite model loads")
+hub8.want_refine = None
+for _ in range(100):
+    if hub8.refine_id is None: break
+    time.sleep(0.05)
+time.sleep(0.6)                                   # one more loop, then collect
+gc.collect()
+check(made["big"]() is None, "turning the rewrite model off frees it (nothing else keeps it)")
+
+# 9. deleting a call cuts only its own channel's lines from the .md (two calls at once)
+d9 = "2026-11-15"; T9 = T + 5 * 86400000
+CH2 = {"ch": "900000000000000002", "chName": "Voice 2", "guild": CH["guild"], "guildName": CH["guildName"]}
+recs9 = [rec(90, T9, "voice one starts"), {**rec(91, T9 + 1000, "voice two at the same time"), **CH2},
+         rec(92, T9 + 3000, "voice one again"), {**rec(93, T9 + 3000, "voice two again"), **CH2}]
+(S.TRANSCRIPTS / f"{d9}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs9), encoding="utf-8")
+def mdl(r):
+    w = time.strftime("%H:%M:%S", time.localtime(r["t"] / 1000))
+    return f"**[{w}] {r['speaker']} \u00b7 {r['chName']}:** {r['text']}\n\n"
+(S.TRANSCRIPTS / f"{d9}.md").write_text("# t\n\n" + "".join(mdl(r) for r in recs9), encoding="utf-8")
+S._day_cache.pop(d9, None)
+c9 = next(c for c in S.day_data(d9)[1] if c["ch"] == CH["ch"])
+S.delete_group("call", c9["id"])
+md9 = (S.TRANSCRIPTS / f"{d9}.md").read_text(encoding="utf-8")
+check("voice one" not in md9, "the deleted call's lines left the .md")
+check("voice two at the same time" in md9 and "voice two again" in md9, "the other channel's lines at the same moments stayed in the .md")
+check(S.md_in(T9, "Ana \u00b7 Late \u00b7 Night", [(T9, T9, "Late \u00b7 Night")]), "a channel name with a dot in it still matches its own lines")
+check(not S.md_in(T9, "Ana \u00b7 Voice 2", [(T9, T9, "Late \u00b7 Night")]), "and not another channel's")
+
+# 10. unreadable archive or merges: never sent or merged as empty, and kept aside when replaced
+S.archive_path().write_text('{"keys": ["call:x", ')                    # cut off mid-write
+check(S.json_unreadable(S.archive_path(), "keys"), "a cut-off archive.json reads as unreadable")
+check(not S.json_unreadable(root / "nope.json", "keys"), "a missing file is fine (nothing saved yet)")
+parts10 = S.sync_parts(["archive", "merges"])
+check("archive" not in parts10 and "merges" in parts10, "sync leaves out the unreadable archive, still sends merges")
+S.sync_import_parts({"archive": ["call:y"]}, "peer-test", "pull")
+check(S.archive_path().read_text().startswith('{"keys": ["call:x", '), "an import doesn't overwrite an unreadable archive")
+S.set_archived("call:z", True)
+check((root / "archive.json.damaged").exists(), "replacing it locally keeps a copy of the damaged file")
+check(S.archived_keys() == {"call:z"}, "and the new archive reads back")
+
+# 11. the deletion log is read again when it grows, not before
+n0 = len(S.sync_deletions())
+with S.JSONL_LOCK:
+    S.sync_log_deletion("call", "k", [], ["somekey"], {})
+check(len(S.sync_deletions()) == n0 + 1, "a new deletion shows at once")
+a1 = S.sync_deletions(); a1.append({"id": "mine"})
+check(len(S.sync_deletions()) == n0 + 1, "changing the returned list doesn't change the log")
+
+# 12. paid API calls: the first failure cancels the ones not started yet
+started = []
+def job(i):
+    started.append(i)
+    if i == 0:
+        raise RuntimeError("rate limited")
+    time.sleep(0.05)
+    return i
+try:
+    S.run_all_or_none(job, list(range(40)), workers=2)
+    check(False, "run_all_or_none should raise the first error")
+except RuntimeError as e:
+    check(str(e) == "rate limited", "the first error is raised")
+check(len(started) < 10, f"calls not started yet are cancelled ({len(started)} of 40 ran)")
+check(S.run_all_or_none(lambda x: x * 2, [1, 2, 3]) == [2, 4, 6], "all good: results in order")
+
+# 13. English only: a line of game words and names the table doesn't know isn't dropped on one stray word
+check(not S.not_english("Yep, Marooney spawn de de."), "game slang plus a stutter stays")
+check(S.not_english("Hola todos, que tal estis? Maana vamos a la reunion con el equipo."), "a Spanish sentence is still dropped")
+check(S.not_english("Ja."), "a lone foreign word is still dropped")
+
+# 14. more ways a transcript could lose or bring back lines
+import datetime as dt, os
+CH = {**CH}; ME = "111111111111111111"
+def fresh(day_recs):
+    """A new data folder holding these days."""
+    r = Path(tempfile.mkdtemp()); S.TRANSCRIPTS = r / "transcripts"; S.TRANSCRIPTS.mkdir()
+    (r / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}))
+    S._day_cache.clear(); S._sync_keys_cache.clear(); S.SYNC_RECENT.clear(); S.WRITER = None
+    for d, recs in day_recs.items():
+        (S.TRANSCRIPTS / f"{d}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in recs))
+    return r
+texts = lambda d: [r["text"] for r in S.load_day(d)]
+
+fresh({day: [rec(1, T, "voice one"), {**rec(2, T + 2000, "misheard"), **CH2}, {"tomb": True, "t": T + 2000, "replaces": ["r00000002"]},
+             {**rec(3, T + 2000, "heard right"), **CH2}, rec(4, T + 5000, "voice one ends")]})
+S.delete_group("call", next(c for c in S.day_data(day)[1] if c["ch"] == CH["ch"])["id"])
+check(texts(day) == ["heard right"], f"deleting a call doesn't bring back a line rewritten in another channel ({texts(day)})")
+
+fresh({day: [rec(1, T, "fine")]})
+with (S.TRANSCRIPTS / f"{day}.jsonl").open("ab") as f:
+    f.write('{"id": "cut", "text": "Jos\u00e9'.encode()[:-1])                    # cut inside the \u00e9
+S.append_jsonl(S.TRANSCRIPTS / f"{day}.jsonl", [rec(2, T + 1000, "next")])
+try:
+    got14 = texts(day)
+except Exception as e:
+    got14 = repr(e)
+check(got14 == ["fine", "next"], f"a write cut off inside a character costs only that line ({got14})")
+
+fresh({day: [{**rec(1, T, "odd name"), "speaker": "A\u2028l"}, rec(2, T + 1000, "plain")]})
+(S.TRANSCRIPTS / f"{day}.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in [{**rec(1, T, "odd name"), "speaker": "A\u2028l"}, rec(2, T + 1000, "plain")]), encoding="utf-8")
+S._day_cache.clear()
+check(texts(day) == ["odd name", "plain"], f"a line separator inside a name doesn't split the record ({texts(day)})")
+
+fresh({})
+hub14 = types.SimpleNamespace(people={}, busy_t0=None, publish=lambda m: None, people_dirty=set(), username_of=lambda uid: None)
+w14 = S.Writer(hub14); w14.q = queue.Queue()
+real_paths = w14._paths
+def refuse(when): raise PermissionError("locked by another program")
+w14._paths = refuse
+try:
+    w14.write(T, 1.0, ME, "Alice", "said while the md is locked", CH)
+except Exception as e:
+    check(False, f"write raised {type(e).__name__}")
+check(texts(day) == ["said while the md is locked"], "a locked .md never costs the line itself")
+w14._paths = real_paths; w14.flush_md(force=True)
+check("said while the md is locked" in (S.TRANSCRIPTS / f"{day}.md").read_text(), "and it reaches the .md later")
+real_append, n14 = S.append_jsonl, []
+def full(path, recs): raise OSError("disk full")
+S.append_jsonl = full
+try:
+    w14.write(T + 2000, 1.0, ME, "Alice", "said while the disk is full", CH)
+finally:
+    S.append_jsonl = real_append
+w14.write(T + 4000, 1.0, ME, "Alice", "said after", CH); S._day_cache.clear()
+check(texts(day) == ["said while the md is locked", "said while the disk is full", "said after"], f"a line the disk refused is saved with the next one ({texts(day)})")
+
+fresh({day: [rec(1, T, "old"), rec(2, T + 10000, "old too"), rec(3, T + 60000, "said after the delete")]})
+S.sync_import_records({"deleted": [{"id": "e14", "at": T + 20000, "kind": "call", "key": f"{day}@{T}", "ranges": [[T, T + 11000, CH["ch"]]], "keys": []}]}, "peer-test")
+check(texts(day) == ["said after the delete"], f"a deletion doesn't reach what was said after it ({texts(day)})")
+
+fresh({day: [rec(1, T, "kept")]})
+try:
+    S.sync_import_records({"deleted": [{"id": "h1", "kind": "call", "key": "k", "ranges": [], "keys": [{"a": 1}, "z"]}, {"id": 5}, "junk"]}, "peer-test")
+    again = S.sync_import_records({"records": [["g", rec(9, T + 1000, "a later import")]]}, "peer-test")["added"]
+except Exception as e:
+    again = repr(e)
+check(again == 1, f"a malformed deletion doesn't break later syncs ({again})")
+
+fresh({day: [rec(1, T, "kept")]})
+S.sync_import_records({"records": [["g", {**rec(9, T + 4000000, "odd server id"), "guild": 5}]]}, "peer-test")
+try:
+    [S.srv_key(c) for c in S.all_calls()]; listed = True
+except Exception as e:
+    listed = repr(e)
+check(listed is True, f"a record with a number for its server can't break the call list ({listed})")
+
+fresh({day: [rec(1, T, "one"), {**rec(2, T + 2000, "misheard"), **CH2}, {"tomb": True, "t": T + 2000, "replaces": ["r00000002"]},
+             {**rec(3, T + 2000, "heard right"), **CH2}, rec(4, T + 5000, "one ends")]})
+S.sync_import_records({"deleted": [{"id": "e15", "at": T + 99999, "kind": "call", "key": "k", "ranges": [[T, T + 6000, CH["ch"]]], "keys": ["r00000001", "r00000004"]}]}, "peer-test")
+check(texts(day) == ["heard right"], f"nor does a deletion from the other computer bring a rewritten line back ({texts(day)})")
+
+r14 = fresh({day: [rec(1, T, "x y")]})
+S.archive_path().write_text('{"keys": ["chan'); S.merges_path().write_text('{"gro')
+S.delete_group("call", S.day_data(day)[1][0]["id"])
+check(S.archive_path().read_text() == '{"keys": ["chan' and S.merges_path().read_text() == '{"gro', "deleting a call leaves an unreadable archive and merge list as they are")
+check(not {"archive", "merges"} & set(S.sync_parts(["archive", "merges"])), "and they aren't sent to the other computer as empty")
+
+r14 = fresh({})
+KEPT = ("people", "names", "personas", "study", "settings", "secrets")
+for n in KEPT:
+    (r14 / f"{n}.json").write_text('{"333333333333333333": {"reads": [')      # cut off mid-write
+real_loop, S.PersonaBook._loop = S.PersonaBook._loop, lambda self: None
+h14 = S.Hub("m"); h14.learn_name(ME, "Al"); h14.learn_account(ME, {"u": "al"})
+S.PersonaBook(h14, None)._save()
+S.PersonaBook._loop = real_loop
+S.save_test(ME, {k: "3" for k in "OCEAS"}); S.save_settings(boost="off"); S.save_secret("other", "x")
+lost = [n for n in KEPT if not (r14 / f"{n}.json.damaged").exists() or "333333333333333333" not in (r14 / f"{n}.json.damaged").read_text()]
+check(not lost, f"damaged files are copied before a save replaces them (missing: {lost})")
+
+if hasattr(time, "tzset"):
+    tz = os.environ.get("TZ"); os.environ["TZ"] = "America/New_York"; time.tzset()
+    d14 = "2026-11-01"; t0 = int(dt.datetime(2026, 11, 1, 1, 20).timestamp() * 1000); t1 = t0 + 3600000   # 1:20, twice
+    recs14 = [rec(1, t0, "first hour"), rec(2, t1, "second hour")]
+    fresh({d14: recs14}); (S.TRANSCRIPTS / f"{d14}.md").write_text("# t\n\n" + "".join(mdl(r) for r in recs14), encoding="utf-8")
+    S.delete_group("call", S.day_data(d14)[1][0]["id"])
+    md14 = (S.TRANSCRIPTS / f"{d14}.md").read_text(encoding="utf-8")
+    check("first hour" not in md14 and "second hour" in md14, "the hour the clocks go back: only the deleted call's lines leave the .md")
+    if tz is None: del os.environ["TZ"]
+    else: os.environ["TZ"] = tz
+    time.tzset()
+
+# 15. speech waiting for a model can't fill the memory; stopping waits a moment for what was heard
+was_max, S.QUEUE_MAX_S = S.QUEUE_MAX_S, 10
+q15 = S.AudioQueue()
+for i in range(8):
+    q15.put((T + i, np.zeros(2 * S.SR, np.float32), None))
+kept = [q15.get()[0] - T for _ in range(q15.qsize())]
+check(kept == [3, 4, 5, 6, 7], f"past the limit the oldest speech goes first ({kept})")
+S.QUEUE_MAX_S = was_max
+h15 = types.SimpleNamespace(model_ready=False, busy_t0=None); q15.put((T, np.zeros(10, np.float32), None))
+t = time.time(); done = S.drain(q15, h15, 3)
+check(not done and time.time() - t < 0.5, "stopping without a model doesn't wait")
+h15.model_ready = True; threading.Timer(0.2, q15.get).start()
+check(S.drain(q15, h15, 3), "stopping waits until the queue is empty")
+
+# 16. two accounts in one channel: the one that hears it transcribes it
+def elect(deaf):
+    h = types.SimpleNamespace(conns={a: {"role": role, "since": i, "capturing": True} for i, (a, role) in enumerate([("L", "listener"), ("M", "main")])},
+        ext_reports={a: ({"channel": {"id": "c"}, "pcs": 1, "tracks": 1, "me": {"self": {"selfDeaf": a in deaf}}}, time.time()) for a in "LM"})
+    S.Hub.elect(h); return [a for a in "LM" if h.conns[a]["capturing"]]
+check(elect("") == ["L"], "the listener transcribes a shared channel")
+check(elect("L") == ["M"], "not when it is deafened: then the other account does")
+check(elect("LM") == ["L"], "both deafened: still exactly one")
+
+# 17. more ways to lose, misplace or block lines
+CHB = {"ch": "900000000000000002", "chName": "Voice 2", "guild": CH["guild"], "guildName": CH["guildName"]}
+sent = queue.Queue(); seg = S.Segmenter(sent, 0.01, "Alice", ME, vad_threshold=None)
+loud = lambda s: np.full(int(S.SR * s), 0.3, np.float32)
+go = getattr(seg, "set_channel", lambda ch: setattr(seg, "channel", ch))
+go({"id": "A"}); seg.push(1000, loud(1)); go({"id": "A"}); seg.push(2000, loud(1))
+go({"id": "B"}); seg.push(3000, loud(1)); seg.flush()
+moved = [sent.get() for _ in range(sent.qsize())]
+check([(m[4]["id"], len(m[1]) // S.SR) for m in moved] == [("A", 2), ("B", 1)], f"moving to another channel mid-sentence: each part goes to its own ({[(m[4]['id'], len(m[1])) for m in moved]})")
+seg = S.Segmenter(sent, 0.01, "Alice", ME, vad_threshold=None)
+for i in range(100):
+    seg.push(1e6 + (i * 500 if i < 10 else i * 500 - 3600000), loud(0.5))       # the clock is set back an hour while they talk
+sizes = [len(sent.get()[1]) / S.SR for _ in range(sent.qsize())]
+check(sizes and max(sizes) <= 26, f"a clock set back can't make an utterance grow without end ({sizes})")
+
+fresh({day: [rec(1, T, "misheard")]}); w17 = S.Writer(hub14); w17.q = queue.Queue(); S._day_cache.clear()
+n17 = []
+def fills_up(path, recs):                                   # the disk fills up after the first write
+    n17.append(1)
+    if len(n17) > 1: raise OSError("disk full")
+    real_append(path, recs)
+S.append_jsonl = fills_up
+try:
+    w17.replace([rec(1, T, "misheard")], [(T, T + 500, "heard right"), (T + 86400000, T + 86401000, "next day")])
+except OSError:
+    pass
+finally:
+    S.append_jsonl = real_append
+S._day_cache.clear()
+check(len(texts(day)) > 0, f"a disk that fills up during a rewrite never costs the line ({texts(day)})")
+
+fresh({}); w17 = S.Writer(hub14); w17.q = queue.Queue()
+try:
+    w17.write(T, 1.0, ME, "Ana \ud83d", "half an emoji", CH); w17.write(T + 2000, 1.0, ME, "Bo", "the next line", CH)
+    w17.flush_md(force=True); S._day_cache.clear(); got17 = texts(day)
+except Exception as e:
+    got17 = repr(e)
+check(got17 == ["half an emoji", "the next line"], f"half an emoji in a name doesn't stop lines being saved ({got17})")
+
+r17 = fresh({day: [rec(1, T, "from alex"), {**rec(2, T + 1000, "from underscore alex"), "user": "111111111111111112"}]})
+h17 = types.SimpleNamespace(people_dir={ME: {"username": "alex"}, "111111111111111112": {"username": "_alex"}}, username_of=lambda u: h17.people_dir[u]["username"])
+UA = "111111111111111112"; both = dict(h17.people_dir); del h17.people_dir[ME]
+S._people_cache = None; S.write_people_files(h17, [UA])          # _alex alone has alex.md; then alex comes along
+first17 = {f.name for f in (r17 / "people").glob("*.md")}
+h17.people_dir.update(both); S._people_cache = None; S.write_people_files(h17, [ME])
+files17 = {f.name: f.read_text(encoding="utf-8") for f in (r17 / "people").glob("*.md")}
+check(first17 == {"alex.md"} and set(files17) == {f"alex-{ME[-4:]}.md", f"alex-{UA[-4:]}.md"} and "from alex" in files17[f"alex-{ME[-4:]}.md"] and "underscore" in files17[f"alex-{UA[-4:]}.md"],
+      f"two usernames that make the same file name get a file each ({sorted(first17)} then {sorted(files17)})")
+
+UC = "111111111111111113"; h17.people_dir[UC] = {"username": f"alex-{ME[-4:]}"}
+with (S.TRANSCRIPTS / f"{day}.jsonl").open("a") as f:
+    f.write(json.dumps({**rec(3, T + 2000, "from the odd one"), "user": UC}) + "\n")
+S._day_cache.clear(); S._people_cache = None; S.write_people_files(h17, list(h17.people_dir))
+files17 = {f.name: f.read_text(encoding="utf-8") for f in (r17 / "people").glob("*.md")}
+check("the odd one" in files17.get(f"alex-{ME[-4:]}.md", "") and "from alex" in files17.get(f"alex-{ME}.md", ""), f"nor does a person whose name looks like that ({sorted(files17)})")
+
+# a rewrite that works: the new lines in their own days, the old one gone, the page told
+fresh({day: [rec(1, T, "misheard"), rec(2, T + 5000, "stays")]}); told = []
+w17 = S.Writer(types.SimpleNamespace(**{**hub14.__dict__, "publish": told.append})); w17.q = queue.Queue(); S._day_cache.clear()
+w17.replace([rec(1, T, "misheard")], [(T, T + 500, "heard right"), (T + 86400000, T + 86401000, "next day")]); S._day_cache.clear()
+raw17 = [json.loads(x) for x in (S.TRANSCRIPTS / f"{day}.jsonl").read_text().splitlines()]
+check(texts(day) == ["heard right", "stays"] and texts("2026-11-11") == ["next day"], f"a rewrite puts each line in its own day ({texts(day)}, {texts('2026-11-11')})")
+check(raw17[-1].get("tomb") and raw17[-1].get("ch") == CH["ch"], "the note that hides the old line comes last, with its channel")
+check([(m["type"], m["ids"]) for m in told] == [("replace", ["r00000001"])], f"the page hears of it ({told})")
+size17 = (S.TRANSCRIPTS / f"{day}.jsonl").stat().st_size
+w17.replace([rec(2, T + 5000, "stays"), rec(1, T, "misheard")], [(T, T + 500, "again")])
+check((S.TRANSCRIPTS / f"{day}.jsonl").stat().st_size == size17, "lines that are partly gone aren't rewritten back")
+
+fresh({day: [rec(1, T, "one"), {**rec(2, T + 2000, "two"), **CHB}, {**rec(3, T + 4000, "me, over there"), **CHB}, rec(4, T + 8000, "one ends")]})
+S._people_cache = None
+c17 = {l["text"]: l["call"] for l in S.person_lines(ME)}
+check(c17["two"] == c17["me, over there"] and c17["two"] != c17["one"], f"a person's line links to the call in its own channel ({c17})")
+
+# 18. a delete that is stopped anywhere never comes back by halves, and the other computer hears of it
+def both_files(recs):
+    r = fresh({day: recs}); (S.TRANSCRIPTS / f"{day}.md").write_text("# t\n\n" + "".join(mdl(x) for x in recs), encoding="utf-8"); S._day_cache.clear(); return r
+def stopped_at(name, run):
+    """The program is stopped (or a file is locked) when it is about to put this file in place."""
+    real = S.swap_in
+    def swap(tmp, path):
+        if path.name == name:
+            raise PermissionError("locked by another program")
+        real(tmp, path)
+    S.swap_in = swap
+    try:
+        run()
+    except PermissionError:
+        pass
+    finally:
+        S.swap_in = real
+    S._day_cache.clear()
+for name in (f"{day}.md", f"{day}.jsonl"):
+    both_files([rec(1, T, "first"), rec(2, T + 5000, "second")])
+    cid = S.day_data(day)[1][0]["id"]
+    stopped_at(name, lambda: S.delete_group("call", cid))
+    left = [(r["text"], r["user"]) for r in S.load_day(day)]
+    check(left == [("first", ME), ("second", ME)], f"stopped at the {name[-3:]}: the call is still whole, not half there without its people ({left})")
+    check({k for e in S.sync_deletions() for k in e["keys"]} == {"r00000001", "r00000002"}, "and the deletion is known to sync already")
+    S.delete_group("call", cid); S._day_cache.clear()
+    check(not S.load_day(day) and "first" not in (S.TRANSCRIPTS / f"{day}.md").read_text(), "deleting it again finishes the job")
+    both_files([rec(1, T, "first"), rec(2, T + 5000, "second")])
+    gone18 = {"deleted": [{"id": "e18", "at": T + 99999, "kind": "call", "key": "k", "ranges": [[T, T + 6000, CH["ch"]]], "keys": []}]}
+    stopped_at(name, lambda: S.sync_import_records(gone18, "peer-test"))
+    check([r["user"] for r in S.load_day(day)] == [ME, ME], f"the same for a deletion from the other computer ({name[-3:]})")
+    S.sync_import_records(gone18, "peer-test"); S._day_cache.clear()
+    check(not S.load_day(day), "which the next sync finishes")
+
+# 19. a deletion logged after a line cut off by a crash is not lost with it
+fresh({day: [rec(1, T, "to go")]})
+(S.sync_dir() / "deleted.jsonl").write_text('{"id": "cut", "keys": ["r0')
+S.delete_group("call", S.day_data(day)[1][0]["id"])
+check([e["keys"] for e in S.sync_deletions()] == [["r00000001"]], "a deletion after a cut-off one is kept")
+(S.sync_dir() / "deleted.jsonl").open("a").write('{"id": "cut", "keys": ["r0')
+S.sync_import_records({"deleted": [{"id": "e19", "at": T, "kind": "call", "key": "k", "ranges": [], "keys": ["z9"]}]}, "peer-test")
+check(any(e["id"] == "e19" for e in S.sync_deletions()), "one from the other computer too")
+
+# 20. other files in the transcripts folder are not days
+fresh({day: [rec(1, T, "a line")]})
+for n in ("2026-11-10 2.md", "notes.md", "2026-13-45.jsonl", ".2026-11-10.md"):
+    (S.TRANSCRIPTS / n).write_text("**[20:00:00] X:** not a day\n")
+try:
+    check(S.all_days() == [day] and len(S.all_calls()) == 1 and S.search_all("a line")["total"] == 1, f"copies and notes there are left alone ({S.all_days()})")
+except Exception as e:
+    check(False, f"a stray file broke the list of calls: {type(e).__name__} {e}")
+
+# 21. a person's own file follows deletes and rewrites
+fresh({day: [rec(1, T, "misheard"), rec(2, T + 3000000, "to go")]})
+hub21 = types.SimpleNamespace(people={}, busy_t0=None, publish=lambda m: None, people_dirty=set(), username_of=lambda uid: None)
+w21 = S.Writer(hub21); w21.q = queue.Queue(); S.HUB, old_hub = hub21, S.HUB
+w21.replace([rec(1, T, "misheard")], [(T, T + 500, "heard right")])
+check(hub21.people_dirty == {ME}, "a rewritten line: the speaker's file is written again"); hub21.people_dirty = set()
+S.delete_group("call", S.day_data(day)[1][-1]["id"])
+check(hub21.people_dirty == {ME}, "a deleted one too"); S.HUB = old_hub
+
+# 22. merged calls
+C22 = lambda i, at: rec(i, T + at * 60000, f"call {i}")
+r22 = fresh({day: [C22(1, 0), C22(2, 20), C22(3, 40), C22(4, 60)]})
+ids22 = [c["id"] for c in S.day_data(day)[1]]
+S.save_merge_groups([ids22[:2], ids22[2:]])
+S.append_jsonl(S.TRANSCRIPTS / f"{day}.jsonl", [C22(5, 30)])                    # a line between the 2nd and 3rd: now one call
+S._day_cache.clear()
+check(sum(c["lines"] for c in S.all_calls()) == 5, f"two merged calls that grow together show all their lines ({[c['lines'] for c in S.all_calls()]})")
+elsewhere = ["2026-11-20@1795200000000", "2026-11-20@1795300000000"]              # calls this computer files under another day
+fresh({day: [C22(1, 0), C22(2, 20), C22(3, 40), C22(4, 60)]})
+S.save_merge_groups([ids22[:3], elsewhere])
+S.delete_group("call", "nothing")
+check(elsewhere in S.merge_groups(), "a delete doesn't break up merged calls it can't find here")
+S.sync_import_records({"deleted": [{"id": "e22", "at": T + 1e9, "kind": "forget", "keys": ["r00000001"], "ranges": []}]}, "peer-test")
+before22 = S.merged_before(); S._apply_deletion({"id": "e23", "keys": ["r00000002"], "ranges": [], "kind": None}, "t"); S.prune_merges(before22)
+check(elsewhere in S.merge_groups() and not any(ids22[1] in g for g in S.merge_groups()), f"while the calls it did take leave their group ({S.merge_groups()})")
+S.merge_calls([ids22[2], ids22[3]]); S.unmerge_call(ids22[2])
+check(elsewhere in S.merge_groups(), "nor does merging or splitting others")
+
+# 23. one odd kind of data from the other computer doesn't stop the rest
+r23 = fresh({day: [rec(1, T, "x")]})
+class H23:
+    people_dir, people_dirty, names, presence = {}, set(), {}, None
+    def save_names(self): pass
+    def _save_people(self): pass
+S.HUB, old_hub = H23(), S.HUB
+try:
+    out23 = S.sync_import_parts({"people": {"100000000000000011": {"usernames": 5}}, "study": {"tests": {"1": {"at": "soon"}, "2": {"at": None}}, "cleared": 5}, "merges": [[1, 2], [[3], 4]], "names": {"100000000000000012": "Bo"}, "archive": ["call:a@1"]}, "peer-test", "pull")
+    S.sync_import_records({"deleted": 5}, "peer-test"); S.sync_import_records({"deleted": [{"id": ["a"]}]}, "peer-test")
+    check(out23.get("names") == 1 and "archive" in out23, f"the good parts are taken in ({out23})")
+except Exception as e:
+    check(False, f"an odd part broke the import: {type(e).__name__} {e}")
+finally:
+    S.HUB = old_hub
+
+# 24. rewriting falls behind: what is too old to rewrite is let go, not kept
+class Busy:
+    """A queue that always has more."""
+    def __init__(self, n): self.n = n
+    def empty(self): return False
+    def get(self, timeout=None):
+        if self.n <= 0:
+            time.sleep(0.02); raise queue.Empty
+        self.n -= 1
+        return (time.time() * 1000, audio, "Alice", ME, None, [(0, time.time() * 1000)])
+def hub_for(**k):
+    return types.SimpleNamespace(**{**dict(want=("granite-470m", "onnx", "small"), want_refine=None, refine_q=deque(), latency=deque(maxlen=50), model_ready=False, loading=None, model_error=None,
+                                          refine_id=None, refine_loading=None, refined=0, busy_t0=None, audio_s=0.0, proc_s=0.0, model_id=None, engine=None, model=None), **k})
+class Lines:
+    def __init__(self): self.lines = []
+    def write(self, *a, **k): self.lines.append(a); return {"id": str(len(self.lines)), "text": a[4], "t": a[0], "end": a[0]}
+    def flush_md(self, force=False): pass
+    def replace(self, *a): pass
+def until(f, s=8):
+    end = time.time() + s
+    while time.time() < end and not f(): time.sleep(0.02)
+    return f()
+hub24 = hub_for(want_refine=("granite-2b", "onnx", "big")); q24 = Busy(0); w24 = Lines()
+threading.Thread(target=S.transcriber, args=(q24, w24, hub24, "en"), daemon=True).start()
+until(lambda: hub24.refine_id)
+hub24.refine_q.extend({"queued": time.time() - 61 - i, "audio": audio} for i in range(50))
+q24.n = 3; until(lambda: len(w24.lines) == 3); time.sleep(0.1)
+check(len(w24.lines) == 3 and len(hub24.refine_q) == 3, f"only speech from the last minute waits for the rewrite ({len(hub24.refine_q)})")
+
+# 25. a model that stops working (a graphics card lost after sleep) is loaded again, and what it missed is transcribed
+loads, dead = [], {"on": False}
+def flaky_load(engine, repo, language):
+    loads.append(repo); mine = len(loads)
+    def run(a):
+        if dead["on"] and mine == 1 and len(a) == S.SR + 1:
+            raise RuntimeError("device lost")
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+S.load_engine = flaky_load; dead["on"] = True
+hub25, q25, w25 = hub_for(), queue.Queue(), Lines()
+threading.Thread(target=S.transcriber, args=(q25, w25, hub25, "en"), daemon=True).start()
+for i in range(5):
+    q25.put((1000.0 * i, np.zeros(S.SR + 1, np.float32), "Alice", ME, None, [(0, 1000.0 * i)]))
+until(lambda: len(w25.lines) >= 5)
+check(len(loads) == 2 and sorted(l[0] for l in w25.lines) == [1000.0 * i for i in range(5)], f"nothing said meanwhile is lost ({len(loads)} loads, {len(w25.lines)} lines)")
+check(hub25.model_ready and hub25.model_error is None, "and the error goes away once it works")
+loads.clear(); bad = [0]
+def one_bad(engine, repo, language):
+    loads.append(repo)
+    def run(a):
+        if len(a) == S.SR + 2: bad[0] += 1; raise RuntimeError("odd sound")
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+S.load_engine = one_bad
+hub26, q26, w26 = hub_for(), queue.Queue(), Lines()
+threading.Thread(target=S.transcriber, args=(q26, w26, hub26, "en"), daemon=True).start()
+for n in (2, 1, 2, 1, 2, 1):
+    q26.put((1.0, np.zeros(S.SR + n, np.float32), "Alice", ME, None, [(0, 1.0)]))
+until(lambda: len(w26.lines) == 3 and bad[0] == 3)
+check(len(loads) == 1 and len(w26.lines) == 3, f"single sounds it can't take are skipped, without loading it again ({len(loads)})")
+
+def broken_2b(engine, repo, language):
+    loads.append(repo)
+    def run(a):
+        if repo == "big" and len(a) == S.SR + 3: raise RuntimeError("device lost")
+        if repo == "small" and len(a) == S.SR + 3: return {"text": "", "pieces": [], "foreign": "Hola a todos."}      # (as load_engine says it)
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+S.load_engine = broken_2b; loads.clear()
+hub27, q27, w27 = hub_for(want_refine=("granite-2b", "onnx", "big")), queue.Queue(), Lines()
+threading.Thread(target=S.transcriber, args=(q27, w27, hub27, "en"), daemon=True).start()
+def say27(n, extra): [q27.put((1.0, np.zeros(S.SR + extra, np.float32), "Alice", ME, None, [(0, 1.0)])) for _ in range(n)]
+until(lambda: hub27.refine_id); say27(3, 3); until(lambda: loads.count("big") == 2 and hub27.refine_id)
+say27(3, 3); until(lambda: hub27.want_refine is None); say27(6, 0); until(lambda: len(w27.lines) >= 6)
+check(loads.count("small") == 1 and loads.count("big") == 2 and len(w27.lines) == 6, f"a broken rewrite model never stops the live one: loaded again once, then left off ({loads}, {len(w27.lines)} lines)")
+check("rewrit" in (hub27.model_error or ""), f"and it says so ({hub27.model_error})")
+big_ok = lambda engine, repo, language: (loads.append(repo), lambda a: {"text": "", "pieces": [], "foreign": "Hola."} if repo == "small" and len(a) == S.SR + 3 else {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]})[1]
+S.load_engine = big_ok; hub27.want_refine = ("granite-2b", "onnx", "big"); until(lambda: hub27.refine_id); say27(1, 3); until(lambda: len(w27.lines) >= 7)
+check(len(w27.lines) == 7 and not hub27.model_error, f"turned on again and working: the message goes ({len(w27.lines)} lines, {hub27.model_error})")
+# 2B breaks for a while: the speech only it can take is written once it is loaded again
+def sick_2b(engine, repo, language):
+    loads.append(repo); mine = repo == "big" and loads.count("big") == 1
+    def run(a):
+        if mine and len(a) == S.SR + 3: raise RuntimeError("device lost")
+        if repo == "small" and len(a) == S.SR + 3: return {"text": "", "pieces": [], "foreign": "Hola."}
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+S.load_engine = sick_2b; loads.clear()
+hub29, q29, w29 = hub_for(want_refine=("granite-2b", "onnx", "big")), queue.Queue(), Lines()
+threading.Thread(target=S.transcriber, args=(q29, w29, hub29, "en"), daemon=True).start()
+until(lambda: hub29.refine_id)
+for i in range(4): q29.put((1.0, np.zeros(S.SR + 3, np.float32), "Alice", ME, None, [(0, 1.0)]))
+until(lambda: loads.count("big") == 2 and hub29.refine_id and len(w29.lines) >= 4); time.sleep(0.3)
+check(loads.count("small") == 1 and len(w29.lines) == 4 and hub29.want_refine and not hub29.model_error, f"speech for a rewrite model that broke is written when it is back ({len(w29.lines)} lines, {loads})")
+# turned off while it was loading again: what waited for it is dropped, not written days later
+gate = threading.Event()
+def slow_2b(engine, repo, language):
+    loads.append(repo)
+    if loads.count("big") == 2 and repo == "big": gate.wait(20)
+    return sick_2b_run(repo, loads.count("big") == 1)
+def sick_2b_run(repo, bad):
+    def run(a):
+        if len(a) == S.SR + 3:
+            if repo == "small": return {"text": "", "pieces": [], "foreign": "Hola."}
+            if bad: raise RuntimeError("device lost")
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+S.load_engine = slow_2b; loads.clear()
+hub30, q30, w30 = hub_for(want_refine=("granite-2b", "onnx", "big")), queue.Queue(), Lines()
+threading.Thread(target=S.transcriber, args=(q30, w30, hub30, "en"), daemon=True).start()
+until(lambda: hub30.refine_id)
+for i in range(3): q30.put((1.0, np.zeros(S.SR + 3, np.float32), "Alice", ME, None, [(0, 1.0)]))
+until(lambda: loads.count("big") == 2); hub30.want_refine = None; time.sleep(1.2); gate.set(); time.sleep(0.3)
+hub30.want_refine = ("granite-2b", "onnx", "big"); until(lambda: hub30.refine_id); time.sleep(0.8)
+check(bool(hub30.refine_id) and not w30.lines, f"turned off meanwhile: old speech doesn't come back later ({len(w30.lines)} lines)")
+# one failure at the end of a call; the next time the rewrite model is used is much later
+once = [True]
+def one_miss(engine, repo, language):
+    def run(a):
+        if repo == "small" and len(a) >= S.SR + 3: return {"text": "", "pieces": [], "foreign": "Hola."}
+        if repo == "big" and len(a) == S.SR + 3 and once: once.clear(); raise RuntimeError("one bad moment")
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+S.load_engine = one_miss
+def late(minutes):
+    once[:] = [True]; h, q, w = hub_for(want_refine=("granite-2b", "onnx", "big")), queue.Queue(), Lines(); real = S.time
+    threading.Thread(target=S.transcriber, args=(q, w, h, "en"), daemon=True).start(); until(lambda: h.refine_id)
+    q.put((1.0, np.zeros(S.SR + 3, np.float32), "Alice", ME, None, [(0, 1.0)])); until(lambda: not once); time.sleep(0.7)
+    S.time = types.SimpleNamespace(**{**vars(real), "time": lambda: real.time() + minutes * 60})
+    try: q.put((2.0, np.zeros(S.SR + 4, np.float32), "Alice", ME, None, [(0, 2.0)])); until(lambda: w.lines); time.sleep(0.7)
+    finally: S.time = real
+    return len(w.lines)
+n31 = (late(0), late(60)); check(n31 == (2, 1), f"speech it missed is written soon after, never an hour later {n31}")
+def dead_small(engine, repo, language):
+    loads.append(repo)
+    def run(a):
+        if repo == "small" and len(a) == S.SR + 1: raise RuntimeError("device lost")
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+S.load_engine = dead_small; loads.clear()
+hub28, q28, w28 = hub_for(), queue.Queue(), Lines()
+threading.Thread(target=S.transcriber, args=(q28, w28, hub28, "en"), daemon=True).start()
+for i in range(3): q28.put((1.0, np.zeros(S.SR + 1, np.float32), "Alice", ME, None, [(0, 1.0)]))
+until(lambda: loads.count("small") == 2 and not hub28.model_ready); time.sleep(0.3)      # now it waits before the next try
+hub28.want = ("granite-2b", "onnx", "other"); t28 = time.time()
+until(lambda: hub28.model_id == "granite-2b")
+check(hub28.model_id == "granite-2b" and time.time() - t28 < 3, "choosing another model works at once, not after the wait")
+
+# a delete the disk can't keep a copy of: nothing is cut, and the other computer isn't told
+fresh({day: [rec(1, T, "stays")]}); (S.TRANSCRIPTS / ".trash").write_text("in the way")
+try: S.delete_group("call", S.day_data(day)[1][0]["id"])
+except OSError: pass
+S._day_cache.clear()
+check(texts(day) == ["stays"] and not S.sync_deletions(), "a delete that can't keep a copy changes nothing anywhere")
+# deleting a merged call leaves the calls that ran beside it in another channel apart
+fresh({day: [rec(1, T, "x1"), {**rec(2, T - 1000, "y1"), **CH2}, {**rec(3, T + 5000, "y1"), **CH2}, rec(4, T + 3000000, "x2"), {**rec(5, T + 2999000, "y2"), **CH2}, {**rec(6, T + 3005000, "y2"), **CH2}]})
+x28 = sorted(c["id"] for c in S.day_data(day)[1] if c["ch"] == CH["ch"])
+S.merge_calls(x28); S.delete_group("call", x28[0])
+check(not S.merge_groups(), f"calls beside a deleted merged call are not merged ({S.merge_groups()})")
+# merging into a group whose first call is only on the other computer answers with a call that is here
+fresh({day: [C22(1, 0), C22(2, 20), C22(3, 40)]})
+S.save_merge_groups([["2026-11-01@1793500000000", ids22[0], ids22[1]]]); r28 = S.merge_calls([ids22[0], ids22[2]])
+check(r28.get("id") == ids22[0] and r28.get("parts") == 3, f"merging answers with a call this computer has ({r28})")
+
+# 26. the clock set back: sound from before is not put in front of the next words
+seg = S.Segmenter(queue.Queue(), 0.01, "A", vad_threshold=None)
+quiet, loud = np.zeros(1600, np.float32), np.full(1600, 0.3, np.float32)
+for i in range(3): seg.push(100000 + i * 100, quiet)
+seg.push(95000, quiet); seg.push(95100, loud)
+check(seg.cur and seg.cur[0][0] == 95000, f"the line starts when it was said ({seg.cur and seg.cur[0][0]})")
+
+print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
+sys.exit(1 if fails else 0)

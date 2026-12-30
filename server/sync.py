@@ -157,21 +157,40 @@ def merge_set3(base, local, remote) -> set:
 
 
 # ------------------------------------------------------------------ merges.json groups
+def agreed_base(base, mine_then, theirs_then, theirs) -> set:
+    """What both held last, after a round that broke off: this machine doesn't know if its list
+    (mine_then) arrived. Where the other machine's list says the same about an entry, then or now,
+    that is what both had; elsewhere the older base stands."""
+    base, mine, then, now = (set(x or ()) for x in (base, mine_then, theirs_then, theirs))
+    return {x for x in base | mine | then | now
+            if (x in mine if (x in mine) == (x in then) or (x in mine) == (x in now) else x in base)}
+
+
 def merge_groups3(base: list, local: list, remote: list) -> list:
     """Merged calls: groups of call ids. A group either side made since the last sync
     is kept; one either side broke up since is dropped; overlapping groups join."""
     fz = lambda gs: {frozenset(g) for g in gs or [] if len(set(g)) >= 2}
     b, l, r = fz(base), fz(local), fz(remote)
     keep = (l & r) | (l - b) | (r - b)                   # a group broken up on one side since is in neither
+    # merged calls that both sides split, each its own way
+    split = [g for g in b if not any(g <= x for x in l) and not any(g <= x for x in r)]
     # join groups that share a call (connected components)
-    groups: list[set] = []
-    for g in keep:
-        g = set(g)
-        hit = [x for x in groups if x & g]
-        for x in hit:
-            g |= x; groups.remove(x)
-        groups.append(g)
-    return sorted((sorted(g) for g in groups if len(g) >= 2), key=lambda g: g[0])
+    groups: list[tuple[set, list]] = []
+    for g in sorted(keep, key=sorted):
+        whole, of = set(g), [g]
+        for x in [x for x in groups if x[0] & g]:
+            whole |= x[0]; of += x[1]; groups.remove(x)
+        groups.append((whole, of))
+    out = []
+    for whole, of in groups:
+        if len(of) > 1 and any(g <= whole for g in split):
+            # Joining would put back what both took apart: the first group stands, and others that don't touch it.
+            for g in sorted(of, key=sorted):
+                if not any(g & x for x in out):
+                    out.append(set(g))
+        else:
+            out.append(whole)
+    return sorted((sorted(g) for g in out if len(g) >= 2), key=lambda g: g[0])
 
 
 # ------------------------------------------------------------------ personas.json

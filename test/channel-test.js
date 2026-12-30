@@ -5,15 +5,16 @@ const { spawn, execSync } = require('child_process');
 const path = require('path'), fs = require('fs');
 const SCRATCH = process.argv[2], OUT = path.join(SCRATCH, 'tx-channel');
 const ok = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };
+const [PORT] = require('./ports')();
 (async () => {
   fs.rmSync(OUT, { recursive: true, force: true });
   execSync(`cp -R "${path.join(__dirname, '..', 'transcripts')}" "${OUT}"`);
-  const srv = spawn(path.join(__dirname, '..', 'server', '.venv', 'bin', 'python'), [path.join(__dirname, '..', 'server', 'server.py'), '--port', '8779', '--out', OUT]);
+  const srv = spawn(path.join(__dirname, '..', 'server', '.venv', 'bin', 'python'), [path.join(__dirname, '..', 'server', 'server.py'), '--port', String(PORT), '--out', OUT]);
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   while (!log.includes('Dashboard:')) await new Promise((r) => setTimeout(r, 300));
   const b = await chromium.launch(); const page = await b.newPage({ viewport: { width: 1320, height: 860 } });
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
-  await page.goto('http://127.0.0.1:8779/'); await page.waitForFunction(() => channels.length > 0, null, { timeout: 60000 }); await page.waitForTimeout(1000);
+  await page.goto(`http://127.0.0.1:${PORT}/`); await page.waitForFunction(() => channels.length > 0, null, { timeout: 60000 }); await page.waitForTimeout(1000);
 
   const st = await page.evaluate(() => ({ calls: calls.length, channels: channels.length, rows: document.querySelectorAll('#calls .call').length,
     names: channels.map((c) => c.srvKey + '|' + chTitle(c)) }));

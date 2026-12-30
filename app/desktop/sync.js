@@ -38,6 +38,7 @@ const PAIR_BODY = 16 * 1024;                    // anyone else: a pairing reques
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';  // no 0/O, 1/I/L
 const PUSH_CHUNK = 15000;                       // lines per push request
 
+const clockText = (name) => `The clocks of this computer and ${name} are more than 3 minutes apart. Set both to the right time, then try again.`;
 const b64 = (b) => Buffer.from(b).toString('base64');
 const unb64 = (s) => Buffer.from(String(s || ''), 'base64');
 
@@ -105,12 +106,20 @@ function localAddrs() {
   return [...new Map(out.sort((a, b) => rank(a) - rank(b)).map((a) => [a.ip, a])).keys()];
 }
 
+// Everything being received at the moment, over all connections: whoever is asking isn't known
+// until it is all here, so it is this total that is limited, not each connection.
+let receiving = 0;
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
-    const chunks = []; let n = 0;
-    req.on('data', (c) => { n += c.length; if (n > limit) { reject(new Error('too big')); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    let chunks = [], n = 0;
+    const free = () => { receiving -= n; n = 0; chunks = []; };
+    req.on('data', (c) => {
+      n += c.length; receiving += c.length;
+      if (n > limit || receiving > MAX_BODY) { free(); reject(new Error('too big')); req.destroy(); } else chunks.push(c);
+    });
+    req.on('end', () => { const all = Buffer.concat(chunks); free(); resolve(all); });
+    req.on('error', (e) => { free(); reject(e); });
+    req.on('close', () => { if (!req.complete) { free(); reject(new Error('connection lost')); } });
   });
 }
 
@@ -120,6 +129,8 @@ function postJson(url, obj, timeoutMs, headers = {}) {
     const req = http.request(url, { method: 'POST', agent: false, headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, Connection: 'close', ...headers }, timeout: timeoutMs },
       (res) => {
         const chunks = []; let n = 0;
+        // the other computer went away part-way through its answer (without this, sync waited for ever)
+        res.on('error', reject); res.on('aborted', () => reject(new Error('connection lost')));
         res.on('data', (c) => { n += c.length; if (n > MAX_BODY) req.destroy(new Error('answer too big')); else chunks.push(c); });
         res.on('end', () => { try { resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }); } catch (e) { reject(e); } });
       });
@@ -134,14 +145,22 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
   let state = { installId: null, name, peers: [], last: {} };
   try { state = { ...state, ...JSON.parse(fs.readFileSync(stateFile, 'utf8')) }; }
   catch (e) { if (e.code !== 'ENOENT') { try { fs.copyFileSync(stateFile, stateFile + '.damaged'); } catch {} } }   // keep it for a look; start fresh
-  if (!state.installId) state.installId = crypto.randomBytes(8).toString('hex');
+  // (only what reads as a paired computer: one odd entry must not stop sync from starting)
+  state.peers = (Array.isArray(state.peers) ? state.peers : []).filter((p) => p && ID_RE.test(p.id || '') && Array.isArray(p.addrs));
+  state.last = Object.fromEntries(Object.entries(Object(state.last)).filter(([, v]) => v && typeof v === 'object'));
+  if (!ID_RE.test(state.installId || '')) state.installId = crypto.randomBytes(8).toString('hex');
   const keys = new Map();                              // peer id -> key Buffer
   for (const p of state.peers) { try { const k = unsealKey(p.keyStore); if (k) keys.set(p.id, unb64(k)); } catch {} }
   const save = () => {
     try {
       fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-      fs.writeFileSync(stateFile, JSON.stringify(state, null, 1), { mode: 0o600 });
-    } catch {}
+      // Write a copy, then swap it in: a crash mid-write can't leave a cut-off file (which
+      // would lose the pairing and make undone changes come back from the other computer).
+      const tmp = stateFile + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(state, null, 1), { mode: 0o600 });
+      fs.renameSync(tmp, stateFile);
+      return true;
+    } catch { return false; }
   };
   save();
   let pairing = null;                                  // { secret, key, until, fails: Map(ip -> n) }
@@ -152,8 +171,13 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
   const local = async (p, params = {}) => {
     const q = new URLSearchParams(params).toString();
     let r;
-    try { r = await fetch(`${serverBase}/api/sync/${p}${q ? '?' + q : ''}`, { headers: { 'X-CT': '1' } }); }
-    catch { const e = new Error('Earshot\'s transcription server isn\'t running there. Start it from the tray menu, then sync again.'); e.code = 'SERVER_DOWN'; throw e; }
+    // Never wait for ever: a stuck server would leave this round busy and refuse every later one.
+    const ms = p === 'import' ? 30 * 60 * 1000 : 2 * 60 * 1000;
+    try { r = await fetch(`${serverBase}/api/sync/${p}${q ? '?' + q : ''}`, { headers: { 'X-CT': '1' }, signal: AbortSignal.timeout(ms) }); }
+    catch (e) {
+      if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) { const t = new Error('Earshot\'s transcription server didn\'t answer in time. Sync tries again at the next round.'); t.code = 'SERVER_SLOW'; throw t; }
+      const err = new Error('Earshot\'s transcription server isn\'t running there. Start it from the tray menu, then sync again.'); err.code = 'SERVER_DOWN'; throw err;
+    }
     const j = await r.json();
     if (!r.ok || j?.error) throw new Error(j?.error || `server answered ${r.status}`);
     return j;
@@ -162,8 +186,11 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     const m = await local('manifest');
     const name = crypto.randomBytes(8).toString('hex');
     fs.mkdirSync(m.inbox, { recursive: true });
-    fs.writeFileSync(path.join(m.inbox, `${name}.json`), JSON.stringify(bundle));
-    return local('import', { name, peer: peerId, mode });
+    const file = path.join(m.inbox, `${name}.json`);
+    try {
+      fs.writeFileSync(file, JSON.stringify(bundle));
+      return await local('import', { name, peer: peerId, mode });
+    } catch (e) { if (e.code !== 'SERVER_SLOW') try { fs.unlinkSync(file); } catch {} throw e; }      // (the server deletes it once read; don't leave transcripts lying there)
   };
 
   // ---------------------------------------------------------------- serving the other computer
@@ -171,7 +198,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     if (op === 'hello') return { installId: state.installId, name: state.name, addrs: localAddrs(), port };
     if (op === 'manifest') {
       if (busy === peerId) throw new Error('busy');      // both started a round at once: theirs waits, before it does any work
-      return local('manifest');
+      return local('manifest', { peer: peerId });
     }
     if (op === 'keys') return local('keys', { days: (args.days || []).join(',') });
     if (op === 'records') {
@@ -179,14 +206,14 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       const recs = await local('records', { day: String(args.day || '') });
       return recs.filter(([k]) => want.has(k));
     }
-    if (op === 'parts') return local('parts', { names: (args.names || []).join(',') });
+    if (op === 'parts') return local('parts', { names: (args.names || []).join(','), peer: peerId });
     if (op === 'push') {
       if (busy === peerId) throw new Error('busy');      // both started a round at once: theirs waits for the next one
       const r = await localImport(args.bundle || {}, peerId, 'push');
       noteGot(peerId, r);
       return r;
     }
-    if (op === 'settle') return local('settle', { peer: peerId, names: (args.names || []).join(',') });
+    if (op === 'settle') return local('settle', { peer: peerId, names: (args.names || []).join(','), hashes: String(args.hashes || '') });
     throw new Error('unknown request');
   }
   function noteGot(peerId, r) {
@@ -211,11 +238,14 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       if (tries >= 5) return reply(429, { error: 'too-many' });      // that address only: others can still pair
       let msg;
       try { msg = open(pairing.key, env, 'pair'); } catch { pairing.fails.set(ip, tries + 1); return reply(403, { error: 'bad-code' }); }
-      if (Math.abs(Date.now() - (msg.ts || 0)) > SKEW_MS || !ID_RE.test(msg.installId || '') || msg.installId === state.installId || typeof msg.epk !== 'string') return reply(400, { error: 'bad request' });
+      if (Math.abs(Date.now() - (msg.ts || 0)) > SKEW_MS) return reply(400, { error: 'clock' });       // (the code was right)
+      if (msg.installId === state.installId) return reply(400, { error: 'self' });
+      if (!ID_RE.test(msg.installId || '') || typeof msg.epk !== 'string') return reply(400, { error: 'bad request' });
       const eph = ephemeral();
       let key;
       try { key = longTermKey(eph.privateKey, msg.epk, pairing.key, state.installId, msg.installId); } catch { return reply(400, { error: 'bad request' }); }
-      addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: [ip, ...(Array.isArray(msg.addrs) ? msg.addrs : [])].filter((a) => typeof a === 'string' && a.length < 64), port: Number(msg.port) || 8767 }, key);
+      const kept = addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: [ip, ...(Array.isArray(msg.addrs) ? msg.addrs : [])].filter((a) => typeof a === 'string' && a.length < 64), port: Number(msg.port) || 8767 }, key);
+      if (!kept) return reply(500, { error: 'not-saved' });
       const out = seal(pairing.key, { ts: Date.now(), installId: state.installId, name: state.name, addrs: localAddrs(), port, epk: eph.pub }, 'pair');
       pairing = null; onChange();
       log(`sync: paired with ${msg.name}`);
@@ -242,13 +272,17 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
   }
 
   function addPeer(p, key) {
+    const was = [state.peers, keys.get(p.id)];
     // the same computer paired again (say after a reinstall, with a new id): the old entry goes
     const stale = state.peers.filter((x) => x.id !== p.id && x.name === p.name && x.addrs.some((a) => p.addrs.includes(a)));
     for (const x of stale) { keys.delete(x.id); delete state.last[x.id]; }
     state.peers = state.peers.filter((x) => x.id !== p.id && !stale.includes(x));
     state.peers.push({ ...p, addrs: [...new Set(p.addrs)].slice(0, 8), pairedAt: Date.now(), keyStore: sealKey(b64(key)) });
     keys.set(p.id, key);
-    save(); onChange();
+    const ok = save();
+    if (!ok) { state.peers = was[0]; if (was[1]) keys.set(p.id, was[1]); else keys.delete(p.id); }      // it would be gone after a restart, on this computer only
+    onChange();
+    return ok;
   }
 
   let listening$ = null;
@@ -278,20 +312,29 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     const env = { v: PROTO, from: state.installId, ...seal(key, { ts: Date.now(), rid, op, args }, `req:${state.installId}`) };
     const host = addr.includes(':') ? `[${addr}]` : addr;
     const r = await postJson(`http://${host}:${peer.port || 8767}/earshot-sync/v1`, env, timeoutMs, { 'X-Earshot-From': state.installId });
-    if (r.status === 403 && r.body?.error === 'unpaired') throw new Error(`${peer.name} doesn't know this computer any more. Pair them again.`);
+    const why = (code, text) => Object.assign(new Error(text), { code });
+    if (r.status === 400 && r.body?.error === 'clock') throw why('CLOCK', clockText(peer.name));
+    if (r.status === 403 && r.body?.error === 'bad-key') throw why('KEY', `${peer.name} and this computer no longer share a key. Pair them again.`);
+    if (r.status === 403 && r.body?.error === 'unpaired') throw why('UNPAIRED', `${peer.name} doesn't know this computer any more. Pair them again.`);
     if (r.status !== 200) throw new Error(`${peer.name} refused the request (${r.body?.error || r.status}).`);
     if (!r.body?.n) throw new Error(`${peer.name} sent back something unexpected.`);
-    const msg = open(key, r.body, `res:${state.installId}`);
+    let msg;
+    try { msg = open(key, r.body, `res:${state.installId}`); } catch { throw new Error(`${peer.name} sent back something unexpected.`); }
     if (msg.rid !== rid) throw new Error('mixed-up answer');
     if (!msg.ok) throw new Error(msg.error === 'busy' ? `${peer.name} was syncing with this computer at the same moment. It catches up at the next round.` : `${peer.name}: ${msg.error}`);
     return msg.out;
   }
 
   async function reach(peer) {
-    const errs = [];
+    const errs = [], told = {};
+    if (!keys.get(peer.id)) throw new Error('This computer has no key for it. Pair again.');
+    // (An old address can belong to another computer with Earshot by now, which says it doesn't
+    // know this one: the other addresses are still tried, and that is only said if none works.)
     for (const addr of peer.addrs) {
-      try { await rpc(peer, addr, 'hello', {}, 6000); return addr; } catch (e) { errs.push(e.message); if (/Pair them again|no key/.test(e.message)) throw e; }
+      try { await rpc(peer, addr, 'hello', {}, 6000); return addr; } catch (e) { errs.push(e.message); if (e.code) told[e.code] ||= e; }
     }
+    const known = told.CLOCK || told.KEY || told.UNPAIRED;
+    if (known) throw known;
     log(`sync: couldn't reach ${peer.name}: ${errs.join(' / ')}`);
     throw new Error(`Couldn't reach ${peer.name}. Is Earshot running there, on the same network or Tailscale?`);
   }
@@ -301,7 +344,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     if (peer.addrs[0] !== addr) { peer.addrs = [addr, ...peer.addrs.filter((a) => a !== addr)]; save(); }
     const [mL, mR] = await Promise.all([local('manifest'), rpc(peer, addr, 'manifest')]);
     const days = [...new Set([...Object.keys(mL.days), ...Object.keys(mR.days)])].filter((d) => mL.days[d] !== mR.days[d]).sort();
-    const pulled = [], pushed = [];
+    const pulled = [], pushed = [], pushedDays = new Set();
     for (let i = 0; i < days.length; i += 20) {
       const batch = days.slice(i, i + 20);
       const [kL, kR] = await Promise.all([local('keys', { days: batch.join(',') }), rpc(peer, addr, 'keys', { days: batch })]);
@@ -309,7 +352,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
         const l = new Set(kL[d] || []), r = new Set(kR[d] || []);
         const need = [...r].filter((k) => !l.has(k)), give = [...l].filter((k) => !r.has(k));
         if (need.length) pulled.push(...await rpc(peer, addr, 'records', { day: d, keys: need }, 120000));
-        if (give.length) { const g = new Set(give); pushed.push(...(await local('records', { day: d })).filter(([k]) => g.has(k))); }
+        if (give.length) { const g = new Set(give); pushed.push(...(await local('records', { day: d })).filter(([k]) => g.has(k))); pushedDays.add(d); }
       }
     }
     const parts = Object.keys({ ...mL.parts, ...mR.parts }).filter((k) => mL.parts[k] !== mR.parts[k]);
@@ -320,6 +363,12 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     let got = { added: 0 };
     if (pulled.length || fromR.deleted.length || Object.keys(fromR.parts).length) got = await localImport({ deleted: fromR.deleted, records: pulled, parts: fromR.parts }, peer.id, 'pull');
     if (hooks.afterPull) await hooks.afterPull();       // tests only: something happens mid-round
+    // Their deletions may have just removed lines picked to send: don't send those back.
+    if (fromR.deleted.length && pushed.length) {
+      const have = new Set(), all = [...pushedDays];
+      for (let i = 0; i < all.length; i += 20) for (const ks of Object.values(await local('keys', { days: all.slice(i, i + 20).join(',') }))) for (const k of ks) have.add(k);   // (in batches: they go in the address)
+      for (let i = pushed.length - 1; i >= 0; i--) if (!have.has(pushed[i][0])) pushed.splice(i, 1);
+    }
     // 2. send ours, as merged just now, so both end up with the same; the parts go with the last lines
     const fromL = split(parts.length ? await local('parts', { names: parts.join(',') }) : {});
     let sent = 0;
@@ -331,11 +380,12 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       }
     }
     // 3. they have it: what both hold is the base for next time
-    await local('commit', { peer: peer.id });
+    await local('commit', { peer: peer.id, names: parts.join(',') });
     const three = ['merges', 'archive', 'study'];
     const [aL, aR] = await Promise.all([local('manifest'), rpc(peer, addr, 'manifest')]);
     const same = three.filter((k) => aL.parts[k] === aR.parts[k]);
-    if (same.length) await Promise.all([local('settle', { peer: peer.id, names: same.join(',') }), rpc(peer, addr, 'settle', { names: same })]);
+    const hashes = same.map((k) => `${k}:${aL.parts[k]}`).join(',');         // (changed on either side since: not settled)
+    if (same.length) await Promise.all([local('settle', { peer: peer.id, names: same.join(','), hashes }), rpc(peer, addr, 'settle', { names: same, hashes })]);
     return { addr, got: got.added || 0, sent, dupes: got.dupes || 0, days: days.length, parts };
   }
 
@@ -410,14 +460,18 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       let r;
       try { r = await postJson(`http://${host}:${p}/earshot-sync/v1`, seal(key, { ts: Date.now(), installId: state.installId, name: state.name, addrs: localAddrs(), port, epk: eph.pub }, 'pair'), 15000, { 'X-Earshot-Pair': '1' }); }
       catch { return { error: `Couldn't reach ${c.host}. Check that Earshot is open there and both computers are on Tailscale or the same network.` }; }
-      if (r.status !== 200) return { error: r.body?.error === 'no-pairing' ? 'That code has run out or was cancelled. Show a new one on the other computer.' : r.body?.error === 'too-many' ? 'Too many wrong tries from this computer. Show a new code on the other computer.' : 'The other computer didn\'t accept that code. Check it and try again.' };
+      if (r.status !== 200) return { error: r.body?.error === 'no-pairing' ? 'That code has run out or was cancelled. Show a new one on the other computer.' : r.body?.error === 'clock' ? clockText('the other computer')
+        : r.body?.error === 'not-saved' ? 'The other computer couldn\'t save the pairing. Is its disk full? Make some room there, then pair again with a new code.'
+        : r.body?.error === 'self' ? 'That is this computer\'s own code. Show one on the other computer and type it here. If it did come from the other computer, that one was set up with a copy of this one\'s app-data folder, and the two can\'t be paired.'
+        : r.body?.error === 'bad request' ? 'The other computer didn\'t accept that code. Check the code, and that both computers\' clocks are right, then try again.' : r.body?.error === 'too-many' ? 'Too many wrong tries from this computer. Show a new code on the other computer.' : 'The other computer didn\'t accept that code. Check it and try again.' };
       let msg, longKey;
       try {
         msg = open(key, r.body, 'pair');
         if (!ID_RE.test(msg.installId || '') || msg.installId === state.installId) throw new Error('bad id');
         longKey = longTermKey(eph.privateKey, msg.epk, key, state.installId, msg.installId);
       } catch { return { error: 'The answer didn\'t match the code. Try again with a new code.' }; }
-      addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: [c.host, ...(Array.isArray(msg.addrs) ? msg.addrs : [])].filter((a) => typeof a === 'string' && a.length < 64), port: Number(msg.port) || p }, longKey);
+      const kept = addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: [c.host, ...(Array.isArray(msg.addrs) ? msg.addrs : [])].filter((a) => typeof a === 'string' && a.length < 64), port: Number(msg.port) || p }, longKey);
+      if (!kept) return { error: 'Couldn\'t save the pairing on this computer. Is the disk full? Make some room, then pair again with a new code.' };
       listen();
       setTimeout(() => syncNow(msg.installId).catch(() => {}), 1000);
       return { ok: true, name: msg.name };

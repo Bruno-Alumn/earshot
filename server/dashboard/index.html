@@ -722,9 +722,11 @@ body.editing .card.dragging { opacity: .4; }
 body.editing .card.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
 .pctl { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px dashed var(--border); background: color-mix(in srgb, var(--accent) 7%, var(--surface-1)); font-size: 11.5px; }
 .pctl .grip { font-weight: 600; color: var(--text-secondary); margin-right: auto; cursor: grab; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pctl .moves { display: flex; gap: 2px; }
+.pctl button:disabled { opacity: .35; cursor: default; }
 .pctl select, .pctl button { font: inherit; font-size: 11.5px; height: 22px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); cursor: pointer; }
 #customize.on { color: var(--accent); border-color: var(--accent); }
-.share #customize { display: none; }
+.share #customize, .share .side { display: none !important; }
 .plug-deco { margin-left: 6px; }
 .plug-panel .body { font-size: 12.5px; }
 #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 60; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; font-size: 12.5px; box-shadow: 0 8px 28px rgba(0,0,0,.18); display: none; }
@@ -811,6 +813,7 @@ select, input[type=search] { border-radius: var(--radius); }
 .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .modal:focus, .pop:focus { outline: none; }
 .call:focus-within .more { opacity: 1; }
+#said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #toast .undo { font: inherit; font-size: 12.5px; margin-left: 10px; padding: 2px 10px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); cursor: pointer; }
 /* ---------- fits at real window sizes (kept last so the house style above doesn't undo it) */
 /* talk time: the name gives way before the bar, and "Personality read" gets its own column instead of covering the numbers */
@@ -1115,6 +1118,8 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
 /* everything they said: one tab stop, the arrows move through the lines */
 .pp-detail .plines:focus-visible { outline-offset: -2px; }
 .pline:focus-visible { outline-offset: -2px; }
+#feed:focus:not(:focus-visible) { outline: none; }
+#feed:focus-visible { outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
@@ -1145,7 +1150,7 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
   <header>
     <button class="iconbtn" id="toggle-side" title="Show or hide the list of calls (⌘\ / Ctrl+\)" aria-label="Hide calls"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M2.5 3.2h11v9.6h-11zM6 3.2v9.6"/></svg><span class="bl" id="side-l">Hide calls</span></button>
     <button class="iconbtn" id="open-settings" title="Settings (⌘, / Ctrl+,)" aria-label="Settings"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M6.9 1.5h2.2l.35 1.7c.4.15.77.36 1.1.62l1.65-.55 1.1 1.9-1.3 1.15a4.6 4.6 0 0 1 0 1.26l1.3 1.15-1.1 1.9-1.65-.55c-.33.26-.7.47-1.1.62l-.35 1.7H6.9l-.35-1.7a4.4 4.4 0 0 1-1.1-.62l-1.65.55-1.1-1.9 1.3-1.15a4.6 4.6 0 0 1 0-1.26L2.7 5.17l1.1-1.9 1.65.55c.33-.26.7-.47 1.1-.62L6.9 1.5ZM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg><span class="bl">Settings</span></button>
-    <button class="iconbtn" id="customize" title="Move, resize and hide panels" aria-label="Edit layout"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M2 3.25C2 2.56 2.56 2 3.25 2h3.5C7.44 2 8 2.56 8 3.25v1.5C8 5.44 7.44 6 6.75 6h-3.5C2.56 6 2 5.44 2 4.75v-1.5ZM2 9.25C2 8.56 2.56 8 3.25 8h3.5C7.44 8 8 8.56 8 9.25v3.5c0 .69-.56 1.25-1.25 1.25h-3.5C2.56 14 2 13.44 2 12.75v-3.5ZM10 3.25c0-.69.56-1.25 1.25-1.25h1.5c.69 0 1.25.56 1.25 1.25v9.5c0 .69-.56 1.25-1.25 1.25h-1.5c-.69 0-1.25-.56-1.25-1.25v-9.5Z"/></svg><span class="bl">Edit layout</span></button>
+    <button class="iconbtn" id="customize" title="Move, resize and hide panels" aria-label="Edit layout" aria-pressed="false"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M2 3.25C2 2.56 2.56 2 3.25 2h3.5C7.44 2 8 2.56 8 3.25v1.5C8 5.44 7.44 6 6.75 6h-3.5C2.56 6 2 5.44 2 4.75v-1.5ZM2 9.25C2 8.56 2.56 8 3.25 8h3.5C7.44 8 8 8.56 8 9.25v3.5c0 .69-.56 1.25-1.25 1.25h-3.5C2.56 14 2 13.44 2 12.75v-3.5ZM10 3.25c0-.69.56-1.25 1.25-1.25h1.5c.69 0 1.25.56 1.25 1.25v9.5c0 .69-.56 1.25-1.25 1.25h-1.5c-.69 0-1.25-.56-1.25-1.25v-9.5Z"/></svg><span class="bl">Edit layout</span></button>
     <button class="iconbtn" id="toggle-compact" title="Fit every panel and the live transcript on one screen (⌘⇧K / Ctrl+Shift+K)"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M6.5 2.5v4h-4M9.5 2.5v4h4M6.5 13.5v-4h-4M9.5 13.5v-4h4"/></svg><span class="bl" id="compact-l">Compact</span></button>
     <div class="brand" style="display:none">
       <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--text-primary)"/>
@@ -1173,7 +1178,7 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
   <section class="main" id="layout">
     <div class="card c-feed" data-panel="transcript" data-title="Transcript">
       <div class="head"><h2><span class="live-dot" id="livedot"></span>Transcript</h2><span class="meta" id="feedmeta"></span><input type="search" id="q" placeholder="Search this channel…" aria-label="Search this channel" style="height:26px;width:150px;font-size:12px"><button class="iconbtn" id="export" style="height:26px;font-size:12px" title="Save this channel's log as a file, or copy it as text">Save as file…</button></div>
-      <div class="feed" id="feed"><div class="empty">Waiting for someone to speak…</div></div>
+      <div class="feed" id="feed" tabindex="0"><div class="empty">Waiting for someone to speak…</div></div>
       <button class="jump" id="jump">↓ New lines</button>
     </div>
     <div class="col">
@@ -1196,14 +1201,14 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
       </div>
       <div class="card c-act" data-panel="activity" data-title="Activity">
         <div class="head"><h2>Activity</h2><span class="meta" id="act-meta"></span>
-          <div class="seg" id="act-range" style="margin-left:auto"><button data-r="60" class="on">Last hour</button><button data-r="0">All</button></div>
+          <div class="seg" id="act-range" style="margin-left:auto"><button data-r="60" class="on" aria-pressed="true">Last hour</button><button data-r="0" aria-pressed="false">All</button></div>
         </div>
         <div class="legend" id="act-legend"></div>
         <div class="body" style="padding-top:0"><svg id="act" width="100%" height="150" role="img" aria-label="Talk time in each slice of time, by speaker"></svg></div>
       </div>
       <div class="card c-tl" data-panel="timeline" data-title="Timeline">
         <div class="head"><h2>Timeline</h2><span class="meta" id="tl-meta"></span>
-          <div class="seg" id="tl-range" style="margin-left:auto" title="How much of the call to show"><button data-m="2">2m</button><button data-m="5">5m</button><button data-m="10">10m</button><button data-m="30">30m</button><button data-m="60">1h</button><button data-m="0">All</button></div></div>
+          <div class="seg" id="tl-range" style="margin-left:auto" title="How much of the call to show"><button data-m="2" aria-label="Show the last 2 minutes">2m</button><button data-m="5" aria-label="Show the last 5 minutes">5m</button><button data-m="10" aria-label="Show the last 10 minutes">10m</button><button data-m="30" aria-label="Show the last 30 minutes">30m</button><button data-m="60" aria-label="Show the last hour">1h</button><button data-m="0" aria-label="Show the whole call">All</button></div></div>
         <div class="body" style="padding-top:0"><svg id="tl" width="100%" height="40" role="img" aria-label="Who spoke when"></svg></div>
       </div>
       <div class="card c-words" data-panel="words" data-title="Most said">
@@ -1306,11 +1311,14 @@ const dur = (r) => Math.max(0.3, (r.end - r.t) / 1000);
 
 // ------------------------------------------------------------ transcript
 let lastRenderedCount = 0;
-function highlight(text) {
-  const e = esc(text);
-  if (!query) return e;
-  const q = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return e.replace(new RegExp(q, 'gi'), (m) => `<mark>${m}</mark>`);
+function highlight(text, q = query) {
+  if (!q) return esc(text);
+  // match the raw text, then escape each piece: matching the escaped HTML broke &amp; and
+  // &quot; whenever the search was a letter of them ("a", "t", "lt")
+  const s = String(text ?? ''), re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  let out = '', i = 0;
+  for (const m of s.matchAll(re)) { out += esc(s.slice(i, m.index)) + `<mark>${esc(m[0])}</mark>`; i = m.index + m[0].length; }
+  return out + esc(s.slice(i));
 }
 // "bg" lines did not sound like the person (a video or someone else near their
 // mic). Settings > Background voices: show them plainly, dimmed, or not at all.
@@ -1336,17 +1344,34 @@ function renderFeed(onlyAppend = false, around = null) {
   const vis = visibleLines();
   const nb = bgMode() === 'show' ? 0 : vis.filter((r) => r.bg).length;   // background lines are left out of the stats, so name them apart
   $('#feedmeta').textContent = $('#feedmeta').title = (filter ? nameFor(filter) + ' · ' : '') + (vis.length - nb).toLocaleString() + (vis.length - nb === 1 ? ' line' : ' lines') + (nb ? ` + ${nb.toLocaleString()} background` : '') + (query ? ' matching' : '');
-  if (!vis.length) { feed.innerHTML = `<div class="empty">${lines.length ? 'Nothing matches.' : 'Waiting for someone to speak…'}</div>`; return; }
+  if (!onlyAppend) feedStale = feedCut = false;
+  if (!vis.length) { feed.innerHTML = `<div class="empty">${lines.length ? 'Nothing matches.' : 'Waiting for someone to speak…'}</div>`; lastRenderedCount = 0; return; }
+  if (onlyAppend && feed.querySelector(':scope > .empty')) onlyAppend = false;   // the placeholder goes: draw it all
+  if (onlyAppend && feedCut) {       // reading far back, with the newest lines not drawn: nothing to add on screen
+    lineIdx = new Map(lines.map((r, i) => [r, i])); shownLines = lines;
+    const lb = $('#later'); if (lb) lb.textContent = laterText(vis.length - lastRenderedCount);
+    $('#jump').style.display = 'block'; return;
+  }
   const start = onlyAppend ? lastRenderedCount : 0;
+  const refocus = onlyAppend ? null : keepFocus(feed), reselect = onlyAppend ? null : keepSelection(feed);
   if (!onlyAppend) feed.innerHTML = '';
   const html = [];
   // keep the DOM light on long days: the last 600 lines, or from a little before
   // an older line someone asked to see
-  const ai = around ? vis.indexOf(around) : -1, ki = anchor ? vis.indexOf(anchor) : -1;
+  const ai = around ? vis.indexOf(around) : -1;
+  let ki = anchor ? vis.indexOf(anchor) : -1;
+  if (anchor && ki < 0) {                // the day was read again (a new copy of the same line), or that line was rewritten: the nearest in time
+    if (anchor.id) ki = vis.findIndex((r) => r.id === anchor.id);
+    if (ki < 0) ki = vis.findIndex((r) => r.t >= anchor.t);
+    if (ki >= 0) anchor = vis[ki];
+  }
   const from = ai >= 0 ? Math.max(0, Math.min(ai - 200, vis.length - FEED_MAX))
     : ki >= 0 ? Math.max(0, Math.min(ki - 200, vis.length - FEED_MAX))
     : Math.max(0, start, vis.length - FEED_MAX);
-  const slice = vis.slice(from);
+  // (reading back in a very long log, the far end is left out too, or every line since would be drawn)
+  const to = onlyAppend ? vis.length : Math.min(vis.length, from + FEED_SPAN);
+  if (to < vis.length) feedCut = true;
+  const slice = vis.slice(from, to);
   lineIdx = new Map(lines.map((r, i) => [r, i])); shownLines = lines;
   let prev = from > 0 ? vis[from - 1] : null;
   // a channel's log: a divider where each call starts
@@ -1364,11 +1389,22 @@ function renderFeed(onlyAppend = false, around = null) {
     }
     const cont = !newPart && prev && keyOf.get(prev) === k && r.t - prev.end < 15000;
     const dimBg = r.bg && bgMode() === 'dim';
-    html.push(`<div class="line${cont ? ' cont' : ''}${onlyAppend ? ' new' : ''}${dimBg ? ' bg' : ''}" data-t="${r.t}" data-li="${lineIdx.get(r)}"><div class="time">${fmtTime(r.t)}</div><div>${cont ? '' : `<span class="who${!SHARE && /^\d{15,22}$/.test(k) ? ' link' : ''}" data-k="${esc(k)}"${!SHARE && /^\d{15,22}$/.test(k) ? ` title="Open ${esc(nameFor(k))} in People"` : ''}><span class="swatch" style="background:${colorFor(k)}"></span>${esc(nameFor(k))}</span>`}<span class="text">${highlight(r.text)}</span>${dimBg ? '<span class="bgtag" title="Did not sound like this person: a video or someone else near their mic">background</span>' : ''}<span class="qa-slot"></span>${lineExtras(r)}</div></div>`);
+    html.push(`<div class="line${cont ? ' cont' : ''}${onlyAppend ? ' new' : ''}${dimBg ? ' bg' : ''}" data-t="${r.t}" data-li="${lineIdx.get(r)}"><div class="time">${fmtTime(r.t)}</div><div>${cont ? '' : `<span class="who${!SHARE && /^\d{15,22}$/.test(k) ? ' link' : ''}" data-k="${esc(k)}"${!SHARE && /^\d{15,22}$/.test(k) ? ` title="Open ${esc(nameFor(k))} in People" role="button" tabindex="-1"` : ''}><span class="swatch" style="background:${colorFor(k)}"></span>${esc(nameFor(k))}</span>`}<span class="text">${highlight(r.text)}</span>${dimBg ? '<span class="bgtag" title="Did not sound like this person: a video or someone else near their mic">background</span>' : ''}<span class="qa-slot"></span>${lineExtras(r)}</div></div>`);
     prev = r;
   }
+  if (feedCut) html.push(`<button class="iconbtn earlier" id="later">${laterText(vis.length - to)}</button>`);
   feed.insertAdjacentHTML('beforeend', html.join(''));
-  lastRenderedCount = vis.length;
+  lastRenderedCount = to;
+  const later = !onlyAppend && $('#later');
+  if (later) later.onclick = () => {     // the next stretch, and the line that was last stays where it was
+    const last = vis[to - 1], top = lineEl(lineIdx.get(last))?.getBoundingClientRect().top;
+    renderFeed(false, last);
+    const el = lineEl(lineIdx.get(last));
+    if (el && top != null) { feed.style.scrollBehavior = 'auto'; feed.scrollTop += el.getBoundingClientRect().top - top; feed.style.scrollBehavior = ''; }
+  };
+  // A long live call only ever appended: once well past the limit, draw it again from the
+  // last 600 lines (only while following the end, so nobody's reading place moves).
+  if (onlyAppend && feedFollow && feed.querySelectorAll(':scope > .line').length > FEED_MAX * 1.5) return renderFeed(false);
   const eb = !onlyAppend && $('#earlier');
   if (eb) eb.onclick = () => {           // 1000 more above, and the line that was first stays where it was
     const first = vis[from], top = lineEl(lineIdx.get(first))?.getBoundingClientRect().top;
@@ -1377,6 +1413,8 @@ function renderFeed(onlyAppend = false, around = null) {
     if (el && top != null) { feed.style.scrollBehavior = 'auto'; feed.scrollTop += el.getBoundingClientRect().top - top; feed.style.scrollBehavior = ''; }
   };
   paintQA();
+  roveNames(feed);
+  refocus?.(); reselect?.();
   if (ai >= 0) feedFollow = false;                           // went back to an older line
   else if (feedFollow) pinFeed();
   else if (onlyAppend) $('#jump').style.display = 'block';
@@ -1390,6 +1428,41 @@ function renderFeed(onlyAppend = false, around = null) {
 // ------------------------------------------------------------ questions and answers
 // A line ending in "?" may be a question (filler like "right?" never is); the
 // server decides which really are, and what answers them.
+// A button in the transcript that has the keyboard's focus gets it back after a redraw.
+const lineAgain = (feed, rec) => [...feed.querySelectorAll('.line')].find((x) => { const r = shownLines[+x.dataset.li]; return r && (r === rec || (r.id && r.id === rec.id)); });
+// Text selected in the transcript stays selected through a redraw, as long as its first and last line are still there.
+function keepSelection(feed) {
+  const s = getSelection();
+  if (!s || s.isCollapsed || !feed.contains(s.anchorNode) || !feed.contains(s.focusNode)) return null;
+  const end = (node, at) => {
+    const el = node.nodeType === 1 ? node : node.parentElement, line = el.closest('.line'), rec = line && shownLines[+line.dataset.li];
+    if (!rec) return null;
+    const words = el.closest('.text'), r = document.createRange();        // (counted within the words when it is in them: the name before them can come or go)
+    r.setStart(words || line, 0); r.setEnd(node, at);
+    return { rec, words: !!words, n: r.toString().length };
+  };
+  const a = end(s.anchorNode, s.anchorOffset), b = end(s.focusNode, s.focusOffset);
+  if (!a || !b) return null;
+  const find = ({ rec, words, n }) => {
+    const line = lineAgain(feed, rec), box = words ? line?.querySelector('.text') : line; if (!box) return null;
+    const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) { if (n <= t.length) return [t, n]; n -= t.length; }
+    return null;
+  };
+  return () => { const x = find(a), y = x && find(b); if (y) getSelection().setBaseAndExtent(...x, ...y); };
+}
+function keepFocus(feed) {
+  const a = document.activeElement;
+  if (!a || a === feed || !feed.contains(a)) return null;
+  if (a.id) return () => feed.querySelector('#' + CSS.escape(a.id))?.focus({ preventScroll: true });
+  const line = a.closest('.line'), rec = line && shownLines[+line.dataset.li], q = a.tagName + [...a.classList].map((c) => '.' + CSS.escape(c)).join('');
+  if (!rec) return null;
+  const nth = [...line.querySelectorAll(q)].indexOf(a);          // a line can both answer a question and have an answer
+  return () => {
+    const same = [...(lineAgain(feed, rec)?.querySelectorAll(q) || [])];
+    (same.find((b) => b.title === a.title) || same[nth])?.focus({ preventScroll: true });
+  };
+}
 const TAG_Q = /^(right|yeah|yes|no|huh|what|really|ok|okay|wait|sorry|eh|hm+|you know|isn't it|is it)\?$/i;
 let lineIdx = new Map(), shownLines = [], qa = { q: new Map(), a: new Map() };
 const qCache = new WeakMap();
@@ -1416,7 +1489,7 @@ async function fetchQA() {
   qaFetching = true;
   try {
     const one = new Set(partsOf(c).map((p) => p.ch)).size === 1;
-    const q = new URLSearchParams({ days: daysOf(c).join(','), from: c.start, to: isLiveCall(c) ? 0 : c.end, ch: one ? (c.ch || '') : '', parts: partsParam(c) });
+    const q = new URLSearchParams({ days: askDays(c), from: askFrom(c), to: isLiveCall(c) ? 0 : c.end, ch: one ? (c.ch || '') : '', parts: partsParam(c) });
     const r = await fetch('/api/qa?' + q).then((x) => x.json());
     qaInfo = r;
     let changed = false;
@@ -1428,7 +1501,7 @@ async function fetchQA() {
     else if (document.querySelector('#feed .qa.wait')) paintQA();
   } catch {} finally { qaFetching = false; }
 }
-setInterval(() => { if (serverSettings?.qaLinks !== false) fetchQA(); }, 8000);
+setInterval(() => { if (serverSettings?.qaLinks !== false && !document.hidden) fetchQA(); }, 8000);   // (not while the window is hidden)
 function qaLinks() {
   const m = qaMemo, on = serverSettings?.qaLinks !== false;
   if (m && m.lines === lines && m.len === lines.length && m.gen === qaGen && m.ver === qaVer && m.on === on && m.avail === qaInfo.available) return m.res;
@@ -1495,6 +1568,32 @@ $('#feed').addEventListener('click', (e) => {
   const w = e.target.closest('.line .who.link'); if (!w || SHARE || String(getSelection?.() || '')) return;
   openPeople(w.dataset.k);
 });
+// By keyboard: Tab reaches one name, the up and down arrows go from name to name, Enter opens the person.
+function roveNames(feed, to = null) {
+  const now = to || (feed.contains(document.activeElement) && feed.querySelector('.who.link[tabindex="0"]')) || [...feed.querySelectorAll('.who.link')].at(-1); if (!now) return;
+  for (const x of feed.querySelectorAll('.who.link[tabindex="0"]')) if (x !== now) x.tabIndex = -1;
+  now.tabIndex = 0;
+}
+// While a name has the focus the transcript stands still. Leaving from the newest one, it follows new lines again.
+let nameAtEnd = false, nameByKey = false;               // (by keyboard only: a mouse press on a name changes nothing here)
+$('#feed').addEventListener('focusin', (e) => {
+  if (!e.target.matches('.who.link')) return;
+  roveNames($('#feed'), e.target);
+  nameByKey = e.target.matches(':focus-visible');
+  if (feedFollow && nameByKey) { feedFollow = false; nameAtEnd = true; }
+});
+$('#feed').addEventListener('focusout', () => setTimeout(() => {              // (a redraw takes the focus for a moment and gives it back)
+  if (!nameAtEnd || document.activeElement?.matches('#feed .who.link')) return;
+  nameAtEnd = false; feedFollow = true; if (feedCut) renderFeed(); else roveNames($('#feed')); pinFeed(); $('#jump').style.display = 'none';
+}));
+$('#feed').addEventListener('keydown', (e) => {
+  if (!e.target.matches('.who.link') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPeople(e.target.dataset.k); return; }
+  const all = [...$('#feed').querySelectorAll('.who.link')], i = all.indexOf(e.target);
+  const to = { ArrowDown: all[i + 1], ArrowUp: all[i - 1], Home: all[0], End: all.at(-1) }[e.key];
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault(); feedFollow = false; nameAtEnd = !feedCut && (to || e.target) === all.at(-1); to?.focus();
+});
 $('#feed').addEventListener('click', (e) => {
   const b = e.target.closest('button.qa[data-go]'); if (!b) return;
   feedFollow = false;                 // going to a linked line, away from the newest
@@ -1507,7 +1606,7 @@ $('#feed').addEventListener('click', (e) => {
     el = lineEl(b.dataset.go);
   }
   if (!el) return;
-  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   el.classList.remove('go'); void el.offsetWidth; el.classList.add('go');
 });
 setInterval(() => { if ($('#feed .qa.wait')) paintQA(); }, 5000);
@@ -1523,11 +1622,13 @@ const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home
 document.addEventListener('keydown', (e) => { const f = $('#feed'); if (SCROLL_KEYS.has(e.key) && (f.matches(':hover') || f.contains(document.activeElement))) feedUserAt = Date.now(); });
 $('#feed').addEventListener('scroll', (e) => {
   const f = e.target, gap = f.scrollHeight - f.scrollTop - f.clientHeight;
-  if (Date.now() - feedUserAt < 1500) feedFollow = gap < 40;       // you're scrolling: follow only if you reached the bottom
+  if (feedCut) feedFollow = false;                                 // the bottom of this stretch isn't the newest line
+  else if (nameByKey && document.activeElement?.matches('#feed .who.link')) { feedFollow = false; nameAtEnd = gap < 40; }      // (still while a name there has the focus)
+  else if (Date.now() - feedUserAt < 1500) feedFollow = gap < 40;       // you're scrolling: follow only if you reached the bottom
   else if (gap < 40) feedFollow = true;
   if (feedFollow) $('#jump').style.display = 'none';
 });
-$('#jump').onclick = () => { feedFollow = true; pinFeed(); };
+$('#jump').onclick = () => { feedFollow = true; if (feedCut) renderFeed(); $('#feed').focus({ preventScroll: true }); pinFeed(); };      // (the button goes: focus stays in the transcript)
 { let pinQueued = false;
   // never pin while you're in the middle of scrolling (a smooth scroll fires its
   // first events near the bottom; pinning then would undo your scroll)
@@ -1575,18 +1676,44 @@ function renderKPIs(s) {
   $('#k-cross').textContent = s.n ? Math.round(100 * s.cross / s.n) + '%' : '–';
   $('#k-cross-s').textContent = s.n ? `${s.cross.toLocaleString()} ${s.cross === 1 ? 'line starts' : 'lines start'} over someone` : ' ';
 }
-const FEED_MAX = 600;
+const FEED_MAX = 600, FEED_SPAN = 2000;   // lines drawn while following, and at most while reading back
+const laterText = (n) => `Show later lines (${n.toLocaleString()} more)`;
+// feedStale: a rewrite changed lines already drawn and its redraw is still to come; feedCut: the newest lines aren't drawn
+var feedStale = false, feedCut = false;   // var: renderFeed may run before this line during start-up
+// At most one run per `ms` for a key, the last call always landing (a busy call sends a
+// line every second or two; redrawing every chart and the call list for each one is waste).
+const throttles = new Map();
+function throttle(key, ms, fn) {
+  const t = throttles.get(key) || { last: 0, timer: 0 }; throttles.set(key, t);
+  t.fn = fn;
+  if (t.timer) return;
+  const run = () => { t.timer = 0; t.last = Date.now(); t.fn(); };
+  const wait = t.last + ms - Date.now();
+  if (wait <= 0) run(); else t.timer = setTimeout(run, wait);
+}
 // set innerHTML only when it changed: the same HTML again would rebuild every node for nothing
-const setHTML = (el, html) => { if (!el || el._html === html) return false; el.innerHTML = html; el._html = html; return true; };
+// (what has keyboard focus inside it, marked data-fk, keeps it across the rebuild)
+const setHTML = (el, html) => {
+  if (!el || el._html === html) return false;
+  const fk = el.contains(document.activeElement) ? document.activeElement.dataset.fk : null;
+  el.innerHTML = html; el._html = html;
+  if (fk != null) el.querySelector(`[data-fk="${CSS.escape(fk)}"]`)?.focus({ preventScroll: true });
+  return true;
+};
+// names, words and legend entries work as buttons from the keyboard too
+document.addEventListener('keydown', (e) => {
+  if ((e.key !== 'Enter' && e.key !== ' ') || !e.target.matches?.('[role="button"][data-fk]')) return;
+  e.preventDefault(); e.target.click();
+});
 function renderBars(s) {
   const max = s.per[0]?.talk || 1, total = s.talk || 1;
   // everyone, however many: the list scrolls inside its panel when it's long
   const barsChanged = setHTML($('#bars'), s.per.map((p) => `
     <div class="bar-row${filter && filter !== p.k ? ' dim' : ''}${filter === p.k ? ' sel' : ''}" data-k="${esc(p.k)}" title="${esc(nameFor(p.k))}: ${p.words} words in ${p.lines} lines">
-      <span class="name"><span class="swatch" style="background:${colorFor(p.k)}"></span><span class="nm">${esc(nameFor(p.k))}</span></span>
+      <span class="name" role="button" tabindex="0" data-fk="n:${esc(p.k)}" aria-pressed="${filter === p.k}" aria-label="Show only ${esc(nameFor(p.k))}"><span class="swatch" style="background:${colorFor(p.k)}"></span><span class="nm">${esc(nameFor(p.k))}</span></span>
       <span class="track"><span class="fill" style="display:block;width:${(100 * p.talk / max).toFixed(1)}%;background:${colorFor(p.k)}"></span></span>
       <span class="num"><span class="dur">${fmtDur(p.talk)} · </span>${Math.round(100 * p.talk / total)}%</span>
-      <button class="read" data-read="${esc(p.k)}" aria-label="Personality read of ${esc(nameFor(p.k))}" title="${isUid(p.k) ? 'Open their personality read (all their calls)' : 'Read them from this call, by the local model'}"><span class="rl-long">Personality read</span><span class="rl-short" aria-hidden="true">Read</span></button>
+      <button class="read" data-fk="r:${esc(p.k)}" data-read="${esc(p.k)}" aria-label="Personality read of ${esc(nameFor(p.k))}" title="${isUid(p.k) ? 'Open their personality read (all their calls)' : 'Read them from this call, by the local model'}"><span class="rl-long">Personality read</span><span class="rl-short" aria-hidden="true">Read</span></button>
     </div>`).join('') || '<div class="empty" style="padding:8px">No one has spoken yet</div>');
   const tm = $('#talkmeta'), tmText = filter ? `Showing ${nameFor(filter)} · Show everyone` : 'click a name to filter';
   if (tm.textContent !== tmText) {   // rewritten only when it changes, so a focused "Show everyone" keeps focus through live updates
@@ -1663,10 +1790,10 @@ function renderActivity(s) {
     el.onmouseleave = hideTip;
   });
   if (setHTML($('#act-legend'), keys
-    .map((k) => `<span data-k="${esc(k)}" class="${filter && filter !== k ? 'dim' : ''}"><span class="swatch" style="background:${colorFor(k)}"></span>${esc(nameFor(k))}</span>`).join('')))
+    .map((k) => `<span data-k="${esc(k)}" data-fk="${esc(k)}" role="button" tabindex="0" aria-pressed="${filter === k}" aria-label="Show only ${esc(nameFor(k))}" class="${filter && filter !== k ? 'dim' : ''}"><span class="swatch" style="background:${colorFor(k)}"></span>${esc(nameFor(k))}</span>`).join('')))
   document.querySelectorAll('#act-legend span[data-k]').forEach((el) => { el.onclick = () => setFilter(el.dataset.k); });
 }
-document.querySelectorAll('#act-range button').forEach((b) => b.onclick = () => { range = +b.dataset.r; chartView.act = null; document.querySelectorAll('#act-range button').forEach((x) => x.classList.toggle('on', x === b)); renderActivity(stats()); });
+document.querySelectorAll('#act-range button').forEach((b) => b.onclick = () => { range = +b.dataset.r; chartView.act = null; document.querySelectorAll('#act-range button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); }); renderActivity(stats()); });
 
 // ------------------------------------------------------------ zoom and pan (Activity, Timeline)
 // Scroll sideways (or Shift + scroll) to move back and forward in time, scroll up
@@ -1781,7 +1908,7 @@ function renderTimeline(s) {
   const endT = tv ? tv.b : def.b, startT = tv ? tv.a : def.a, span = endT - startT;
   const recent = lines.filter((r) => r.end > startT && r.t < endT && own(r));
   const keys = [...new Set(recent.map((r) => keyOf.get(r)))].sort((a, b) => colorIndex.get(a) - colorIndex.get(b));
-  document.querySelectorAll('#tl-range button').forEach((b) => b.classList.toggle('on', !tv && +b.dataset.m === tlRange));
+  document.querySelectorAll('#tl-range button').forEach((b) => { const on = !tv && +b.dataset.m === tlRange; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
   const tm = $('#tl-meta'); if (tm) { tm.textContent = tv || narrowTl() ? '' : rangeName(tlRange) + ' · drag to zoom in'; tm.title = 'Drag across a stretch to zoom in · scroll to zoom · Shift+scroll to move · double-click to go back'; }
   // lanes: a sized panel (compact view) fits them to its slot, never below 16 px
   const sized = !!svg.closest('.card.grow');
@@ -1821,10 +1948,14 @@ function renderTimeline(s) {
   });
   // what each person said, as bars
   const bh = Math.max(8, lane - 8);
+  const drawn = [];       // per lane, the last bar: in a long log thousands of lines share each pixel
   recent.forEach((r, idx) => {
     const i = keys.indexOf(keyOf.get(r));
     const x0 = Math.max(padL, x(r.t)), x1 = Math.min(right, Math.max(x0 + 3, x(r.end) - 1));
     const dim = (filter && filter !== keyOf.get(r)) ? .25 : r.bg ? .45 : 1;
+    const was = drawn[i];
+    if (was && x0 - was.x0 < 1 && x1 - was.x1 < 1 && was.dim >= dim) return;   // under that bar already
+    drawn[i] = { x0, x1, dim };
     out += `<rect class="u" data-i="${idx}" x="${x0}" y="${padT + i * lane + (lane - bh) / 2}" width="${Math.max(3, x1 - x0)}" height="${bh}" rx="${Math.min(4, bh / 2)}" fill="${colorFor(keyOf.get(r))}" opacity="${dim}"/>`;
   });
   // questions: a curve from each question to its answer; a hollow mark on ones nobody answered
@@ -1853,7 +1984,7 @@ function renderTimeline(s) {
 const narrowTl = () => ($('#tl')?.clientWidth || 999) < 420;
 document.querySelectorAll('#tl-range button').forEach((b) => b.onclick = () => {
   tlRange = +b.dataset.m; chartView.tl = null;
-  try { localStorage.setItem('ct-tl-range', String(tlRange)); } catch {}
+  if (!SHARE) try { localStorage.setItem('ct-tl-range', String(tlRange)); } catch {}
   renderTimeline(stats());
 });
 
@@ -1881,8 +2012,8 @@ function renderWords() {
   const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, Math.max(16, Math.min(60, fit)));
   const max = top[0]?.[1] || 1;
   $('#wordmeta').textContent = filter ? `words ${nameFor(filter)} used most, minus filler` : 'words used most, minus filler';
-  if (setHTML($('#words'), top.map(([w, c]) => `<div class="word"><span class="w"><i style="transform:scaleX(${(c / max).toFixed(3)})"></i><b>${esc(w)}</b></span><span class="c">${c}</span></div>`).join('') || '<div class="empty" style="padding:8px">—</div>'))
-  document.querySelectorAll('.word').forEach((el) => el.onclick = () => { $('#q').value = el.querySelector('b').textContent; query = $('#q').value; renderFeed(); });
+  if (setHTML($('#words'), top.map(([w, c]) => `<div class="word" role="button" tabindex="0" data-fk="${esc(w)}" title="Find ${esc(w)} in the transcript" aria-label="Find ${esc(w)} in the transcript, said ${c} ${c === 1 ? 'time' : 'times'}"><span class="w"><i style="transform:scaleX(${(c / max).toFixed(3)})"></i><b>${esc(w)}</b></span><span class="c">${c}</span></div>`).join('') || '<div class="empty" style="padding:8px">—</div>'))
+  document.querySelectorAll('.word').forEach((el) => el.onclick = () => { $('#q').value = el.querySelector('b').textContent; query = $('#q').value; feedFollow = true; renderFeed(); });
 }
 
 // ------------------------------------------------------------ live state
@@ -1952,7 +2083,7 @@ function renderState() {
   const al = $('#audio-lost');
   al.hidden = !lost.length;
   if (lost.length) al.innerHTML = `<b>No call audio is coming through.</b> Discord can't decrypt the call in ${lost.map((a) => esc(a.label || 'your account')).join(', ')}'s window, so nothing is being transcribed. Leave the voice channel and join it again to fix it.`;
-  const ppl = [...st.people].sort((a, b) => (b.talking - a.talking) || (b.lastSeen - a.lastSeen));
+  const ppl = st.people.filter((p) => !SHARE_CH || p.ch === SHARE_CH).sort((a, b) => (b.talking - a.talking) || (b.lastSeen - a.lastSeen));
   for (const p of ppl) if (!/^user-\d{4}$/.test(p.name)) { latestName.set(p.user, p.name); names[p.user] = p.name; }
   $('#nowmeta').textContent = ppl.length ? `${ppl.filter((p) => p.talking).length} talking · ${ppl.length} heard recently` : '';
   const nowHtml = ppl.length ? ppl.map((p) => {
@@ -1973,7 +2104,7 @@ function renderState() {
 // (the 1 s state refresh, the 5 s personalities one), so a box is left alone
 // while a pointer is pressed in it; the next refresh catches up.
 let pressedIn = null;
-addEventListener('pointerdown', (e) => { pressedIn = e.target.closest?.('#now, #pers, #calls') || null; }, true);
+addEventListener('pointerdown', (e) => { pressedIn = e.target.closest?.('#now, #pers, #calls, #pop') || null; }, true);
 addEventListener('click', () => { pressedIn = null; }, true);   // before the button's own handler, which may re-render
 addEventListener('pointerup', () => setTimeout(() => { pressedIn = null; }), true);   // released elsewhere: no click
 addEventListener('pointercancel', () => { pressedIn = null; }, true);
@@ -2212,7 +2343,10 @@ function refreshPop() {
   if (!popFor) return;
   // the popover repaints every few seconds: keep focus on the same control
   const pop = $('#pop'), had = pop.contains(document.activeElement) ? [...pop.querySelectorAll(POP_FOCUSABLE)].indexOf(document.activeElement) : -2;
-  pop.innerHTML = popHtml(popFor); wirePop();
+  const h = popHtml(popFor);
+  if (h === pop.dataset.h && pop.innerHTML) return;          // nothing changed: leave it (a click on it isn't lost)
+  if (pressing(pop)) return;                                  // a click is under way: the next refresh catches up
+  pop.innerHTML = h; pop.dataset.h = h; wirePop();
   if (had > -2) { const f = [...pop.querySelectorAll(POP_FOCUSABLE)]; (f[Math.min(Math.max(had, 0), f.length - 1)] || pop).focus({ preventScroll: true }); }
 }
 function closePop() {
@@ -2318,10 +2452,16 @@ const FORMATS = [
 ];
 const speakerOf = (r) => (r.user && names[r.user]) || bySuffix(r.speaker);
 const iso = (t) => new Date(t).toISOString();
+const oneLine = (s) => String(s ?? '').replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ');        // a line break would start a new subtitle or entry
+const fileDay = (d) => new Date(d + 'T12:00').toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });   // (a file outlives "Today")
 const hms = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const srtTime = (ms) => { ms = Math.max(0, Math.round(ms)); const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60; return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')},${String(ms % 1000).padStart(3,'0')}`; };
-const csvCell = (v) => /[",\n]/.test(String(v ?? '')) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v ?? '');
-const slug = (x) => String(x || '').normalize('NFKD').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').slice(0, 40) || 'call';
+// A spreadsheet runs a cell that starts with = + - @ as a formula, even quoted; a
+// nickname like =HYPERLINK(…) must stay text. Quotes, commas and line breaks are quoted.
+const csvCell = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+// letters of any script stay; accents come off Latin ones, as before (and the invisible marks that go with emoji)
+const fileWords = (x, keep = '') => [...String(x || '').normalize('NFKD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC').replace(/[\uFE00-\uFE0F\u20E3]/g, '')].filter((c) => /[\p{L}\p{M}\p{N}_\- ]/u.test(c) || keep.includes(c)).join('');
+const slug = (x) => [...fileWords(x).trim().replace(/\s+/g, '-')].slice(0, 40).join('') || 'call';
 // sections: [{call, lines}]
 function render(fmt, sections, title) {
   const all = sections.flatMap((x) => x.lines.map((r) => ({ r, c: x.call })));
@@ -2329,34 +2469,44 @@ function render(fmt, sections, title) {
     server: c.guildName || null, channel: chTitle(c), day: c.day, start: iso(c.start), end: iso(c.end),
     lines: ls.map((r) => ({ start: iso(r.t), end: iso(r.end), speaker: speakerOf(r), text: r.text })),
   })), null, 2);
-  if (fmt === 'csv') return 'start,end,speaker,text,server,channel\n' + all.map(({ r, c }) => [iso(r.t), iso(r.end), speakerOf(r), r.text, c.guildName || '', chTitle(c)].map(csvCell).join(',')).join('\n') + '\n';
+  if (fmt === 'csv') return '\ufeff' + 'start,end,speaker,text,server,channel\n'   // (the mark tells Excel it's UTF-8, so names with accents read right)
+     + all.map(({ r, c }) => [iso(r.t), iso(r.end), speakerOf(r), r.text, c.guildName || '', chTitle(c)].map(csvCell).join(',')).join('\n') + '\n';
   if (fmt === 'srt') {
     const t0 = all[0]?.r.t || 0;
-    return all.map(({ r }, i) => `${i + 1}\n${srtTime(r.t - t0)} --> ${srtTime(Math.max(r.end, r.t + 800) - t0)}\n${speakerOf(r)}: ${r.text}\n`).join('\n');
+    return all.map(({ r }, i) => `${i + 1}\n${srtTime(r.t - t0)} --> ${srtTime(Math.max(r.end, r.t + 800) - t0)}\n${oneLine(speakerOf(r))}: ${oneLine(r.text)}\n`).join('\n');
   }
   const out = [];
   if (fmt === 'md') out.push(`# ${title}`, '');
   for (const { call: c, lines: ls } of sections) {
-    const people = [...new Set(ls.map(speakerOf))];
-    const head = `${chTitle(c)}${c.guildName ? ' · ' + c.guildName : ''} · ${dayLabel(c.day)} ${fmtHM(c.start)} to ${fmtHM(c.end)} (${fmtDur((c.end - c.start) / 1000)})`;
+    const people = [...new Set(ls.map(speakerOf))].map(oneLine);
+    const head = `${chTitle(c)}${c.guildName ? ' · ' + c.guildName : ''} · ${fileDay(c.day)} ${fmtHM(c.start)} to ${fmtHM(c.end)} (${fmtDur((c.end - c.start) / 1000)})`;
     if (fmt === 'md') {
       out.push(sections.length > 1 ? `## ${head}` : `_${head}_`, '', `**People:** ${people.join(', ')}`, '');
-      for (const r of ls) out.push(`**[${hms(r.t)}] ${speakerOf(r)}:** ${r.text}`, '');
+      for (const r of ls) out.push(`**[${hms(r.t)}] ${oneLine(speakerOf(r))}:** ${oneLine(r.text)}`, '');
     } else {
       out.push(head, 'People: ' + people.join(', '), '');
-      for (const r of ls) out.push(`[${hms(r.t)}] ${speakerOf(r)}: ${r.text}`);
+      for (const r of ls) out.push(`[${hms(r.t)}] ${oneLine(speakerOf(r))}: ${oneLine(r.text)}`);
       out.push('');
     }
   }
   return out.join('\n');
 }
-async function exportCalls(group, fmt) {
+// The lines to save or copy, oldest call first; null (and it says so) if a day couldn't be read:
+// a file with a day missing looks complete.
+async function callSections(group) {
   const sections = [];
-  for (const c of group.calls) sections.push({ call: c, lines: linesOf(c, await loadCallRecs(c)).filter(own) });   // background voices only with "Show normally"
-  sections.sort((a, b) => a.call.start - b.call.start);
+  for (const c of group.calls) {
+    const recs = await loadCallRecs(c);
+    if (daysOf(c).some((d) => !dayCache.has(d))) { toast('Could not read all of the lines, so nothing was saved or copied. Try again in a moment.'); return null; }
+    sections.push({ call: c, lines: linesOf(c, recs).filter(own) });   // background voices only with "Show normally"
+  }
+  return sections.sort((a, b) => a.call.start - b.call.start);
+}
+async function exportCalls(group, fmt) {
+  const sections = await callSections(group); if (!sections) return;
   const [ext, , , mime] = FORMATS.find((f) => f[0] === fmt);
-  const first = sections[0]?.call;
-  const name = `${slug(group.label)}-${first ? first.day : today()}.${ext}`;
+  const first = sections[0]?.call.day || today(), last = sections.map((s) => lastDay(s.call)).sort().at(-1) || first;
+  const name = `${slug(group.label)}-${first}${last > first ? '-to-' + last : ''}.${ext}`;
   saveFile(name, render(fmt, sections, group.label), mime);
 }
 // The one dialog box (#modal). openModal shows it, moves focus in, keeps Tab inside,
@@ -2421,9 +2571,7 @@ function chooseFormat(group) {
 }
 // "Copy as text" in the export dialog: the same text as the Plain text file, on the clipboard
 async function copyCalls(group) {
-  const sections = [];
-  for (const c of group.calls) sections.push({ call: c, lines: linesOf(c, await loadCallRecs(c)).filter(own) });
-  sections.sort((a, b) => a.call.start - b.call.start);
+  const sections = await callSections(group); if (!sections) return;
   const text = render('txt', sections, group.label);
   let ok = true;
   try { await navigator.clipboard.writeText(text); }
@@ -2458,14 +2606,15 @@ const initialsOf = (n) => ([...String(n).normalize('NFKC').replace(/[^\p{L}\p{N}
 // state is remembered per viewer, and the live call's groups always open.
 let closedGroups = new Set();
 try { closedGroups = new Set(JSON.parse(localStorage.getItem('ct-closed') || '[]')); } catch {}
-const saveClosed = () => { try { localStorage.setItem('ct-closed', JSON.stringify([...closedGroups])); } catch {} };
+const saveClosed = () => { if (!SHARE) try { localStorage.setItem('ct-closed', JSON.stringify([...closedGroups])); } catch {} };
 const srvKey = (c) => c.guild ? 'g:' + c.guild : c.guildName ? 'gn:' + c.guildName : c.chName === 'Private call' ? 'dm' : 'unknown';
 const srvName = (c) => c.guildName || (c.chName === 'Private call' ? 'Direct calls' : 'Before channel tracking');
 const chKey = (c) => srvKey(c) + '|' + (c.ch || c.chName || '?');
 // One log per voice channel: the calls in a channel (by its name within the server, since Discord
 // recreates temporary channels under the same name) become the parts of one entry, oldest first.
+// Direct calls are all named "Private call", so those go by Discord's id: two people's calls aren't one log.
 // The parts are the calls' own part objects, so a live line that stretches a call stretches its channel.
-const chGroup = (c) => (c.srvKey || srvKey(c)) + '|' + chTitle(c) + (c.archived ? '|archived' : '');
+const chGroup = (c) => (c.srvKey || srvKey(c)) + '|' + chTitle(c) + ((c.srvKey || srvKey(c)) === 'dm' ? '|' + (c.ch || '') : '') + (c.archived ? '|archived' : '');
 let channels = [];
 function rebuildChannels() {
   const m = new Map();
@@ -2493,9 +2642,11 @@ const bySuffix = (p) => { const m = /^user-(\d{4})$/.exec(p); if (!m) return p; 
 function channelRow(ch, cur, srv) {
   const lv = isLiveCall(ch), n = ch.calls.length, last = ch.parts.at(-1);
   const ppl = [...new Set(ch.people.map(bySuffix))];
+  // direct calls are all called "Private call": say whose
+  const title = chTitle(ch) + (ch.srvKey === 'dm' && ppl.length ? ` · ${ppl.slice(0, 3).join(', ')}${ppl.length > 3 ? '…' : ''}` : '');
   const when = lv ? 'Live now' : `Last call ${dayLabel(last.day).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())} ${fmtHM(last.start)}`;
-  return `<button class="call${ch === cur ? ' on' : ''}" data-id="${esc(ch.id)}" data-kind="channel" data-key="${esc(ch.id)}" data-label="${esc(chTitle(ch) + ' · ' + srv)}" data-arch="${esc(ch.archived || '')}" title="${esc(ppl.slice(0, 12).join(', ') + (ppl.length > 12 ? ` and ${ppl.length - 12} more` : ''))}">
-          <div class="t1">${CH_ICON}<span class="ch">${esc(chTitle(ch))}</span>${lv ? '<span class="badge">LIVE</span>' : ''}<span class="more" role="button" tabindex="0" aria-haspopup="menu" aria-label="Channel options" title="Save as file, archive, delete…">⋯</span></div>
+  return `<button class="call${ch === cur ? ' on' : ''}"${ch === cur ? ' aria-current="true"' : ''} data-id="${esc(ch.id)}" data-kind="channel" data-key="${esc(ch.id)}" data-label="${esc(title + ' · ' + srv)}" data-arch="${esc(ch.archived || '')}" title="${esc(ppl.slice(0, 12).join(', ') + (ppl.length > 12 ? ` and ${ppl.length - 12} more` : ''))}">
+          <div class="t1">${CH_ICON}<span class="ch">${esc(title)}</span>${lv ? '<span class="badge">LIVE</span>' : ''}<span class="more" role="button" tabindex="0" aria-haspopup="menu" aria-label="Channel options" title="Save as file, archive, delete…">⋯</span></div>
           <div class="t2">${esc(when)} · ${n} ${n === 1 ? 'call' : 'calls'}</div>
           <div class="t3"><span class="t3n">${ppl.length} ${ppl.length === 1 ? 'person' : 'people'} · ${ch.words.toLocaleString()} ${ch.words === 1 ? 'word' : 'words'}</span></div>
         </button>`;
@@ -2616,18 +2767,20 @@ function tree(list, cur, prefix) {
 function renderCalls() {
   const box = $('#calls');
   if (hq.length >= 2) return;                      // search results own the list
+  if (pressing(box)) { voiceRedraw = true; return; }   // a click is under way: rebuilding now would lose it (redrawn on the next update)
   const active = channels.filter((c) => !c.archived), archived = channels.filter((c) => c.archived);
   const cur = currentCall();
   let html = !calls.length ? '<div class="empty">No calls yet.<br>Join a voice channel in Discord.</div>' + tree([], null, '')
     : active.length ? tree(active, cur, '') : '<div class="empty" style="padding:16px 8px">No calls (everything is archived)</div>' + tree([], cur, '');
   if (archived.length) {
-    html += `<button class="archhead${archOpen ? '' : ' closed'}" id="archhead"><span class="chev">▾</span>Archived<span class="ct" style="margin-left:auto">${archived.length} ${archived.length === 1 ? 'channel' : 'channels'}</span></button>`;
+    html += `<button class="archhead${archOpen ? '' : ' closed'}" id="archhead" data-arch="1" aria-expanded="${archOpen}"><span class="chev">▾</span>Archived<span class="ct" style="margin-left:auto">${archived.length} ${archived.length === 1 ? 'channel' : 'channels'}</span></button>`;
     if (archOpen) html += `<div class="archived-tree">${tree(archived, cur, 'a/')}</div>`;
   }
   // a rebuild keeps keyboard focus on the same row or name
   const fe = box.contains(document.activeElement) ? document.activeElement : null;
-  const fk = fe && ['g', 'id', 'fold', 'vp', 'vmore', 'vchs', 'vcall'].find((k) => fe.dataset[k] != null);
-  const fsel = fk ? `[data-${fk}="${CSS.escape(fe.dataset[fk])}"]` : null;
+  const fk = fe && ['g', 'id', 'fold', 'vp', 'vmore', 'vchs', 'vcall', 'arch'].find((k) => fe.dataset[k] != null);
+  const row = fe?.classList.contains('more') ? fe.closest('.call') : null;      // a row's ⋯ button
+  const fsel = fk ? `[data-${fk}="${CSS.escape(fe.dataset[fk])}"]` : row ? `.call[data-id="${CSS.escape(row.dataset.id)}"] .more` : null;
   box.innerHTML = html;
   if (fsel) box.querySelector(fsel)?.focus({ preventScroll: true });
   box.querySelectorAll('button.vpn[data-vp]').forEach((el) => el.onclick = () => openPeople(el.dataset.vp));
@@ -2789,8 +2942,9 @@ async function renderPeoplePage(focusId) {
       <div class="pd-said"><div class="pd-lines-h"><h3>Everything they said</h3><input type="search" id="plq" placeholder="Search their lines" aria-label="Search their lines"></div>
       <div class="plines" tabindex="0" role="group" aria-label="Everything they said. Use the up and down arrows to move through the lines."><div class="pwait"><span class="s"></span>Loading their lines…</div></div></div>`;
     det.querySelector('[data-a="save"]').onclick = async () => {
-      const md = await fetch('/api/person?format=md&id=' + encodeURIComponent(id)).then((r) => r.text());
-      saveFile(`${(p.username || p.name).replace(/[^\w.-]+/g, '_')}.md`, md, 'text/markdown');
+      const md = await fetch('/api/person?format=md&id=' + encodeURIComponent(id)).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+      if (md == null) return toast('Could not read their lines, so nothing was saved. Try again in a moment.');
+      saveFile(`${fileWords(p.username || p.name, '.').trim().replace(/\s+/g, '_') || 'person'}.md`, md, 'text/markdown');
     };
     if (reads) readSection(det.querySelector('.pd-read'), id, p);
     else peopleReadRepaint = null;
@@ -2953,7 +3107,9 @@ $('#calls').addEventListener('contextmenu', (e) => {
   // a channel row is every Discord channel of that name in the server: act on each of them
   const chObj = kind === 'channel' ? channels.find((x) => x.id === key) : null;
   const keys = chObj ? chObj.chKeys : [key];
-  const each = (f) => Promise.all(keys.map((k2) => api(f(encodeURIComponent(k2)))));
+  // (a refused or failed request throws, so nothing says "archived" or "deleted" when it wasn't)
+  const must = (path) => api(path).then((r) => { if (!r || r.error) throw new Error(r?.error || 'no answer'); return r; });
+  const each = (f) => Promise.all(keys.map((k2) => must(f(encodeURIComponent(k2)))));
   // the first item gets focus, so it is the harmless one; Archive and Delete sit apart at the end
   const items = [['export', `Save ${what} as file…`]];
   if (kind === 'call') {
@@ -2984,11 +3140,26 @@ $('#calls').addEventListener('contextmenu', (e) => {
     else if (ev.key === 'End') { ev.preventDefault(); bs.at(-1).focus(); }
     else if (ev.key === 'Tab') { ev.preventDefault(); closeCtx(); }
   };
-  m.querySelectorAll('button').forEach((b) => b.onclick = async () => {
+  m.querySelectorAll('button').forEach((b) => b.onclick = async (ev) => {
     closeCtx();
-    const a = b.dataset.a;
+    const a = b.dataset.a, keyed = ev.detail === 0;                // (chosen with the keyboard)
+    const rows = () => [...$('#calls').querySelectorAll('.call')], at = rows().indexOf(sameRow(el)?.closest?.('.call'));
+    // The row it was on is gone: the one now in its place gets the focus, not the top of the page.
+    land = () => { if (document.activeElement === document.body && curView === 'calls') (rows()[Math.min(Math.max(at, 0), rows().length - 1)] || $('#hq')).focus({ preventScroll: true }); };
+    try { await act(a, keyed); land(); }
+    catch (e) {
+      console.error(e);
+      const verb = { archive: 'archive', unarchive: 'unarchive', unmerge: 'split', delete: 'delete' }[a];
+      toast(verb ? `Could not ${verb} this ${what}. Is Earshot still running?` : 'That didn\'t work. Try again.');
+      const open = new Set(currentCall() ? daysOf(currentCall()) : []);
+      for (const d of [...dayCache.keys()]) if (!open.has(d)) dayCache.delete(d);      // (part of it may have gone through; what is on screen stays until it is read again)
+      await reloadNow(); land();
+    }
+  });
+  let land = () => {};
+  const act = async (a, keyed) => {
     if (a === 'merge') { mergeSel.add(key); renderMergeBar(); renderCalls(); if (mergeSel.size < 2) toast('Now click the other calls to merge with it, then press Merge.'); return; }
-    if (a === 'unmerge') { await api('/api/unmerge?id=' + encodeURIComponent(key)); dayCache.clear(); }
+    if (a === 'unmerge') { await must('/api/unmerge?id=' + encodeURIComponent(key)); dayCache.clear(); }
     if (a === 'export') {
       const group = chObj ? chObj.calls : calls.filter((c) => kind === 'call' ? c.id === key : (c.srvKey || srvKey(c)) === key);
       return chooseFormat({ label, calls: group });
@@ -2996,13 +3167,13 @@ $('#calls').addEventListener('contextmenu', (e) => {
     if (a === 'archive') {
       await each((k2) => `/api/archive?kind=${kind}&key=${k2}&on=1`);
       toastUndo(`${what[0].toUpperCase() + what.slice(1)} archived`, async () => {
-        await each((k2) => `/api/archive?kind=${kind}&key=${k2}&on=0`);
-        await loadCalls(); await showCall(true);
-      });
+        try { await each((k2) => `/api/archive?kind=${kind}&key=${k2}&on=0`); } catch { toast(`Could not unarchive this ${what}. Is Earshot still running?`); }
+        await reloadNow(); land();
+      }, { focus: keyed, after: () => land() });
     }
     if (a === 'unarchive') {
       for (const ak of new Set(chObj ? chObj.calls.map((c) => c.archived).filter(Boolean) : [arch])) {
-        const [k2, ...rest] = ak.split(':'); await api(`/api/archive?kind=${k2}&key=${encodeURIComponent(rest.join(':'))}&on=0`);
+        const [k2, ...rest] = ak.split(':'); await must(`/api/archive?kind=${k2}&key=${encodeURIComponent(rest.join(':'))}&on=0`);
       }
     }
     if (a === 'delete') {
@@ -3016,20 +3187,32 @@ $('#calls').addEventListener('contextmenu', (e) => {
       await each((k2) => `/api/delete?kind=${kind}&key=${k2}`);
       dayCache.clear();
     }
-    await loadCalls(); await showCall(true);
-  });
+    await reloadNow();
+  };
 });
 document.addEventListener('click', (e) => { if (!$('#ctx').contains(e.target)) closeCtx(); });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtx(); });
 addEventListener('blur', closeCtx);
 // a toast with an Undo button (stays a little longer than a plain one)
-function toastUndo(msg, undo) {
-  let t = $('#toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
-  t.innerHTML = `<span role="status">${esc(msg)}</span><button class="undo">Undo</button>`;
+function toastBox(msg) {
+  let t = $('#toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+  $('#said').textContent = ''; setTimeout(() => { $('#said').textContent = msg; }, 50);     // read out by a screen reader (the same message twice too)
+  return t;
+}
+// `focus`: it was done with the keyboard, so Undo gets the focus. It stays while it has the focus or the
+// pointer; `after` puts the focus somewhere useful when it goes.
+function toastUndo(msg, undo, { focus = false, after = null } = {}) {
+  const t = toastBox(msg);
+  t.innerHTML = `<span>${esc(msg)}</span><button class="undo">Undo</button>`;
   t.style.display = 'block'; clearTimeout(toastTimer);
-  const hide = () => { t.style.display = 'none'; };
-  t.querySelector('.undo').onclick = async () => { hide(); clearTimeout(toastTimer); await undo(); };
-  toastTimer = setTimeout(hide, 7000);
+  const btn = t.querySelector('.undo');
+  const hide = () => { const had = t.contains(document.activeElement); clearTimeout(toastTimer); t.style.display = 'none'; if (had) { document.activeElement.blur(); after?.(); } };
+  const wait = () => { clearTimeout(toastTimer); toastTimer = setTimeout(() => (btn.isConnected && (document.activeElement === btn || t.matches(':hover')) ? wait() : hide()), 7000); };
+  btn.onclick = async () => { hide(); await undo(); };
+  btn.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hide(); } };
+  if (focus && (document.activeElement === document.body || document.activeElement.closest('#calls'))) btn.focus({ preventScroll: true });      // (not while you type somewhere meanwhile)
+  wait();
 }
 // ------------------------------------------------------------ layout: panels you can move, size and hide
 // Each panel is a card with data-panel="<id>". A layout is a list of columns,
@@ -3124,6 +3307,7 @@ function saveLayout() { if (!SHARE) try { localStorage.setItem('ct-layout-' + la
 // the shared window follows layout and spotlight changes made in the dashboard
 addEventListener('storage', (e) => {
   if (SHARE && e.key === 'ct-layout-share') applyLayout();
+  if (e.key === 'ct-settings-changed') loadServerSettings().then(() => loadPeople()).then(() => { renderAll(); renderCalls(); });   // changed in another window: names, background voices
 });
 function panelShown(id) { return !!curLayout && panels.has(id) && curLayout.cols.some((c) => c.panels.some((p) => p.id === id)); }
 function applyLayout() {
@@ -3152,7 +3336,24 @@ function applyLayout() {
   requestAnimationFrame(() => { const s = stats(); renderActivity(s); renderTimeline(s); if (panelShown('persona')) renderPers(); renderSpotlight(); });
   emit('layout', curLayout);
 }
-function changeLayout(fn) { fn(curLayout); saveLayout(); applyLayout(); }
+function changeLayout(fn) { const back = layoutFocus(); fn(curLayout); saveLayout(); applyLayout(); back?.(); }
+// Every change draws the editor's controls again: the one in use keeps the focus.
+function layoutFocus() {
+  const a = document.activeElement, bar = a?.closest?.('#layout-bar'), pn = a?.closest?.('.pctl'), col = a?.closest?.('.lcol-head');
+  if (!bar && !pn && !col) return null;
+  const id = pn?.closest('[data-panel]').dataset.panel, what = a.dataset.l || a.dataset.p, ci = col?.closest('.lcol').dataset.col;
+  return () => (bar ? $(`#layout-bar [data-l="${what}"]`)
+    : pn ? document.querySelector(`#layout [data-panel="${CSS.escape(id)}"] .pctl [data-p="${what}"]:not(:disabled)`) || document.querySelector(`#layout [data-panel="${CSS.escape(id)}"] .pctl button:not(:disabled)`) || $('#layout-bar [data-l="add"]')
+    : document.querySelector(`#layout .lcol[data-col="${ci}"] .lcol-head select`))?.focus({ preventScroll: true });
+}
+// By keyboard: one place up or down in its column (past panels that aren't loaded now), or to the end of the next one.
+function movePanel(L, id, to) {
+  const from = L.cols.findIndex((c) => c.panels.some((p) => p.id === id)), list = L.cols[from]?.panels; if (!list) return;
+  const step = to === 'up' || to === 'left' ? -1 : 1, i = list.findIndex((p) => p.id === id); let j = i + step;
+  if (to === 'left' || to === 'right') { if (L.cols[from + step]) L.cols[from + step].panels.push(...list.splice(i, 1)); return; }
+  while (list[j] && !panels.has(list[j].id)) j += step;
+  if (list[j]) list.splice(j, 0, ...list.splice(i, 1));
+}
 function removePanel(id) { curLayout.cols.forEach((c) => { c.panels = c.panels.filter((p) => p.id !== id); }); }
 
 // ---- the editor (Customize)
@@ -3163,9 +3364,9 @@ function decorateLayout() {
   const hidden = [...panels.keys()].filter((id) => !panelShown(id) && !((SHARE || editingShare) && PRIVATE_PANELS.has(id)));
   bar.innerHTML = `<select data-l="which" aria-label="Which screen to arrange"><option value="mine" ${editingShare ? '' : 'selected'}>Arranging this window</option><option value="share" ${editingShare ? 'selected' : ''}>Arranging the shared view</option></select>
     ${((h) => `<span class="lb-hint" title="${h}">${h}</span>`)(editingShare ? 'What others see when you share Earshot in a call. An open shared view changes as you edit.' : 'Drag a panel by its title to move it. Normal and compact view each keep their own layout.')}
-    <label>Columns <button data-l="col-">−</button><span>${curLayout.cols.length}</span><button data-l="col+">+</button></label>
+    <label>Columns <button data-l="col-" aria-label="Remove a column" title="Remove a column">−</button><span>${curLayout.cols.length}</span><button data-l="col+" aria-label="Add a column" title="Add a column">+</button></label>
     <label><input type="checkbox" data-l="kpis" ${curLayout.kpis !== false ? 'checked' : ''}> Stats strip</label>
-    <select data-l="add"><option value="">Add a panel…</option>${hidden.filter((id) => !id.startsWith('spot:')).map((id) => `<option value="${esc(id)}">${esc(panels.get(id).title || id)}</option>`).join('')}
+    <select data-l="add" aria-label="Add a panel"><option value="">Add a panel…</option>${hidden.filter((id) => !id.startsWith('spot:')).map((id) => `<option value="${esc(id)}">${esc(panels.get(id).title || id)}</option>`).join('')}
       ${serverSettings?.personality === false ? '' : `<optgroup label="Personality read of…">${spotPeople().filter((k) => !panelShown('spot:' + k)).map((k) => `<option value="spot:${esc(k)}">${esc(nameFor(k))}</option>`).join('')}</optgroup>`}</select>
     <span class="lb-end"><button data-l="reset">Reset</button><button data-l="done" class="primary">Done</button></span>`;
   bar.querySelector('[data-l="col-"]').onclick = () => changeLayout((L) => {
@@ -3173,25 +3374,29 @@ function decorateLayout() {
   bar.querySelector('[data-l="col+"]').onclick = () => changeLayout((L) => { if (L.cols.length < 4) L.cols.push({ w: 1, panels: [] }); });
   bar.querySelector('[data-l="kpis"]').onchange = (e) => changeLayout((L) => { L.kpis = e.target.checked; });
   bar.querySelector('[data-l="add"]').onchange = (e) => { const id = e.target.value; if (id) changeLayout((L) => L.cols[L.cols.length - 1].panels.push(P(id, id.startsWith('spot:') ? 1 : 0))); };
-  bar.querySelector('[data-l="reset"]').onclick = () => { try { localStorage.removeItem('ct-layout-' + layoutMode()); } catch {} applyLayout(); };
-  bar.querySelector('[data-l="done"]').onclick = () => setEditing(false);
-  bar.querySelector('[data-l="which"]').onchange = (e) => setEditShare(e.target.value === 'share');
+  bar.querySelector('[data-l="reset"]').onclick = () => { try { localStorage.removeItem('ct-layout-' + layoutMode()); } catch {} const back = layoutFocus(); applyLayout(); back?.(); };
+  bar.querySelector('[data-l="done"]').onclick = () => { setEditing(false); $('#customize').focus({ preventScroll: true }); };
+  bar.querySelector('[data-l="which"]').onchange = (e) => { const back = layoutFocus(); setEditShare(e.target.value === 'share'); back?.(); };
   document.querySelectorAll('#layout .lcol').forEach((col) => {
     const ci = +col.dataset.col, c = curLayout.cols[ci];
     const head = document.createElement('div'); head.className = 'lcol-head';
-    head.innerHTML = `Width <select>${[0.5, 0.62, 0.8, 1, 1.25, 1.5, 2].map((w) => `<option ${Math.abs(w - c.w) < 0.01 ? 'selected' : ''} value="${w}">${w}×</option>`).join('')}</select>${c.panels.length ? '' : '<span class="lb-hint">Drop panels here</span>'}`;
+    head.innerHTML = `Width <select aria-label="Column width">${[0.5, 0.62, 0.8, 1, 1.25, 1.5, 2].map((w) => `<option ${Math.abs(w - c.w) < 0.01 ? 'selected' : ''} value="${w}">${w}×</option>`).join('')}</select>${c.panels.length ? '' : '<span class="lb-hint">Drop panels here</span>'}`;
     head.querySelector('select').onchange = (e) => changeLayout((L) => { L.cols[ci].w = +e.target.value; });
     col.prepend(head);
   });
   for (const [id, pn] of panels) {
     if (!panelShown(id)) continue;
     const pp = curLayout.cols.flatMap((c) => c.panels).find((p) => p.id === id);
+    const ci = curLayout.cols.findIndex((c) => c.panels.includes(pp)), near = curLayout.cols[ci].panels.filter((p) => panels.has(p.id)), at = near.indexOf(pp), name = esc(pn.title || id);
+    const can = { up: at > 0, down: at < near.length - 1, left: ci > 0, right: ci < curLayout.cols.length - 1 };
     const ctl = document.createElement('div'); ctl.className = 'pctl';
     ctl.innerHTML = `<span class="grip" title="Drag to move">⠿ ${esc(pn.title || id)}</span>
-      <select title="Height">${[[0, 'Fit content'], [1, 'Fill: small'], [2, 'Fill: medium'], [3, 'Fill: large']].map(([v, t]) => `<option value="${v}" ${v === (pp.grow || 0) ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      <button title="Hide this panel">Hide</button>`;
-    ctl.querySelector('select').onchange = (e) => changeLayout((L) => { L.cols.flatMap((c) => c.panels).find((p) => p.id === id).grow = +e.target.value; });
-    ctl.querySelector('button').onclick = () => changeLayout(() => removePanel(id));
+      <span class="moves">${[['up', '↑', 'up'], ['down', '↓', 'down'], ['left', '←', 'to the column on the left'], ['right', '→', 'to the column on the right']].map(([to, t, where]) => `<button data-p="${to}" title="Move ${where}" aria-label="Move ${name} ${where}" ${can[to] ? '' : 'disabled'}>${t}</button>`).join('')}</span>
+      <select data-p="height" title="Height" aria-label="Height of ${esc(pn.title || id)}">${[[0, 'Fit content'], [1, 'Fill: small'], [2, 'Fill: medium'], [3, 'Fill: large']].map(([v, t]) => `<option value="${v}" ${v === (pp.grow || 0) ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <button data-p="hide" title="Hide this panel" aria-label="Hide ${esc(pn.title || id)}">Hide</button>`;
+    for (const b of ctl.querySelectorAll('.moves button')) b.onclick = () => changeLayout((L) => movePanel(L, id, b.dataset.p));
+    ctl.querySelector('[data-p="height"]').onchange = (e) => changeLayout((L) => { L.cols.flatMap((c) => c.panels).find((p) => p.id === id).grow = +e.target.value; });
+    ctl.querySelector('[data-p="hide"]').onclick = () => changeLayout(() => removePanel(id));
     pn.el.prepend(ctl);
     pn.el.draggable = true;
   }
@@ -3237,7 +3442,7 @@ function setEditing(on) {
   if (!on && editingShare) setEditShare(false);
   editing = !!on && !SHARE;
   document.body.classList.toggle('editing', editing);
-  $('#customize').classList.toggle('on', editing);
+  $('#customize').classList.toggle('on', editing); $('#customize').setAttribute('aria-pressed', editing);
   if (!editing) { document.querySelectorAll('.pctl, .lcol-head, #layout-bar').forEach((x) => x.remove()); for (const pn of panels.values()) pn.el.draggable = false; }
   else decorateLayout();
 }
@@ -3254,6 +3459,7 @@ function lineExtras(r) {
   for (const fn of decorators) { try { const h = fn(r); if (h) out += `<span class="plug-deco">${h}</span>`; } catch {} }
   return out;
 }
+{ const s = document.createElement('div'); s.id = 'said'; s.setAttribute('role', 'status'); document.body.appendChild(s); }     // (there from the start, or its first message isn't read out)
 let toastTimer;
 const earshot = window.earshot = Object.freeze({
   version: 1,
@@ -3289,11 +3495,11 @@ const earshot = window.earshot = Object.freeze({
   ui: {
     addStyle(css) { const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st); return st; },
     addHeaderButton({ id, title, html, onClick }) {
-      const b = document.createElement('button'); b.className = 'iconbtn plug-btn'; if (id) b.id = id; b.title = title || ''; b.innerHTML = html || esc(title || '?');
+      const b = document.createElement('button'); b.className = 'iconbtn plug-btn'; if (id) b.id = id; b.title = title || ''; if (title) b.setAttribute('aria-label', title); b.innerHTML = html || esc(title || '?');
       b.onclick = onClick; $('#open-settings').before(b); return b;
     },
     toast(msg) {
-      let t = $('#toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+      const t = toastBox(msg);
       t.textContent = msg; t.style.display = 'block'; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.display = 'none'; }, 3000);
     },
     modal(title, html) {
@@ -3314,12 +3520,15 @@ let pluginList = [];
 async function loadPlugins() {
   pluginList = await fetch('/api/plugins').then((r) => r.json()).catch(() => []);
   for (const pl of pluginList.filter((x) => x.enabled)) {
-    try {
+    const start = async () => {
       if (pl.style) { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = `/plugins/${pl.id}/${pl.style}`; document.head.appendChild(l); }
       const mod = await import(`/plugins/${pl.id}/${pl.main}?v=${encodeURIComponent(pl.version || '')}`);
       if (typeof mod.default === 'function') await mod.default(earshot);
-      pl.loaded = true;
-    } catch (e) { pl.error = String(e.message || e).slice(0, 200); console.error('[plugin]', pl.id, e); }
+    };
+    const run = start().then(() => { pl.loaded = true; delete pl.error; }, (e) => { pl.error = String(e?.message || e).slice(0, 200); console.error('[plugin]', pl.id, e); });
+    // one that never finishes starting mustn't keep the plugins after it from loading
+    await Promise.race([run, new Promise((r) => setTimeout(r, 10000))]);
+    if (!pl.loaded && !pl.error) pl.error = 'Still starting after 10 seconds';
   }
 }
 
@@ -3407,6 +3616,7 @@ async function renderSettingsPage(keepScroll, keyNote) {
     const r = await fetch(`/api/settings?key=${encodeURIComponent(k)}&value=${encodeURIComponent(v === true ? '1' : v === false ? '0' : v)}`, { method: 'POST', headers: { 'X-CT': '1' } }).then((x) => x.json()).catch(() => ({ error: 'The server isn\'t running.' }));
     if (r.error) { say(r.error); return; }
     await loadServerSettings();
+    try { localStorage.setItem('ct-settings-changed', String(Date.now())); } catch {}   // the shared view follows
     if (k === 'background' || k === 'nameStyle') { await loadPeople(); renderAll(); renderCalls(); }
     if (k === 'voiceWatch' || k === 'nameStyle') loadVoice(true);
     if (k === 'vocabulary') { el.value = r.vocabulary; say(r.vocabulary ? `Saved ${r.vocabulary.split('\n').length} words. New lines use them.` : 'Saved. No words listed.'); return; }
@@ -3513,9 +3723,11 @@ async function renderSync(v) {
 desk?.sync?.().then((v) => { syncView = v; }).catch(() => {});
 desk?.onSync?.((v) => { syncView = v; if (document.getElementById('sync-box') && !document.activeElement?.matches?.('[data-s="code"]')) renderSync(v); });
 let syncRefreshT = null;
+const syncDays = new Set();
 function syncArrived(m) {                     // the other computer's lines came in: redraw what shows them
-  for (const d of m.days || []) dayCache.delete(d);
-  if (m.deleted) dayCache.clear();
+  // days on screen stay until they're read again; the others are read when opened
+  const open = new Set(currentCall() ? daysOf(currentCall()) : []);
+  for (const d of m.deleted ? [...dayCache.keys()] : m.days || []) { syncDays.add(d); if (!open.has(d)) dayCache.delete(d); }
   clearTimeout(syncRefreshT);
   syncRefreshT = setTimeout(async () => {
     // stay on what you're looking at: a call from the other computer can be newer than yours
@@ -3523,8 +3735,16 @@ function syncArrived(m) {                     // the other computer's lines came
     await loadCalls();
     // a newer call there that none of your accounts here is in: it's the other computer's; stay put
     if (was && currentCall()?.id !== was && channels.some((c) => c.id === was) && !partsOf(calls[0] || {}).some((p) => p.ch && liveChannels().has(p.ch))) selected = was;
-    await showCall(true);
+    const days = new Set(syncDays); syncDays.clear();
+    await showCall(days);
   }, 400);
+}
+// Something changed from this window: read it all again now. That covers a "sync" the server has
+// already sent about it (it tells every window), so the page isn't drawn twice.
+async function reloadNow() {
+  clearTimeout(syncRefreshT);
+  if (await loadCalls()) { syncDays.clear(); await showCall(true); }
+  else syncArrived({ days: [] });                      // couldn't be read: the waiting refresh tries again
 }
 let settingsJump = null;   // a section to scroll to once the Settings page is drawn (from the status popover)
 // Jump links and scroll-spy for the Settings page. #view-settings scrolls on wide
@@ -3566,7 +3786,7 @@ function settingsSpy(page) {
 for (const t of ['scroll', 'scrollend']) document.addEventListener(t, (e) => { if ($('#shell').dataset.view === 'settings') settingsSpyFn?.(e); }, { capture: true, passive: true });
 window.openSettings = openSettings;
 $('#open-settings').onclick = openSettings;
-addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === ',' && !desk) { e.preventDefault(); openSettings(); } });
+addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === ',' && !desk) { e.preventDefault(); if (!dialogOpen()) openSettings(); } });
 
 // ------------------------------------------------------------ accounts (desktop app)
 function accountLine(a) {
@@ -4446,7 +4666,7 @@ async function personaRead(k) {
   async function run(fresh = false) {
     if (personaInfo && !personaInfo.available) { frame('', `<p>${esc(personaInfo.reason || 'Not available on this computer.')}</p>`); return; }
     frame(`From ${esc(callName)} · starting…`, '<div class="pwait"><span class="s"></span>Reading what they said…</div>');
-    const q = new URLSearchParams({ day: daysOf(c).join(','), from: c.start, to: c.end, ch: new Set(partsOf(c).map((p) => p.ch)).size === 1 ? (c.ch || '') : '', parts: partsParam(c), user, name: speaker || name, ...(fresh ? { fresh: '1' } : {}) });
+    const q = new URLSearchParams({ day: askDays(c), from: askFrom(c), to: c.end, ch: new Set(partsOf(c).map((p) => p.ch)).size === 1 ? (c.ch || '') : '', parts: partsParam(c), user, name: speaker || name, ...(fresh ? { fresh: '1' } : {}) });
     const r = await fetch('/api/persona/start?' + q, { method: 'POST', headers: { 'X-CT': '1' } }).then((x) => x.json()).catch((e) => ({ error: String(e) }));
     if (closed) return;
     if (r.error) { frame('', `<p>${esc(r.error)}</p>`); return; }
@@ -4535,6 +4755,7 @@ async function refreshPers() {
   persBusy = true;
   try {
     for (const p of persCandidates()) {
+      if (currentCall()?.id !== c.id) break;      // another call was opened: its cards fill next round, not with this one's
       if (isUid(p.k)) {
         const v = await personView(p.k, 'ask');
         const r = v?.reads?.[v.reads.length - 1];
@@ -4543,11 +4764,12 @@ async function refreshPers() {
         renderPers(); continue;
       }
       const user = /^\d{15,22}$/.test(p.k) ? p.k : '';
-      const q = new URLSearchParams({ day: daysOf(c).join(','), from: c.start, to: c.end, ch: new Set(partsOf(c).map((p) => p.ch)).size === 1 ? (c.ch || '') : '', parts: partsParam(c), user, name: user ? nameFor(p.k) : String(p.k).replace(/^name:/, '') });
+      const q = new URLSearchParams({ day: askDays(c), from: askFrom(c), to: c.end, ch: new Set(partsOf(c).map((p) => p.ch)).size === 1 ? (c.ch || '') : '', parts: partsParam(c), user, name: user ? nameFor(p.k) : String(p.k).replace(/^name:/, '') });
       const r = await fetch('/api/persona/start?' + q, { method: 'POST', headers: { 'X-CT': '1' } }).then((x) => x.json()).catch(() => null);
       if (!r || r.error) continue;
       if (!persOverview.get(p.k)?.sentence) { persOverview.set(p.k, { status: 'working' }); renderPers(); }
       for (let i = 0; i < 300; i++) {
+        if (currentCall()?.id !== c.id) break;
         const j = await fetch('/api/persona?id=' + r.id).then((x) => x.json()).catch(() => null);
         if (!j) break;
         if (j.status === 'done') { persOverview.set(p.k, { status: 'done', at: j.started * 1000, ...(j.data ? { sentence: j.data.summary || '', traits: (j.data.traits || []).join(', ') } : persFields(j.text)) }); break; }
@@ -4598,18 +4820,20 @@ async function refreshSpotlight() {
   spotBusy = true;
   try {
     for (const k of spotKeys()) {
+      if (currentCall()?.id !== c.id) break;      // another call was opened meanwhile
       const st = spotState.get(k);
       if (st && st.callId === c.id && Date.now() - st.at < (isUid(k) ? 30000 : 120000)) continue;    // stored reads: look every 30 s; per-call ones: read again every 2 minutes
+      if (SHARE && !isUid(k)) { spotState.set(k, { callId: c.id, at: Date.now(), html: '<div class="hint">No read yet.</div>' }); renderSpotlight(); continue; }   // (watching never starts one)
       if (isUid(k)) {
-        const v = await personView(k, 'ask'), r = v?.reads?.[v.reads.length - 1];
-        if (v) spotState.set(k, { callId: c.id, at: Date.now(), html: r ? personaGraphic(r.data) + `<div class="spot-foot">${esc(readWhen(r))} · ${esc(r.model)}</div>` : personWaitHtml(v, nameFor(k)) });
+        const v = await personView(k, SHARE ? '' : 'ask'), r = v?.reads?.[v.reads.length - 1];
+        if (v) spotState.set(k, { callId: c.id, at: Date.now(), html: r ? personaGraphic(r.data) + `<div class="spot-foot">${esc(readWhen(r))} · ${esc(r.model)}</div>` : SHARE ? '<div class="hint">No read yet.</div>' : personWaitHtml(v, nameFor(k)) });   // (never why, to people watching)
         renderSpotlight(); continue;
       }
       const user = /^\d{15,22}$/.test(k) ? k : '';
-      const q = new URLSearchParams({ day: daysOf(c).join(','), from: c.start, to: c.end, ch: new Set(partsOf(c).map((p) => p.ch)).size === 1 ? (c.ch || '') : '', parts: partsParam(c), user, name: user ? nameFor(k) : String(k).replace(/^name:/, '') });
+      const q = new URLSearchParams({ day: askDays(c), from: askFrom(c), to: c.end, ch: new Set(partsOf(c).map((p) => p.ch)).size === 1 ? (c.ch || '') : '', parts: partsParam(c), user, name: user ? nameFor(k) : String(k).replace(/^name:/, '') });
       const r = await fetch('/api/persona/start?' + q, { method: 'POST', headers: { 'X-CT': '1' } }).then((x) => x.json()).catch(() => null);
       let html = r?.error ? `<div class="hint">${esc(r.error)}</div>` : '';
-      for (let i = 0; !html && r?.id && i < 300; i++) {
+      for (let i = 0; !html && r?.id && i < 300 && currentCall()?.id === c.id; i++) {
         const j = await fetch('/api/persona?id=' + r.id).then((x) => x.json()).catch(() => null);
         if (!j) break;
         if (j.status === 'done') html = j.data ? personaGraphic(j.data) : personaHtml(j.text);
@@ -4637,29 +4861,58 @@ function confirmBox(title, body, note, okLabel) {
 }
 
 // A call can be several merged calls ("parts"), possibly on different days.
+// A channel with hundreds of calls would make an address too long for the server (it refused
+// them), so questions and reads cover its latest calls.
+const ASK_PARTS = 60;
+const askDays = (c) => [...new Set(partsOf(c).slice(-ASK_PARTS).map((p) => p.day))].join(','), askFrom = (c) => partsOf(c).length > ASK_PARTS ? partsOf(c).at(-ASK_PARTS).start : c.start;
 // a call's stretches for the server: 'day~start~end~channel;...' (live parts run to now)
-const partsParam = (c) => partsOf(c).map((p, i, a) => [p.day, p.start, i === a.length - 1 && isLiveCall(c) ? Date.now() + 60000 : p.end, p.ch || ''].join('~')).join(';');
+const partsParam = (c) => partsOf(c).slice(-ASK_PARTS).map((p, i, a) => [p.day, p.start, i === a.length - 1 && isLiveCall(c) ? Date.now() + 60000 : p.end, p.ch || ''].join('~')).join(';');
 const partsOf = (c) => c.parts?.length ? c.parts : [{ id: c.id, day: c.day, start: c.start, end: c.end, ch: c.ch }];
 const daysOf = (c) => [...new Set(partsOf(c).map((p) => p.day))];
 const lastDay = (c) => partsOf(c).at(-1).day;
 // the lines of every day a call touches, from the cache (call loadCallRecs first)
 const callRecs = (c) => { const ds = daysOf(c); return ds.length === 1 ? (dayCache.get(ds[0]) || []) : ds.flatMap((d) => dayCache.get(d) || []).sort((a, b) => a.t - b.t); };
 async function loadCallRecs(c, fresh = false) { await Promise.all(daysOf(c).map((d) => dayLines(d, fresh))); return callRecs(c); }
+// Lines that came in live (and ones the 2B pass replaced) lately: a day read from the
+// server while they arrived may not have them yet (or still have the old ones).
+const liveRecs = new Map(), liveGone = new Map();     // id -> { at, r }
+function noteLive(map, recs) { const at = Date.now(); for (const r of recs) if (r?.id) map.set(r.id, { at, r }); for (const [k, v] of map) if (at - v.at > 120000) map.delete(k); }
+const dayRead = new Map();                            // day -> when the read now in the cache was asked for
+// fresh: true reads every day again, a Set only those days
+let dayAgain = 0;
 async function dayLines(d, fresh = false) {
+  if (fresh instanceof Set) fresh = fresh.has(d);
   if (!fresh && dayCache.has(d)) return dayCache.get(d);
-  const recs = await fetch('/api/day?d=' + d).then((r) => r.json()).catch(() => []);
-  dayCache.set(d, recs);
+  const asked = Date.now();
+  let recs = null;
+  try { const r = await fetch('/api/day?d=' + d); const j = await r.json(); if (r.ok && Array.isArray(j)) recs = j; } catch {}
+  if (!recs) {                                    // a failed read isn't an empty day: keep what was there, try again later
+    if (fresh) { syncDays.add(d); clearTimeout(dayAgain); dayAgain = setTimeout(() => { if (ws?.readyState === 1) syncArrived({ days: [] }); }, 3000); }
+    return dayCache.get(d) || [];
+  }
+  if ((dayRead.get(d) || 0) > asked && dayCache.has(d)) return dayCache.get(d);   // a later read answered first
+  const ids = new Set(recs.map((r) => r.id).filter(Boolean));
+  const late = [...liveRecs.values()].filter((v) => v.at >= asked - 1000 && !ids.has(v.r.id) && !liveGone.has(v.r.id) && dayOf(v.r.t) === d).map((v) => v.r);   // arrived while the server was reading
+  recs = recs.filter((r) => !liveGone.has(r.id)).concat(late).sort((a, b) => a.t - b.t);   // (in time order: linesOf counts on it)
+  dayCache.set(d, recs); dayRead.set(d, asked);
   return recs;
 }
+const dayOf = (t) => { const x = new Date(t); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
 function linesOf(c, recs) {
-  const ps = partsOf(c);
-  return recs.filter((r) => ps.some((p) => r.t >= p.start && r.t <= p.end && (!r.ch || !p.ch || r.ch === p.ch)));
+  // recs are in time order: jump to each part instead of trying every line against every part
+  const keep = new Uint8Array(recs.length);
+  for (const p of partsOf(c)) {
+    let a = 0, b = recs.length;
+    while (a < b) { const m = (a + b) >> 1; if (recs[m].t < p.start) a = m + 1; else b = m; }
+    for (; a < recs.length && recs[a].t <= p.end; a++) if (!recs[a].ch || !p.ch || recs[a].ch === p.ch) keep[a] = 1;
+  }
+  return recs.filter((_, i) => keep[i]);
 }
 function renderWhere() {
   const c = currentCall();
   const n = c?.calls?.length || 1;
   $('#where').innerHTML = c ? `${CH_ICON}<b>${esc(chTitle(c))}</b>${c.guildName ? `<span>· ${esc(c.guildName)}</span>` : ''}<span>· ${n === 1 ? `${dayLabel(c.day)} ${fmtHM(c.start)}` : `${n} calls since ${fmtDay(c.start)}`}</span>` : '';
-  const ch = liveState?.ext?.channel;
+  const ch = SHARE_CH ? (liveState?.accounts || []).map((a) => a.channel).find((x) => x?.id === SHARE_CH) : liveState?.ext?.channel;
   if (!c && ch) $('#where').innerHTML = `${CH_ICON}<b>${esc(ch.name)}</b>${ch.guildName ? `<span>· ${esc(ch.guildName)}</span>` : ''}<span>· waiting for speech</span>`;
 }
 // A tight header drops the server name, then the time, instead of cutting every part to a few letters
@@ -4673,10 +4926,19 @@ new ResizeObserver(() => fitWhere()).observe(document.querySelector('#where'));
 new MutationObserver(() => fitWhere()).observe(document.querySelector('#where'), { childList: true });
 let shownCallId = null;
 async function showCall(fresh = false) {
-  const c = currentCall();
-  if ((c?.id || null) !== shownCallId) { shownCallId = c?.id || null; chartView.act = chartView.tl = null; }
+  let c = currentCall();
+  if ((c?.id || null) !== shownCallId) {
+    // a filter or search was meant for the call that was open (not when it only moved to or from the archive, nor while you type)
+    const same = (id) => String(id || '').replace(/\|archived$/, '');
+    if (shownCallId && same(shownCallId) !== same(c?.id)) { filter = null; if (document.activeElement !== $('#q')) { query = ''; $('#q').value = ''; } }
+    shownCallId = c?.id || null; chartView.act = chartView.tl = null;
+  }
   if (!c) { allLines = []; lines = []; renderWhere(); renderCalls(); return renderAll(); }
-  allLines = await loadCallRecs(c, fresh);
+  await loadCallRecs(c, fresh);
+  const now = currentCall();
+  if (now?.id !== c.id) return;               // another call was opened while this one loaded: that one draws
+  c = now;                                    // (the list may have been read again meanwhile)
+  allLines = callRecs(c);
   lines = linesOf(c, allLines);
   renderWhere(); renderCalls(); renderAll();
   fetchQA();
@@ -4698,23 +4960,33 @@ async function openCall(id, scrollToT) {
     const find = () => [...document.querySelectorAll('#feed .line')].find((x) => +x.dataset.t === scrollToT);
     let el = find();
     if (!el) { const r = visibleLines().find((x) => x.t === scrollToT); if (r) { renderFeed(false, r); el = find(); } }   // older than the lines on screen
-    if (el) { el.scrollIntoView({ block: 'center' }); el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); }
+    if (el) { el.scrollIntoView({ block: 'center', behavior: 'instant' });   // (a redraw part-way through a smooth scroll would strand it)
+      el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); }
   }
 }
+let callsAgain = 0;
 async function loadCalls() {
-  const [cs, nm] = await Promise.all([
-    fetch('/api/calls').then((r) => r.json()).catch(() => []),
-    fetch('/api/names').then((r) => r.json()).catch(() => ({})),
-  ]);
+  const get = (u) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const [cs, nm] = await Promise.all([get('/api/calls'), get('/api/names')]);
+  Object.assign(names, nm || {});
+  if (!Array.isArray(cs)) {           // a failed read isn't an empty list: keep what is shown and try again
+    clearTimeout(callsAgain); callsAgain = setTimeout(async () => { if (ws?.readyState === 1 && await loadCalls()) showCall(); }, 3000);
+    return false;
+  }
   const prevTop = calls[0]?.id;
-  calls = cs; Object.assign(names, nm);
+  // the shared view of one account's call has nothing from any other channel in it
+  calls = !SHARE_CH ? cs : cs.map((c) => {
+    const ps = partsOf(c), own = ps.filter((p) => p.ch === SHARE_CH);
+    return own.length === ps.length ? c : own.length ? { ...c, ...own.at(-1), id: c.id, srvKey: undefined, chKey: undefined, day: own[0].day, start: own[0].start, end: own.at(-1).end, parts: own } : null;
+  }).filter(Boolean);
   rebuildChannels();
   if (calls[0] && calls[0].id !== prevTop && isLiveCall(calls[0])) reveal(channelOf(calls[0]));
   if (selected !== 'live' && !channels.some((c) => c.id === selected)) selected = 'live';
   if (SHARE_CH) {                     // shared view of one account's call: follow that channel
-    const c = calls.find((x) => partsOf(x).some((p) => p.ch === SHARE_CH && p.day === today()));
-    if (c) selected = channelOf(c).id;
+    const c = calls.find((x) => partsOf(x).some((p) => p.ch === SHARE_CH && (p.day === today() || Date.now() - p.end < GAP)));   // (a call can run past midnight)
+    selected = c ? channelOf(c).id : 'waiting';      // (nobody has spoken there today: it says so)
   }
+  return true;
 }
 
 // history search (sidebar)
@@ -4723,7 +4995,6 @@ let hq = '', hqTimer;
 const hitChannel = (h) => h.call ? channelOf(calls.find((c) => c.id === h.call || partsOf(c).some((p) => p.id === h.call))) : null;
 let hqHits = [], hqTotal = 0, hqCh = '';
 function renderHits() {
-  const qre = new RegExp(hq.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
   const all = hqHits.filter((h) => !(h.bg && bgMode() === 'hide')).map((h) => ({ h, ch: hitChannel(h) }));
   const chs = [...new Map(all.filter((x) => x.ch).map((x) => [x.ch.id, x.ch])).values()];
   if (hqCh && !chs.some((c) => c.id === hqCh)) hqCh = '';
@@ -4734,7 +5005,7 @@ function renderHits() {
       <button class="hit" data-ch="${esc(ch?.id || '')}" data-t="${h.t}" title="Open ${esc(ch ? chTitle(ch) : 'this channel')} at this line">
         <div class="m0">${CH_ICON}${esc(h.chName || (ch && chTitle(ch)) || 'Unknown channel')}${h.guildName ? ' · ' + esc(h.guildName) : ''}</div>
         <div class="m1">${dayLabel(h.day)} ${fmtHM(h.t)}</div>
-        <div class="m2"><b>${esc(h.speaker).replace(qre, (m) => `<mark>${m}</mark>`)}</b> ${esc(h.text).replace(qre, (m) => `<mark>${m}</mark>`)}${h.bg && bgMode() !== 'show' ? '<span class="bgtag">background</span>' : ''}</div>
+        <div class="m2"><b>${highlight(h.speaker, hq)}</b> ${highlight(h.text, hq)}${h.bg && bgMode() !== 'show' ? '<span class="bgtag">background</span>' : ''}</div>
       </button>`).join('') || '<div class="empty">No matches</div>');
   $('#calls').querySelectorAll('.hit').forEach((el) => el.onclick = () => el.dataset.ch && openCall(el.dataset.ch, +el.dataset.t));
   const sel = $('#hq-ch'); if (sel) sel.onchange = () => { hqCh = sel.value; renderHits(); $('#hq-ch')?.focus(); };
@@ -4775,7 +5046,7 @@ document.addEventListener('click', (e) => { const sh = $('#shell'); if (!sh.clas
 // Compact mode (remembered per browser/app)
 try { compact = localStorage.getItem('ct-compact') === '1'; } catch {}
 function setCompact(on, persist = true) {
-  compact = !!on;
+  compact = !!on || SHARE;            // (others watch the shared view: it has no calls list or search to open)
   document.body.classList.toggle('compact', compact);
   $('#shell').classList.remove('side-open'); syncSideLabel();
   if (typeof syncCompactBox === 'function') syncCompactBox();
@@ -4789,13 +5060,14 @@ function setCompact(on, persist = true) {
 }
 $('#toggle-compact').onclick = () => setCompact(!compact);
 const syncCompactBox = () => { const cb = document.querySelector('#view-settings [data-set="ui:compact"]'); if (cb) cb.checked = compact; };
-addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); setCompact(!compact); } });
+addEventListener('keydown', (e) => { if (!SHARE && (e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!dialogOpen()) setCompact(!compact); } });
 if (!SHARE) { attachZoom('act'); attachZoom('tl'); }
 setCompact(SHARE || compact, false);
 if (!SHARE) loadPlugins();
 addEventListener('keydown', (e) => {
-  if (e.metaKey && e.key === '\\') { if (curView !== 'calls') showView('calls'); toggleSide(); }
-  if (e.metaKey && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); if (curView !== 'calls') showView('calls'); requestAnimationFrame(() => $('#hq').focus()); }
+  if (SHARE || dialogOpen()) return;
+  if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); if (curView !== 'calls') showView('calls'); toggleSide(); }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); if (curView !== 'calls') showView('calls'); requestAnimationFrame(() => $('#hq').focus()); }
 });
 
 let ws, backoff = 500, callsTimer, stateDirty = false, feedDirty = false, feedAppended = false;
@@ -4813,19 +5085,30 @@ document.addEventListener('visibilitychange', () => {
 });
 function connect() {
   ws = new WebSocket(`ws://${location.host}/live`);
-  ws.onopen = async () => { backoff = 500; await loadCalls(); showCall(true); loadUpdate(); loadModels(); };
+  // (lines may have been missed while it was closed: days that aren't on screen are read again when they're opened)
+  ws.onopen = async () => { backoff = 500; await loadCalls(); { const open = new Set(currentCall() ? daysOf(currentCall()) : []); for (const d of [...dayCache.keys()]) if (!open.has(d)) dayCache.delete(d); } showCall(true); loadUpdate(); loadModels(); };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === 'state' && document.hidden) { liveState = m; sampleRes(m); stateDirty = true; emit('state', m); }   // hidden: catch up when shown
     else if (m.type === 'state') { liveState = m; renderState(); loadVoice(); if (voiceRedraw) redrawVoice(); if (!calls.length) renderWhere(); emit('state', m); }
     else if (m.type === 'sync') syncArrived(m);
     else if (m.type === 'replace') {
-      // the 2B pass rewrote some live lines: swap them in place
-      const d = today(), gone = new Set(m.ids || []);
-      if (dayCache.has(d)) { const arr = dayCache.get(d).filter((r) => !gone.has(r.id)); arr.push(...(m.lines || [])); arr.sort((a, b) => a.t - b.t); dayCache.set(d, arr); }
+      // the 2B pass rewrote some live lines: swap them in place (in the day each line belongs to:
+      // right after midnight, a rewrite of a line from before it goes to yesterday)
+      const gone = new Set(m.ids || []);
+      noteLive(liveGone, (m.ids || []).map((id) => ({ id }))); noteLive(liveRecs, m.lines || []);
+      const touched = new Set([today(), ...(m.lines || []).map((x) => dayOf(x.t))]);
+      for (const dd of touched) {
+        if (!dayCache.has(dd)) continue;
+        const arr = dayCache.get(dd).filter((r) => !gone.has(r.id));
+        arr.push(...(m.lines || []).filter((x) => dayOf(x.t) === dd)); arr.sort((a, b) => a.t - b.t); dayCache.set(dd, arr);
+      }
+      const d = today();
       const c = currentCall();
-      if (c && daysOf(c).includes(d)) {
-        allLines = callRecs(c); lines = linesOf(c, allLines); renderAll();   // renderFeed keeps the reader's place
+      if (c && daysOf(c).some((x) => touched.has(x))) {
+        feedStale = true;       // until that redraw, a new line can't simply be added to what's drawn
+        // rewrites come a few seconds after each line: one redraw for a burst of them
+        throttle('replace', 800, () => { const cc = currentCall(); if (!cc) return; allLines = callRecs(cc); lines = linesOf(cc, allLines); renderAll(); });   // renderFeed keeps the reader's place
       }
       // the sidebar's line and word counts for calls that changed
       for (const cc of calls) if (daysOf(cc).includes(d) && daysOf(cc).every((x) => dayCache.has(x))) {
@@ -4836,13 +5119,18 @@ function connect() {
       setTimeout(() => emit('replace', m), 0);
     }
     else if (m.type === 'line') {
+      if (SHARE_CH && m.ch !== SHARE_CH) return;      // another call: not for the shared view
       setTimeout(() => emit('line', m), 0);
       if (!/^user-\d{4}$/.test(m.speaker) && m.user) names[m.user] = m.speaker;
-      const d = today();
+      const d = dayOf(m.t);                     // the day file the server put it in (just after midnight: maybe yesterday)
+      noteLive(liveRecs, [m]);
+      let dup = false;
       if (dayCache.has(d)) {                    // in time order: lines mostly arrive last, so search from the end
         const arr = dayCache.get(d); let i = arr.length;
         while (i > 0 && arr[i - 1].t > m.t) i--;
-        arr.splice(i, 0, m);
+        // already there (the day was read from the server just after this line was written): once is enough
+        for (let j = Math.min(arr.length, i + 50) - 1; j >= 0 && arr[j].t >= m.t - 60000; j--) if (m.id && arr[j].id === m.id) { dup = true; break; }
+        if (!dup) arr.splice(i, 0, m);
       }
       // the call this line belongs to: the open call in its channel (several can run at once)
       const partFor = (c) => partsOf(c).find((p) => p.day === d && (!m.ch || !p.ch || p.ch === m.ch) && m.t - p.end < GAP);
@@ -4851,8 +5139,9 @@ function connect() {
       const extends_ = !!top;
       if (extends_) {
         top.end = Math.max(top.end, m.end);
-        const part = partFor(top); if (part) { part.end = Math.max(part.end, m.end); if (m.ch && !part.ch) part.ch = m.ch; }
-        if (!m.bg) {                    // background voices aren't counted as the person's (as the server does)
+        // (a long sentence that began the call can arrive after a short reply to it: the call starts there)
+        const part = partFor(top); if (part) { part.end = Math.max(part.end, m.end); if (part.start - m.t < GAP) { part.start = Math.min(part.start, m.t); top.start = Math.min(top.start, part.start); } if (m.ch && !part.ch) part.ch = m.ch; }
+        if (!m.bg && !dup) {            // background voices aren't counted as the person's (as the server does)
           top.lines++; top.words += m.text.split(/\s+/).length;
           if (!top.people.includes(m.speaker)) top.people.push(m.speaker);
         }
@@ -4863,14 +5152,17 @@ function connect() {
         else if (cur && cur.calls.includes(top)) {
           allLines = callRecs(cur); lines = linesOf(cur, allLines);   // (a channel's lines come from several days)
           const atEnd = lines[lines.length - 1] === m;
-          rebuildKeys(); const s = stats(); renderKPIs(s); renderBars(s); renderWords(); renderWhere();
-          if (atEnd && !filter && !query) renderFeed(true); else renderFeed();
+          rebuildKeys();
+          if (atEnd && !filter && !query && !feedStale) renderFeed(true); else renderFeed();
+          throttle('panels', 1000, () => { const s = stats(); renderKPIs(s); renderBars(s); renderWords(); renderWhere(); });
         }
-        if (!document.hidden) renderCalls(); else feedDirty = true;
+        // this line's day isn't here yet (its read failed, or a sync dropped it): read it, then draw
+        if (cur && cur.calls.includes(top) && !dayCache.has(d)) throttle('reread', 1000, () => showCall());
+        if (!document.hidden) throttle('calls', 1000, renderCalls); else feedDirty = true;
       } else {
         // a new call (new channel, or after a long quiet gap)
         clearTimeout(callsTimer);
-        callsTimer = setTimeout(async () => { await loadCalls(); if (selected === 'live') showCall(true); else renderCalls(); }, 300);
+        callsTimer = setTimeout(async () => { await loadCalls(); showCall(selected === 'live' ? new Set([d]) : false); }, 300);   // (the open channel may have gained this call: past midnight, say)
       }
     }
   };
@@ -4929,6 +5221,7 @@ function showView(v, arg, how = 'replace') {
 }
 window.showView = showView;
 const dialogOpen = () => getComputedStyle($('#modal')).display !== 'none';
+window.dialogOpen = dialogOpen;                  // (the app's own menu asks too)
 // Escape with nothing else open: close the floating call list, else leave layout editing.
 // Runs first (capture), so it can see whether a dialog, popover or menu is about to take this Escape.
 addEventListener('keydown', (e) => {

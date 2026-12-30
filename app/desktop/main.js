@@ -6,17 +6,20 @@
 //  - Discord window: discord.com in a built-in Chromium. page-hook.js is
 //    injected before Discord's scripts run and each person's audio is relayed
 //    to the server here.
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, powerSaveBlocker,
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, powerMonitor, powerSaveBlocker,
   session, shell, desktopCapturer, systemPreferences, safeStorage } = require('electron');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const http = require('http');
-const { parseProxy, redactProxy, proxyLogin } = require('./proxy');
+const { parseProxy, redactProxy, pickProxyLogin } = require('./proxy');
+const { writeJson, readJson, isObject } = require('./store');
 const webshare = require('./webshare');
+const { startRelay, needsRelay } = require('./socks-relay');
 const { createSync } = require('./sync');
-const { candidates, isIdle, connectedChannelId, isAlone, busiestFirst, classifyLeave, guildOf, flagFor, withLobby } = require('./autojoin');
+const { candidates, isIdle, connectedChannelId, isAlone, busiestFirst, classifyLeave, guildOf, flagFor, withLobby,
+  isManaged, justLeft, withoutStops, goBackTo, onChannelPage } = require('./autojoin');
 
 // Auto-join: a free account hops into an open, flagged voice channel and moves
 // on after a stretch of silence. Timings are overridable for the test harness.
@@ -24,6 +27,7 @@ const AUTOJOIN_IDLE = Number(process.env.CT_AUTOJOIN_IDLE) || 180;          // s
 const AUTOJOIN_COOLDOWN = Number(process.env.CT_AUTOJOIN_COOLDOWN) || 120000; // ms to avoid a channel we just left or failed to join
 const AUTOJOIN_MIN = Number(process.env.CT_AUTOJOIN_MIN) || 2;            // real people a channel needs (not counting your accounts)
 const AUTOJOIN_ALONE = Number(process.env.CT_AUTOJOIN_ALONE) || 60;         // seconds alone in a channel before moving on
+const AUTOJOIN_BLIP = Number(process.env.CT_AUTOJOIN_BLIP) || 10000;        // ms out of voice before it counts as left (Discord may be reconnecting)
 const AUTOJOIN_TICK = Number(process.env.CT_AUTOJOIN_TICK) || 8000;         // how often the controller re-evaluates
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -31,6 +35,16 @@ const SERVER_DIR = path.join(ROOT, 'server');
 const IS_WIN = process.platform === 'win32';
 const IS_MAC = process.platform === 'darwin';
 const TEST = process.env.CT_TEST === '1';                        // test harness only
+// Tests run in the background: windows count as shown (pages load and render), but they
+// are see-through, never take the focus, and there is no Dock icon. CT_SHOW=1 shows them.
+const HIDDEN = TEST && process.env.CT_SHOW !== '1';
+if (HIDDEN) {
+  if (process.platform === 'darwin') { app.setActivationPolicy('accessory'); app.dock?.hide(); }
+  const P = BrowserWindow.prototype, showInactive = P.showInactive;
+  P.showInactive = P.show = function () { this.setOpacity(0); this.setIgnoreMouseEvents(true); showInactive.call(this); };
+  P.focus = P.moveTop = function () {};
+  app.focus = () => {};
+}
 const PORT = Number(process.env.CT_PORT || 8765);
 const BASE = `http://127.0.0.1:${PORT}/`;
 const LOG = path.join(ROOT, TEST ? `server-test-${PORT}.log` : 'server.log');
@@ -51,7 +65,7 @@ if (IS_WIN) app.setAppUserModelId('local.calltranscriber');
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 let dash = null, tray = null;
-let server = null, stoppedByUser = false, quitting = false, paused = false;
+let server = null, stopping = null, updating = false, stoppedByUser = false, quitting = false, paused = false;
 
 // ----------------------------------------------------------------- helpers
 const isDiscordUrl = (u) => {
@@ -118,11 +132,21 @@ async function stopStrays() {
   if (await serverUp()) for (const pid of await listeningPids()) if (pid !== server?.pid) await killTree(pid);
 }
 
+let startGen = 0;                  // the latest start or stop asked for: an older start still waiting gives way
+const noServer = () => (updating ? splash('Installing the update…') : splash('The server is stopped. Nothing is being transcribed.', { offerStart: true }));
 async function startServer() {
+  if (updating) return noServer();   // the update starts it again itself
+  const gen = ++startGen;
+  if (server && stopping === server) {      // Start pressed while it is still stopping: wait for it to go
+    splash('Starting the transcription server…');
+    for (const old = server; server === old && gen === startGen;) await sleep(100);
+    if (gen !== startGen || updating) return;
+  }
   stoppedByUser = false;
   if (server && server.exitCode === null) { showDashboard(); return; }
   splash('Starting the transcription server…');
   await stopStrays();
+  if (gen !== startGen || (server && server.exitCode === null)) return;   // started again, or stopped, meanwhile
   const py = serverPython();
   if (!fs.existsSync(py) || !fs.existsSync(path.join(SERVER_DIR, 'server.py'))) {
     splash(IS_WIN ? "Couldn't find the server. Run install.cmd again." : "Couldn't find the server. See README.md (Setup).", { error: true }); return;
@@ -134,11 +158,18 @@ async function startServer() {
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
   });
   server = p;
-  p.on('exit', (code) => {
-    fs.closeSync(log);
+  p.on('error', (e) => {                 // it couldn't start at all (no 'exit' follows): say so, don't crash the app
+    console.log('server: could not start:', e && e.message);
     if (server !== p) return;
     server = null;
-    if (quitting) return;
+    try { fs.closeSync(log); } catch {}
+    if (!quitting) splash("The transcription server couldn't start. See the server log.", { error: true, offerStart: true });
+  });
+  p.on('exit', (code) => {
+    try { fs.closeSync(log); } catch {}
+    if (server !== p) return;
+    server = null;
+    if (quitting || updating) return;
     if (stoppedByUser) splash('The server is stopped. Nothing is being transcribed.', { offerStart: true });
     else splash(`The server stopped unexpectedly (exit ${code}). See the server log.`, { error: true, offerStart: true });
     updateTray();
@@ -152,9 +183,11 @@ async function startServer() {
 }
 
 async function stopServer({ quiet = false } = {}) {
+  if (updating && !quiet) return noServer();
+  startGen++;
   const p = server;
-  if (!p || p.exitCode !== null) { if (!quiet) splash('The server is stopped. Nothing is being transcribed.', { offerStart: true }); return; }
-  stoppedByUser = true;
+  if (!p || p.exitCode !== null) { if (!quiet) noServer(); return; }
+  stoppedByUser = true; stopping = p;
   if (!quiet) splash('Stopping the server…');
   await request('api/shutdown', { method: 'POST', app: true, timeout: 1500 });   // clean stop: flushes pending lines
   for (let i = 0; i < 50 && p.exitCode === null; i++) await sleep(100);
@@ -162,7 +195,10 @@ async function stopServer({ quiet = false } = {}) {
 }
 
 async function restartServer() {
-  if (server && server.exitCode === null) { splash('Restarting the server…'); await stopServer({ quiet: true }); server = null; }
+  if (updating) return noServer();
+  const old = server;
+  // (only the server this restart stopped is let go: a second press must not lose track of the new one)
+  if (old && old.exitCode === null) { splash('Restarting the server…'); await stopServer({ quiet: true }); if (server === old) server = null; }
   return startServer();
 }
 
@@ -170,14 +206,28 @@ async function restartServer() {
 // Each Discord account has its own window, sign-in (session partition) and
 // connection to the server. "main" uses your real microphone and speakers;
 // "listener" accounts get a silent microphone and start with sound off.
+// A small file that couldn't be written (a full disk) is tried again every 30 seconds: a
+// stop or a channel you unflagged must not be forgotten at the next start.
+const unsaved = new Set();
+const keepTrying = (save, ok) => { if (ok) unsaved.delete(save); else unsaved.add(save); return ok; };
+setInterval(() => { for (const save of [...unsaved]) save(); }, 30000);
 const accountsFile = () => path.join(app.getPath('userData'), 'accounts.json');
+let accountsLost = false;          // accounts.json couldn't be read at start (a copy is kept as accounts.json.damaged)
+let proxiesReady = false;          // every account's proxy is in place: Discord windows may open
 let accounts = [];                 // persisted: { id, role, partition, label, userId, muted, directory, directoryAt }
 const rt = new Map();              // runtime per account id: { win, ws, wsOpen, capturing, status, statusAt, hint }
 
 function loadAccounts() {
-  let list = [];
-  try { list = JSON.parse(fs.readFileSync(accountsFile(), 'utf8')); } catch {}
-  if (!Array.isArray(list) || !list.length) list = [{ id: 'main', role: 'main', partition: 'persist:discord', muted: !!loadSettings().muted }];
+  const got = readJson(accountsFile(), Array.isArray);
+  const seen = new Set();
+  let list = (got.data || []).filter((a) => isObject(a) && typeof a.id === 'string' && a.id && typeof a.partition === 'string' && a.partition
+    && !seen.has(a.id) && seen.add(a.id));
+  if (!list.length) {
+    list = [{ id: 'main', role: 'main', partition: 'persist:discord', muted: !!loadSettings().muted }];
+    // The list was there but can't be read, so whether this account had a proxy isn't known:
+    // keep it offline (Accounts shows its proxy needs attention) instead of on your own address.
+    if (got.state === 'damaged' || (got.data || []).length) { list[0].proxyEnc = 'lost'; accountsLost = true; }
+  }
   if (!list.some((a) => a.role === 'main')) list[0].role = 'main';
   for (const a of list) {                 // proxy credentials are encrypted at rest when the OS can
     if (!a.proxyEnc) continue;
@@ -191,7 +241,9 @@ function loadAccounts() {
   }
   return list;
 }
+// Returns whether it was saved.
 function saveAccounts() {
+  let ok = false;
   try {
     const enc = (() => { try { return safeStorage.isEncryptionAvailable(); } catch { return false; } })();
     const seal = (v) => { try { return safeStorage.encryptString(v).toString('base64'); } catch { return null; } };
@@ -202,8 +254,10 @@ function saveAccounts() {
       else if (credsEnc) o.credsEnc = credsEnc;
       return o;
     });
-    fs.writeFileSync(accountsFile(), JSON.stringify(out, null, 1));
-  } catch {}
+    ok = writeJson(accountsFile(), out, { indent: 1 });
+    if (!ok) console.log('accounts: could not save the list');
+  } catch (e) { console.log('accounts: could not save the list:', e && e.message); }
+  return keepTrying(saveAccounts, ok);
 }
 const acct = (id) => accounts.find((a) => a.id === id);
 const mainAccount = () => accounts.find((a) => a.role === 'main') || accounts[0];
@@ -215,14 +269,11 @@ const mainAccount = () => accounts.find((a) => a.role === 'main') || accounts[0]
 let channelFlags = {};
 const channelsFile = () => path.join(app.getPath('userData'), 'channels.json');
 function loadChannelFlags() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(channelsFile(), 'utf8'));
-    channelFlags = {};
-    for (const [id, f] of Object.entries(raw || {})) if (f && (f.auto || f.fav)) channelFlags[String(id)] = { auto: !!f.auto, fav: !!f.fav };
-  } catch { channelFlags = {}; }
+  channelFlags = {};
+  for (const [id, f] of Object.entries(readJson(channelsFile(), isObject).data || {})) if (f && (f.auto || f.fav)) channelFlags[String(id)] = { auto: !!f.auto, fav: !!f.fav };
 }
 function saveChannelFlags() {
-  try { fs.writeFileSync(channelsFile(), JSON.stringify(channelFlags)); } catch {}
+  keepTrying(saveChannelFlags, writeJson(channelsFile(), channelFlags));
 }
 function setChannelFlag(id, key, on) {
   if (key !== 'auto' && key !== 'fav') return channelFlags;
@@ -235,6 +286,26 @@ function setChannelFlag(id, key, on) {
   for (const a of accounts) sendWatchList(a);   // the hook only reports occupancy for flagged channels
   broadcast();
   return channelFlags;
+}
+// Where auto-join stopped after an account was taken out of voice (a kick, a
+// moderator's disconnect, your own Leave), per account. Kept on disk, so a restart
+// or an update doesn't send an account back in; only turning Auto off and on clears it.
+const autoStopsFile = () => path.join(app.getPath('userData'), 'autojoin-stops.json');
+function loadAutoStops() {
+  const got = readJson(autoStopsFile(), isObject), saved = got.data || {};
+  for (const a of accounts) {
+    const s = isObject(saved[a.id]) ? saved[a.id] : {};
+    R(a.id).autoStop = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, isObject(v) ? v : { guildName: '', channelName: '' }]));   // (a stop with its details lost is still a stop)
+  }
+  if (got.state === 'damaged' && appSettings().autoJoin) {
+    console.log("auto-join: the list of where it stopped can't be read, so Auto is turned off");
+    setAppSetting('autoJoin', false);          // else accounts could go back where they were taken out
+  }
+}
+function saveAutoStops() {
+  const out = {};
+  for (const a of accounts) { const s = rt.get(a.id)?.autoStop; if (s && Object.keys(s).length) out[a.id] = s; }
+  keepTrying(saveAutoStops, writeJson(autoStopsFile(), out));
 }
 const R = (id) => { if (!rt.has(id)) rt.set(id, { win: null, ws: null, wsOpen: false, capturing: true, status: null, statusAt: 0 }); return rt.get(id); };
 const winOf = (id) => { const w = rt.get(id)?.win; return w && !w.isDestroyed() ? w : null; };
@@ -263,7 +334,8 @@ function connect(a) {
   let sock;
   try { sock = new WebSocket(`ws://127.0.0.1:${PORT}`); } catch { setTimeout(() => connect(a), 2000); return; }
   r.ws = sock;
-  sock.onopen = () => { r.wsOpen = true; hello(a); broadcast(); };
+  // (a new connection starts out transcribing on the server's side too; it says so when this one should stand by)
+  sock.onopen = () => { r.wsOpen = true; r.capturing = true; hello(a); broadcast(); };
   sock.onclose = () => {
     if (r.ws === sock) { r.ws = null; r.wsOpen = false; broadcast(); }
     if (winOf(a.id) && acct(a.id)) setTimeout(() => connect(a), 2000);
@@ -284,13 +356,17 @@ function broadcast() {
   if (dash && !dash.isDestroyed()) dash.webContents.send('ct:app-state', appState());
   updateTray();
 }
+// In a voice call right now, as its page last said.
+const inCallOf = (s) => !!s && (!!connectedChannelId(s) || !!(s.pcs && s.tracks));
+// The page has loaded far enough to know who is signed in, and says nobody is.
+const signedOut = (s) => !!s && s.me === null && s.storeDiag?.result === 'ok';
 function accountSummary(a) {
   const r = rt.get(a.id) || {}, s = r.status || {}, fresh = Date.now() - (r.statusAt || 0) < 15000;
   const self = fresh ? s.me?.self : null;
   const px = a.proxyEnc ? { ok: false } : parseProxy(a.proxy);
-  return { id: a.id, role: a.role, label: nameOf(a), signedIn: !!a.userId, userId: a.userId || null,
+  return { id: a.id, role: a.role, label: nameOf(a), signedIn: !!a.userId && !(fresh && signedOut(s)), userId: a.userId || null,
     open: !!winOf(a.id), visible: !!winOf(a.id)?.isVisible(), connected: !!r.wsOpen, muted: !!a.muted,
-    inCall: fresh && !!s.pcs && !!s.tracks, channel: fresh ? s.channel || null : null, capturing: r.capturing !== false,
+    inCall: fresh && inCallOf(s), channel: fresh ? s.channel || null : null, capturing: r.capturing !== false,
     deafened: !!(self && (self.deaf || self.selfDeaf)), hint: r.hint || null,
     autoStopped: Object.values(r.autoStop || {}),
     guilds: (a.directory || []).length,
@@ -306,12 +382,19 @@ const appState = () => {
 
 // App settings that persist (userData/settings.json).
 const APP_DEFAULTS = { openAtLogin: false, showCallWindowOnStart: true, autoJoin: false };
-function loadSettings() { try { return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8')); } catch { return {}; } }
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+let settingsWaiting = null;            // changed, but the disk refused them: used as they are, and saved again later
+function loadSettings() { return settingsWaiting || readJson(settingsFile(), isObject).data || {}; }
+function saveSettings() {
+  const s = loadSettings(), ok = writeJson(settingsFile(), s);
+  settingsWaiting = ok ? null : s;
+  return keepTrying(saveSettings, ok);
+}
 function appSettings() { const s = loadSettings(); return Object.fromEntries(Object.entries(APP_DEFAULTS).map(([k, v]) => [k, k in s ? !!s[k] : v])); }
 function setAppSetting(key, value) {
   if (!(key in APP_DEFAULTS)) return appSettings();
-  try { fs.writeFileSync(path.join(app.getPath('userData'), 'settings.json'), JSON.stringify({ ...loadSettings(), [key]: !!value })); } catch {}
-  if (key === 'autoJoin') { for (const r of rt.values()) { r.autoStop = {}; r.lastIn = null; } setTimeout(broadcast, 0); }
+  settingsWaiting = { ...loadSettings(), [key]: !!value }; saveSettings();
+  if (key === 'autoJoin') { for (const r of rt.values()) { r.autoStop = {}; r.lastIn = null; r.noShow = []; } saveAutoStops(); setTimeout(broadcast, 0); }
   if (key === 'openAtLogin' && !TEST) {
     // Windows runs the app as electron.exe <app folder>; the Mac bundle starts itself.
     app.setLoginItemSettings(IS_WIN ? { openAtLogin: !!value, path: process.execPath, args: [__dirname] } : { openAtLogin: !!value });
@@ -330,7 +413,7 @@ function setMuted(on, id = mainAccount().id) {
 
 // Names learned in earlier calls (kept by the app between sessions).
 const namesFile = () => path.join(app.getPath('userData'), 'names.json');
-const loadNames = () => { try { return JSON.parse(fs.readFileSync(namesFile(), 'utf8')); } catch { return {}; } };
+const loadNames = () => readJson(namesFile(), isObject).data || {};
 
 const fromDash = (e) => dash && !dash.isDestroyed() && e.sender === dash.webContents &&
   e.senderFrame === dash.webContents.mainFrame && isDashUrl(e.senderFrame.url);
@@ -367,11 +450,17 @@ const LISTENER_PRELUDE = `(() => { ${KRISP_OFF} try {
 const MIC_OFF_PRELUDE = `(() => { ${KRISP_OFF} try {
   let ctx; const silent = () => { const C = window.AudioContext || window.webkitAudioContext; if (!ctx) { try { ctx = new C({ sinkId: { type: 'none' } }); } catch { ctx = new C(); } } return ctx.createMediaStreamDestination().stream; };   // one context, reused; it plays nowhere (no output device to keep running)
   const md = MediaDevices.prototype, real = md.getUserMedia;
+  // Chromium's old way to capture the screen: Discord on the web doesn't use it, and it would
+  // take whatever the page names instead of what you pick.
+  const grabs = (c) => { try { return /chromeMediaSource/.test(JSON.stringify(c)); } catch { return true; } };
   md.getUserMedia = function (c) {
+    if (grabs(c)) return Promise.reject(new DOMException('Use getDisplayMedia to share a screen', 'NotAllowedError'));
     if (!c || !c.audio) return real.call(this, c);
     if (!c.video) return Promise.resolve(silent());
     return real.call(this, { video: c.video }).then((v) => { const s = silent(); v.getVideoTracks().forEach((t) => s.addTrack(t)); return s; });
   };
+  // the older name for the same thing goes the same way
+  if (typeof Navigator === 'function' && Navigator.prototype.webkitGetUserMedia) Navigator.prototype.webkitGetUserMedia = function (c, yes, no) { this.mediaDevices.getUserMedia(c).then(yes, no); };
   window.__ctMicOff = true;
 } catch (e) {} })();`;
 let hookSource = '';
@@ -391,15 +480,30 @@ ipcMain.on('ct:hello', (e) => {
 });
 ipcMain.on('ct:audio', (e, m) => {
   const a = accountOfSender(e);
-  if (!a || paused || !m?.pcm || R(a.id).capturing === false) return;
+  if (!a || paused || !(m?.pcm instanceof ArrayBuffer || ArrayBuffer.isView(m?.pcm)) || R(a.id).capturing === false) return;
   const pcm = Buffer.from(m.pcm instanceof ArrayBuffer ? new Uint8Array(m.pcm) : m.pcm);
+  if ((R(a.id).ws?.bufferedAmount || 0) > 32 * 1024 * 1024) return;    // the server stopped reading: don't pile audio up in memory
   sendTo(a, { type: 'track-audio', user: String(m.user), name: m.name ?? null, ch: m.ch ?? null, t: m.t, pcm: pcm.toString('base64') });
 });
 ipcMain.on('ct:hook-status', (e, s) => {
   const a = accountOfSender(e); if (!a || !s || typeof s !== 'object') return;
   const r = R(a.id);
-  const wasIn = !!(r.status?.pcs && r.status?.tracks);
+  const wasIn = inCallOf(r.status);
+  if (s.occ && !Array.isArray(s.occ)) s = { ...s, occ: undefined };
   r.status = s; r.statusAt = Date.now();
+  // Where it was last seen in voice, noted on every report (auto-join's own check runs less
+  // often, and not while paused): a kick right after joining must still read as one.
+  const here = s.me ? connectedChannelId(s) : null;
+  if (here) {
+    const gid = guildOf(a.directory || [], here)?.guildId || (s.channel?.id === here ? s.channel.guild : null) || (r.lastIn?.channelId === here ? r.lastIn.guildId : null) || null;
+    // Taken out of one channel and in another before auto-join's next check: the first still counts.
+    if (r.lastIn?.outAt && r.lastIn.channelId !== here) noteKick(a);
+    r.lastIn = { channelId: here, guildId: gid, at: r.statusAt };
+  } else if (s.me && r.lastIn && !r.lastIn.outAt && (r.pageAt || 0) <= r.lastIn.at) {
+    // Out of voice, said by the same page that was in it: a reload before auto-join's next check must not make this look like the reload's doing.
+    r.lastIn.outAt = r.statusAt;
+    if ((r.navAt || 0) > (r.pageAt || 0)) console.log(`auto-join: ${nameOf(a)} was out of voice while its page was being replaced; counted as taken out`);
+  }
   const me = s.me;
   // Signed in but no server list: the page was read while signed out (the list is
   // otherwise only re-read every 10 minutes). Ask again, at most every 30 seconds.
@@ -410,7 +514,7 @@ ipcMain.on('ct:hook-status', (e, s) => {
     a.userId = me.id; a.label = me.name || a.label; saveAccounts(); hello(a); buildMenu(); broadcast();
     if (!r.hint) winOf(a.id)?.setTitle(`Discord · ${nameOf(a)}${a.role === 'listener' ? ' (listener)' : ''}`);
   }
-  const inCall = !!(s.pcs && s.tracks);
+  const inCall = inCallOf(s);
   if (inCall && r.hint) { r.hint = null; clearJoinHint(a); }
   const deaf = !!(me?.self && (me.self.deaf || me.self.selfDeaf));
   if (inCall !== wasIn || deaf !== !!r.deaf) { r.deaf = deaf; broadcast(); }
@@ -418,13 +522,14 @@ ipcMain.on('ct:hook-status', (e, s) => {
 });
 ipcMain.on('ct:directory', (e, dir) => {
   const a = accountOfSender(e); if (!a || !Array.isArray(dir)) return;
-  a.directory = dir.slice(0, 200).map((g) => ({ id: String(g.id), name: String(g.name || ''),
-    channels: (g.channels || []).slice(0, 100).map((c) => ({ id: String(c.id), name: String(c.name || '') })) }));
+  a.directory = dir.filter(isObject).slice(0, 200).map((g) => ({ id: String(g.id), name: String(g.name || ''),
+    channels: (Array.isArray(g.channels) ? g.channels : []).filter(isObject).slice(0, 100).map((c) => ({ id: String(c.id), name: String(c.name || '') })) }));
   a.directoryAt = Date.now(); saveAccounts();
 });
 ipcMain.on('ct:names', (e, names) => {
-  if (!accountOfSender(e) || !names || typeof names !== 'object') return;
-  try { fs.writeFileSync(namesFile(), JSON.stringify({ ...loadNames(), ...names })); } catch {}
+  if (!accountOfSender(e) || !isObject(names)) return;
+  const good = Object.entries(names).filter(([id, n]) => /^\d{15,22}$/.test(id) && typeof n === 'string' && n).slice(0, 5000).map(([id, n]) => [id, n.slice(0, 100)]);
+  if (good.length) writeJson(namesFile(), { ...loadNames(), ...Object.fromEntries(good) });
 });
 setInterval(() => { for (const a of accounts) winOf(a.id)?.webContents.send('ct:want-directory'); }, 10 * 60000);
 setInterval(autoJoinTick, AUTOJOIN_TICK);
@@ -514,6 +619,16 @@ function createDashboard() {
     if (!server) splash(stoppedByUser ? 'The server is stopped. Nothing is being transcribed.' : 'Server not running.', { offerStart: true, error: !stoppedByUser });
     else setTimeout(async () => { if (await serverUp()) showDashboard(); }, 1000);
   });
+  // The dashboard's page crashed (out of memory, say): bring it back, waiting longer each time.
+  let crashes = [];
+  dash.webContents.on('render-process-gone', (_e, det) => {
+    if (quitting || det?.reason === 'clean-exit') return;
+    const t = Date.now(); crashes = crashes.filter((x) => t - x < 600000).concat(t);
+    setTimeout(() => {
+      if (quitting || !dash || dash.isDestroyed()) return;
+      if (server && !updating) showDashboard(); else noServer();
+    }, Math.min(1000 * 2 ** (crashes.length - 1), 60000));
+  });
   splash('Starting…');
 }
 
@@ -527,37 +642,68 @@ function chromeUserAgent() {
 // applies to that account only (sign-in, pages, API, gateway). Chromium's
 // proxy rules cannot carry credentials, so app.on('login') answers the
 // proxy's challenge with the credentials from the same account.
+const relays = new Map();          // account id -> its SOCKS5 relay
+const useRelay = (id, relay) => { relays.get(id)?.close(); if (relay) relays.set(id, relay); else relays.delete(id); };
 const proxyApplied = new Set();    // partitions we changed (so clearing one goes back to the system)
+// Offline: everything goes to a proxy that isn't there (addresses on this computer too, which skip a proxy otherwise).
+const BLOCKED = { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', proxyBypassRules: '<-loopback>' };
 async function applyProxy(a) {
   const p = a.proxyEnc ? { ok: false, error: 'The saved proxy could not be unlocked.' } : parseProxy(a.proxy);
-  if (!p.ok) return p;
+  if (!p.ok) {
+    // This account was set to use a proxy we can't use now (it couldn't be unlocked,
+    // or it no longer reads right): block its network rather than let its Discord
+    // window go out on your own address. Setting a new proxy for it lifts this.
+    if (a.proxyEnc || a.proxy) {
+      try { const ses = session.fromPartition(a.partition); await ses.setProxy(BLOCKED); proxyApplied.add(a.partition); } catch {}
+    }
+    return p;
+  }
   // Accounts that never had a proxy keep Electron's own default (the system
   // network, or a command-line --proxy-server), so we don't override it.
   if (!p.proxy && !p.direct && !p.pac && !proxyApplied.has(a.partition)) return { ok: true, direct: false };
   const ses = session.fromPartition(a.partition);
+  let relay = null;
   try {
-    await ses.setProxy(p.config);
+    if (needsRelay(p.proxy)) relay = await startRelay(p.proxy);      // Chromium can't sign in to SOCKS5: see socks-relay.js
+    await ses.setProxy(relay ? { mode: 'fixed_servers', proxyRules: `http://${relay.host}:${relay.port}` } : p.config);
     proxyApplied.add(a.partition);
+    useRelay(a.id, relay);
+    // The browser keeps the login it last gave a proxy address. Webshare's proxies share one
+    // address, so without this a new pick would go on with the old login (and exit).
+    try { await ses.clearAuthCache(); } catch {}
     try { await ses.closeAllConnections(); } catch {}   // don't reuse sockets from the old proxy
     return { ok: true, proxy: p.proxy || null, direct: !!p.direct };
   } catch {
+    relay?.close();
+    if (p.proxy || p.pac) try { await ses.setProxy(BLOCKED); proxyApplied.add(a.partition); } catch {}   // offline, not your own address
     return { ok: false, error: 'Chromium could not use that proxy.' };
   }
 }
 
-async function setAccountProxy(id, value) {
+// One change at a time per account: two at once could leave it on the first one's proxy while showing the second.
+const proxyTurn = new Map();
+function setAccountProxy(id, value) {
+  const run = (proxyTurn.get(id) || Promise.resolve()).then(() => changeProxy(id, value));
+  proxyTurn.set(id, run.catch(() => {}));
+  return run;
+}
+async function changeProxy(id, value) {
   const a = acct(id); if (!a) return { error: 'That account no longer exists.' };
   const raw = String(value == null ? '' : value).trim();
   const p = parseProxy(raw);
   if (!p.ok) return { error: p.error };
   const before = a.proxy, beforeEnc = a.proxyEnc;
   if (raw) { a.proxy = raw; delete a.proxyEnc; } else { delete a.proxy; delete a.proxyEnc; }
-  saveAccounts();
-  const r = await applyProxy(a);
-  if (!r.ok) {                        // keep the old, working setting
+  const putBack = () => {             // keep the old, working setting
     if (before) a.proxy = before; else delete a.proxy;
     if (beforeEnc) a.proxyEnc = beforeEnc; else delete a.proxyEnc;
     saveAccounts();
+  };
+  // Not saved: after a restart the account would load without it, on your own address.
+  if (!saveAccounts()) { putBack(); return { error: 'Couldn\'t save the proxy, so nothing was changed. Is the disk full?' }; }
+  const r = await applyProxy(a);
+  if (!r.ok) {
+    putBack();
     await applyProxy(a);
     return { error: r.error };
   }
@@ -583,14 +729,14 @@ let webshareCache = null;                 // { at, key, list }: five minutes, so
 async function setWebshareKey(key) {
   key = key.trim();
   webshareCache = null;
-  if (!key) { try { fs.unlinkSync(webshareFile()); } catch {} return { ok: true, hasKey: false }; }
+  if (!key) { for (const f of [webshareFile(), webshareFile() + '.bak']) try { fs.unlinkSync(f); } catch {} return { ok: true, hasKey: false }; }
   if (!/^[A-Za-z0-9_.-]{8,200}$/.test(key)) return { error: 'That doesn\'t look like a Webshare API key. Copy it from Webshare\'s API keys page.' };
   let list;
   try { list = await webshare.listProxies(key, webshareFetch); }      // check it works before saving it
   catch (err) { return { error: err.message || 'Couldn\'t check that key with Webshare.' }; }
   const enc = (() => { try { return safeStorage.isEncryptionAvailable(); } catch { return false; } })();
   const data = enc ? { keyEnc: safeStorage.encryptString(key).toString('base64') } : { key };
-  try { fs.writeFileSync(webshareFile(), JSON.stringify(data), { mode: 0o600 }); } catch { return { error: 'Couldn\'t save the key.' }; }
+  if (!writeJson(webshareFile(), data)) return { error: 'Couldn\'t save the key.' };
   webshareCache = { at: Date.now(), key, list };
   return { ok: true, hasKey: true, count: list.length };
 }
@@ -635,8 +781,10 @@ async function useWebshare(id, proxyId) {
 // proxy host and port (some requests start outside the page).
 function proxyDetailsFor(wc, authInfo) {
   if (!authInfo || !authInfo.isProxy) return null;
-  const a = accountOfWebContents(wc) || accounts.find((x) => proxyLogin(x.proxy, authInfo.host, authInfo.port));
-  return a ? proxyLogin(a.proxy, authInfo.host, authInfo.port) : null;
+  const owner = accountOfWebContents(wc);
+  // One of our own SOCKS5 relays: its login, and only for the account it belongs to.
+  for (const [id, y] of relays) if (authInfo.host === y.host && Number(authInfo.port) === y.port) return !owner || owner.id === id ? { username: y.username, password: y.password } : null;
+  return pickProxyLogin(accounts, owner, authInfo.host, authInfo.port);
 }
 
 function setupDiscordSession(a) {
@@ -652,15 +800,29 @@ function setupDiscordSession(a) {
     && !(listener() && (perm === 'display-capture' || (perm === 'media' && input(types))))
     && !(perm === 'media' && types.includes('audio'));                   // never the microphone
   const log = TEST && process.env.CT_PERMLOG ? (...x) => console.log('PERM', a.role, ...x) : () => {};
-  ses.setPermissionRequestHandler((_wc, perm, cb, details) => { const r = ok(perm, details.requestingUrl, details.mediaTypes || []); log('request', perm, JSON.stringify(details.mediaTypes || []), r); cb(r); });
+  // Screen sharing asks here first, both the normal way (getDisplayMedia) and Chromium's old one
+  // (getUserMedia with chromeMediaSource: "desktop"), and the two look the same. The old one never
+  // reaches the handler below, so saying yes at once would give the page your screen without asking.
+  // So the picker opens here, and what you pick is kept for the handler below, once.
+  let picked = null;
+  ses.setPermissionRequestHandler(async (_wc, perm, cb, details) => {
+    let r = ok(perm, details.requestingUrl, details.mediaTypes || []);
+    if (r && perm === 'display-capture') {
+      picked = null;
+      const src = await Promise.resolve().then(() => pickShareSource(a)).catch(() => null);
+      if (src) { const p = picked = { src }; setTimeout(() => { if (picked === p) picked = null; }, 5000); }
+      r = !!src;
+    }
+    log('request', perm, JSON.stringify(details.mediaTypes || []), r); cb(r);
+  });
   // Checks only report state (and Chromium also checks before playing audio on a machine
   // without speakers), so they stay allowed; actual camera/microphone requests are refused.
   ses.setPermissionCheckHandler((_wc, perm, origin, details) => { const r = allowed.has(perm) && isDiscordUrl(origin || ''); log('check', perm, details?.mediaType, r); return r; });
   // Screen share ("Share Your Screen" / Go Live): our own picker, which also
   // offers the transcriber itself — a clean compact view of this account's call.
-  ses.setDisplayMediaRequestHandler(async (_req, cb) => {
-    if (listener()) { cb({}); return; }
-    try { cb((await pickShareSource(a)) || {}); } catch { cb({}); }
+  ses.setDisplayMediaRequestHandler((_req, cb) => {
+    const p = picked; picked = null;
+    try { cb(listener() || !p ? {} : p.src); } catch { try { cb({}); } catch {} }
   });
   return ses;
 }
@@ -682,13 +844,16 @@ function openShareView(ch = '') {
     w.webContents.on('will-navigate', (e) => e.preventDefault());
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     w.on('closed', () => { if (shareWins.get(ch) === w) shareWins.delete(ch); });
-    w.webContents.once('did-finish-load', () => { w.showInactive(); setTimeout(() => resolve(w), 400); });
-    w.loadURL(BASE + '?view=share' + (ch ? '&ch=' + encodeURIComponent(ch) : '')).catch(() => resolve(w));
+    // Didn't load (the server is down) or crashed: close it, so the next try gets a new one instead of a blank page.
+    const gone = () => { resolve(null); if (!w.isDestroyed()) w.destroy(); };
+    w.webContents.on('render-process-gone', gone);
+    w.webContents.once('did-finish-load', () => { if (w.isDestroyed()) return; w.showInactive(); setTimeout(() => resolve(w.isDestroyed() ? null : w), 400); });
+    w.loadURL(BASE + '?view=share' + (ch ? '&ch=' + encodeURIComponent(ch) : '')).catch(gone);
   });
 }
 
 async function sourceFor(id, ch = '') {
-  if (id === 'app:share') { const w = await openShareView(ch); return { video: w.webContents.mainFrame }; }
+  if (id === 'app:share') { const w = await openShareView(ch); return w && { video: w.webContents.mainFrame }; }
   if (id === 'app:dash') { if (!dash || dash.isDestroyed()) return null; return { video: dash.webContents.mainFrame }; }
   const src = pickerSources.get(id);
   if (!src) return null;
@@ -778,28 +943,56 @@ function createDiscord(a, { show = true, url } = {}) {
   const wc = w.webContents;
   wc.setAudioMuted(!!a.muted);
   wc.on('will-navigate', (e, u) => { if (!isDiscordUrl(u)) { e.preventDefault(); openExternal(u); } });
-  wc.on('will-redirect', (e, u) => { if (!isDiscordUrl(u)) { e.preventDefault(); openExternal(u); } });
+  wc.on('will-redirect', (e, u) => { if (e.isMainFrame === false) return; if (!isDiscordUrl(u)) { e.preventDefault(); openExternal(u); } });
   wc.setWindowOpenHandler(({ url: u }) => { openExternal(u); return { action: 'deny' }; });
   // Auto-join: note every reload, so a voice drop it caused reads as ours and not as
   // a kick; and bring a crashed page back (auto-join then rejoins its channel).
-  wc.on('did-start-navigation', (d) => { if (d?.isMainFrame !== false && !d?.isSameDocument) R(a.id).navAt = Date.now(); });
-  wc.on('render-process-gone', (_e, det) => {
-    R(a.id).navAt = Date.now();
-    console.log(`page for ${nameOf(a)} went away (${det?.reason}); reloading it`);
-    if (det?.reason !== 'clean-exit' && !quitting) setTimeout(() => {
-      if (w.isDestroyed()) return;
+  let reloadTimer = 0, loadFails = 0;        // one waiting reload at most; any navigation since makes it moot
+  const reloadIn = (ms, u) => {
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      if (w.isDestroyed() || quitting) return;
       R(a.id).navAt = Date.now();
-      w.loadURL(wc.getURL() || discordUrl(a)).catch(() => {});
-    }, 3000);
+      w.loadURL(u || discordUrl(a)).catch(() => {});
+    }, ms);
+  };
+  wc.on('did-start-navigation', (d) => {
+    if (d?.isMainFrame === false || d?.isSameDocument) return;
+    clearTimeout(reloadTimer); R(a.id).navAt = Date.now();
+  });
+  // The page couldn't load (no network yet at login, a proxy that is down for a moment):
+  // try again after 5 s, 10 s, 20 s… up to 5 min. -3 is a load cut off by a newer one.
+  wc.on('did-fail-load', (_e, code, desc, u, isMainFrame) => {
+    if (isMainFrame === false || code === -3) return;
+    const wait = Math.min(5000 * 2 ** loadFails++, 300000);
+    console.log(`page for ${nameOf(a)} didn't load (${desc || code}); trying again in ${Math.round(wait / 1000)} s`);
+    reloadIn(wait, isDiscordUrl(u) ? u : null);
+  });
+  // The new page is here. (Until now the old one was still up and reporting, so noted again: its last
+  // report must not make this reload look like a kick.) An error answer, like a proxy that refused
+  // the login, isn't a page that loaded: the waits go on growing.
+  wc.on('did-navigate', (_e, _u, code) => {
+    if (!(code >= 400)) loadFails = 0;
+    R(a.id).navAt = R(a.id).pageAt = Date.now();
+  });
+  wc.on('render-process-gone', (_e, det) => {
+    R(a.id).navAt = R(a.id).pageAt = Date.now();
+    // Waits longer after each crash in the last 10 minutes (3 s, 6 s, 12 s… up to 5 min),
+    // so a page that keeps crashing doesn't reload in a tight loop.
+    const rr = R(a.id), t = Date.now();
+    rr.crashes = (rr.crashes || []).filter((x) => t - x < 600000).concat(t);
+    const wait = Math.min(3000 * 2 ** (rr.crashes.length - 1), 300000);
+    console.log(`page for ${nameOf(a)} went away (${det?.reason}); reloading it in ${Math.round(wait / 1000)} s`);
+    if (det?.reason !== 'clean-exit' && !quitting) reloadIn(wait, wc.getURL());
   });
   w.on('page-title-updated', (e) => e.preventDefault());      // keep "Discord · <account>"
   if (a.role === 'listener') wc.on('did-finish-load', () => wc.insertCSS('*,*::before,*::after{animation-duration:0s!important;transition-duration:0s!important}').catch(() => {}));
   w.on('close', (e) => { if (!quitting && acct(a.id)) { e.preventDefault(); w.hide(); broadcast(); } });   // stay in the call
-  w.on('closed', () => { const rr = rt.get(a.id); if (rr && rr.win === w) { rr.win = null; try { rr.ws?.close(); } catch {} } });
+  w.on('closed', () => { clearTimeout(reloadTimer); const rr = rt.get(a.id); if (rr && rr.win === w) { rr.win = null; try { rr.ws?.close(); } catch {} } });
   w.on('show', broadcast); w.on('hide', broadcast);
   w.once('ready-to-show', () => { if (show && (!TEST || process.env.CT_SHOW === '1')) w.show(); });
   w.loadURL(url || discordUrl(a)).catch(() => {});
-  if (server || TEST) connect(a);
+  connect(a);                          // (retries every 2 s while the server is down, so a window opened then still connects)
   return w;
 }
 
@@ -832,8 +1025,8 @@ function setAccountDetails(id, c) {
   const v = cleanCreds(c);
   if (v) a.creds = v; else delete a.creds;
   delete a.credsEnc;
-  saveAccounts(); broadcast();
-  return { ok: true };
+  const saved = saveAccounts(); broadcast();
+  return saved ? { ok: true } : { error: 'Couldn\'t save the details. Is the disk full?' };
 }
 
 // proxy (optional), chosen before the window opens so Discord never sees the account without it:
@@ -863,7 +1056,13 @@ async function addAccount(mode = 'signin', proxy = null, creds = null) {
     }
   }
   const c = cleanCreds(creds); if (c) a.creds = c;
-  accounts.push(a); saveAccounts(); buildMenu();
+  accounts.push(a);
+  if (!saveAccounts() && a.proxy) {    // it would come back after a restart without its proxy
+    accounts = accounts.filter((x) => x !== a); saveAccounts(); useRelay(id, null);
+    await session.fromPartition(a.partition).setProxy({ mode: 'system' }).catch(() => {}); proxyApplied.delete(a.partition);
+    return { error: 'Couldn\'t save the new account and its proxy. Is the disk full?' };
+  }
+  buildMenu();
   const w = createDiscord(a, { show: true, url: discordUrl(a, mode === 'create' ? '/register' : '/login') });
   if (mode === 'create') {
     w.setTitle('New Discord account: sign up here, then confirm the email Discord sends you');
@@ -887,7 +1086,7 @@ async function removeAccount(id) {
   const w = winOf(id); const r = rt.get(id);
   try { r?.ws?.close(); } catch {}
   if (w) w.destroy();
-  rt.delete(id);
+  rt.delete(id); useRelay(id, null);
   await session.fromPartition(a.partition).clearStorageData().catch(() => {});
   buildMenu(); broadcast();
   return { ok: true };
@@ -924,6 +1123,7 @@ function transcribeChannel(guildId, channelId) {
   const r = R(a.id);
   const url = discordUrl(a, `/channels/${guildId}/${channelId}`);
   r.hint = { guildId, channelId, at: Date.now() };
+  if (r.lastIn?.outAt && r.lastIn.channelId !== channelId) noteKick(a);
   r.lastIn = null;                               // you picked a channel: don't rejoin the old one
   const w = winOf(a.id);
   if (w) w.loadURL(url).catch(() => {}); else createDiscord(a, { url });
@@ -974,22 +1174,56 @@ function occOf(status) {
 // Discord's real Join Voice button has no aria-label (just the text) and sits inside
 // a div whose class has "joinButton"; clicking that div does nothing, so find the
 // button itself by its text first.
-const CLICK_JOIN_JS = `(() => {
-  const want = /^(join voice|join call)$/i;
-  const el = [...document.querySelectorAll('button, [role="button"]')].find((e) => want.test((e.getAttribute('aria-label') || e.textContent || '').trim()))
-    || document.querySelector('button[aria-label*="Join Voice" i], button[aria-label*="Join Call" i], [class*="joinButton"] button, #join, [class*="joinButton"]');
+const CLICK_JOIN_JS = (channelId) => `(() => {
+  // Only on the channel auto-join opened: never a Join button on some other page.
+  const want = ${JSON.stringify(String(channelId))};
+  const here = location.pathname.split('/').filter(Boolean).pop() === want || new URLSearchParams(location.search).get('ch') === want;
+  if (!here) return false;
+  // Not a button inside the chat: a bot or an invite there can carry any label.
+  const inChat = (e) => !!e.closest?.('[id^="chat-messages"], [id^="message-"], [class*="messageListItem"]');
+  const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
+  const pick = (q, ok) => [...document.querySelectorAll(q)].find((e) => !inChat(e) && ok(label(e)));
+  const el = pick('button, [role="button"]', (t) => /^join voice$/i.test(t))      // (not "Join Call": that is someone's private call)
+    || pick('button[aria-label*="Join Voice" i], [class*="joinButton"] button, #join', (t) => !/join call|mute|deafen/i.test(t));   // Discord in another language
   if (el) { el.click(); return true; } return false; })()`;
-function autoJoinChannel(a, cand) {
+// May auto-join still go to this channel: flagged, and not stopped there since?
+const mayJoin = (a, cand) => !!flagFor(channelFlags, cand.guildId, { id: cand.channelId, name: cand.name })?.auto
+  && !(rt.get(a.id)?.autoStop || {})[cand.guildId] && !(rt.get(a.id)?.autoStop || {})['ch:' + cand.channelId];
+// `from`: the channel the account was in when this was decided (null = none).
+async function autoJoinChannel(a, cand, from = null) {
   const r = R(a.id), w = winOf(a.id); if (!w) return;
-  r.autoTarget = cand.channelId; r.autoTargetAt = Date.now(); r.autoJoined = null;
+  const at = Date.now();
+  r.autoTarget = cand.channelId; r.autoTargetAt = at; r.autoJoined = null; r.autoGuild = cand.guildId;
+  // Reports are a few seconds old: ask the page where it is right now, and leave it alone
+  // if you put it in a call (or moved it) meanwhile.
+  const here = await Promise.race([sleep(3000), w.webContents.executeJavaScript('window.__dtHook?.here ? { ch: window.__dtHook.here() } : null').catch(() => null)]);
+  if (r.autoTarget !== cand.channelId || r.autoTargetAt !== at || winOf(a.id) !== w) return;
+  if (!here || (here.ch || null) !== (from || null) || !appSettings().autoJoin || paused || !mayJoin(a, cand)) { r.autoTarget = null; return; }
   const url = discordUrl(a, `/channels/${cand.guildId}/${cand.channelId}`);
-  w.webContents.once('did-finish-load', () => setTimeout(() => {
-    sendWatchList(a);
-    winOf(a.id)?.webContents.executeJavaScript(CLICK_JOIN_JS, true).catch(() => {});
-  }, 2500));
+  const wc = w.webContents;
+  // One load, one click: the listeners go as soon as this load ends either way, so a
+  // failed or replaced load can't leave a click waiting for whatever page loads next.
+  const done = () => { wc.removeListener('did-finish-load', onLoad); wc.removeListener('did-fail-load', onFail); };
+  const onLoad = () => {
+    done();
+    setTimeout(() => {
+      const ww = winOf(a.id);
+      if (!ww || ww.webContents !== wc || R(a.id).autoTarget !== cand.channelId) return;   // moved on since
+      if (!appSettings().autoJoin || paused || !mayJoin(a, cand)) return;                   // Auto or the channel's flag turned off meanwhile
+      if (R(a.id).lastIn?.outAt) { R(a.id).autoTarget = null; return; }                     // taken out of the last channel as it left: the next check stops auto-join there
+      if (!onChannelPage(wc.getURL(), cand.channelId)) return;                             // ended up on another page
+      sendWatchList(a);
+      wc.executeJavaScript(CLICK_JOIN_JS(cand.channelId), true).then((hit) => { if (hit === true && r.autoTargetAt === at) r.clickedAt = at; }).catch(() => {});
+    }, 2500);
+  };
+  // (-3: the page that was still loading got cut off by this one; this load is still coming)
+  const onFail = (_e, code, _desc, _url, isMainFrame) => { if (isMainFrame !== false && code !== -3) done(); };
+  wc.on('did-finish-load', onLoad);
+  wc.on('did-fail-load', onFail);
   w.loadURL(url).catch(() => {});
   broadcast();
 }
+const HINT_MS = 10 * 60000;        // how long "click Join Voice" waits for you before auto-join may use that account again
 // Runs on a timer. For each free account, join the best open flagged channel;
 // for a channel that has gone quiet, move on to the next one.
 // An account left alone in any channel (fewer than AUTOJOIN_MIN real people) for
@@ -998,8 +1232,34 @@ function autoJoinChannel(a, cand) {
 // because its page reloaded or crashed goes back; one taken out of voice any other
 // way (a kick, a moderator's disconnect, your own Leave) stops auto-joining in that
 // server until Auto is turned off and on again.
+// Taken out of voice: stop auto-join in that server (and never straight back into that channel).
+function stopAfterLeaving(a, r, back, directory, now) {
+  const g = guildOf(directory, back.channelId);
+  const gid = back.guildId || g?.guildId;
+  const gName = g?.guildName || (a.directory || []).find((x) => x.id === gid)?.name || '';
+  (r.cooldowns ||= {})[back.channelId] = now + AUTOJOIN_COOLDOWN;
+  r.autoStop ||= {};
+  // The server when it is known; else that channel, for good (until Auto goes off and on),
+  // if it is one auto-join could join (leaving a private call yourself stops nothing).
+  if (gid) r.autoStop[gid] = { guildId: gid, guildName: gName, channelName: g?.name || '', at: now };
+  else if (channelFlags[back.channelId]?.auto || isManaged({ directory, flags: channelFlags, channelId: back.channelId })) r.autoStop['ch:' + back.channelId] = { channelId: back.channelId, guildName: '', channelName: g?.name || '', at: now };
+  saveAutoStops();
+  console.log(`auto-join: ${nameOf(a)} left voice in ${gName || gid || back.channelId} without the app moving it; stopped there`);
+}
+// Closing the app (or its server going away) before the next check must not lose a kick either.
+function noteKick(a) {
+  const r = rt.get(a.id), back = r?.lastIn;
+  if (!back?.outAt || !appSettings().autoJoin) return;
+  r.lastIn = null; stopAfterLeaving(a, r, back, a.directory || [], Date.now());
+}
+function noteKicksNow() { for (const a of accounts) noteKick(a); }
+// The computer slept: that time wasn't silence, and nobody was alone in a channel for it.
+function afterSleep() {
+  const now = Date.now();
+  for (const r of rt.values()) { if (r.inSince) r.inSince = now; if (r.aloneSince) r.aloneSince = now; }
+}
 function autoJoinTick() {
-  if (!appSettings().autoJoin || paused) return;
+  if (!proxiesReady || !appSettings().autoJoin || paused) return;
   const now = Date.now();
   // Only the main account's window opens at start; Auto needs the others too, so
   // open every signed-in account's window in the background.
@@ -1012,8 +1272,14 @@ function autoJoinTick() {
     const ch = connectedChannelId(r.status);
     if (ch) { connectedNow.set(ch, a.id); ownCount.set(ch, (ownCount.get(ch) || 0) + 1); }
   }
+  // A join still on its way holds its channel too, so a second account doesn't pile in meanwhile.
   for (const a of accounts) {
+    const r = rt.get(a.id);
+    if (r?.autoTarget && now - (r.autoTargetAt || 0) <= 20000 && !connectedNow.has(r.autoTarget)) connectedNow.set(r.autoTarget, a.id);
+  }
+  for (const a of accounts) try {           // (something odd from one account's page must not stop the others)
     const r = rt.get(a.id), w = winOf(a.id);
+    if (r?.hint && now - (r.hint.at || 0) > HINT_MS) { r.hint = null; clearJoinHint(a); }   // "Transcribe a channel" asked for, never joined
     if (!w || !r || !r.wsOpen || r.capturing === false || r.hint) continue;
     if (now - (r.statusAt || 0) > 15000 || !r.status) continue;
     const status = r.status;
@@ -1022,44 +1288,60 @@ function autoJoinTick() {
     sendWatchList(a, connected || r.lastIn?.channelId || null);                  // keep the page's watch list current across reloads
     r.cooldowns = r.cooldowns || {};
     for (const id of Object.keys(r.cooldowns)) if (r.cooldowns[id] <= now) delete r.cooldowns[id];
+    if (connected && r.noShow) r.noShow = r.noShow.filter((x) => x.ch !== connected);      // it does get in there
     // Resolve a join we started: confirm it, or give up and cool the channel down.
     if (r.autoTarget) {
       if (connected === r.autoTarget) { r.autoJoined = r.autoTarget; r.autoTarget = null; r.autoJoinAt = now; }
-      else if (now - (r.autoTargetAt || 0) > 20000) { r.cooldowns[r.autoTarget] = now + AUTOJOIN_COOLDOWN; r.autoTarget = null; }
+      else if (!connected && r.lastIn?.channelId === r.autoTarget && r.lastIn.at > (r.autoTargetAt || 0)) r.autoTarget = null;   // it got in and is out again already: handled below
+      else if (now - (r.autoTargetAt || 0) > 20000) {
+        const ch = r.autoTarget;
+        r.cooldowns[ch] = now + AUTOJOIN_COOLDOWN; r.autoTarget = null;
+        // Join was clicked, yet its page never said it got in. That happens twice when something throws it
+        // out within a second (a bot, too quick for the page's reports): stop there instead of trying for ever.
+        // (However long ago the first was: a wrong stop is seen and undone, a rejoin after a kick is not.)
+        // A third time anywhere in that server within an hour stops the whole server. (In another
+        // channel now: it was moved, which is not being thrown out.)
+        if (!connected && r.clickedAt && r.clickedAt === r.autoTargetAt) {
+          const g = guildOf(a.directory || [], ch), gid = g?.guildId || r.autoGuild || '';     // (a channel made a moment ago isn't in the directory)
+          (r.noShow ||= []).push({ ch, gid, at: now });
+          const all = !!gid && r.noShow.filter((x) => x.gid === gid && now - x.at < 3600000).length >= 3;
+          if (all || r.noShow.filter((x) => x.ch === ch).length >= 2) {
+            (r.autoStop ||= {})[all ? gid : 'ch:' + ch] = { ...(all ? { guildId: gid } : { channelId: ch }), guildName: g?.guildName || (a.directory || []).find((x) => x.id === gid)?.name || '', channelName: g?.name || '', at: now };
+            saveAutoStops(); broadcast();
+            console.log(`auto-join: ${nameOf(a)} clicked Join in ${g?.name || ch} and never got in, again; stopped in ${all ? 'that server' : 'that channel'}`);
+          }
+        }
+      }
       else continue;                              // still connecting; give it a moment
     }
     if (!connected) r.autoJoined = null;
+    if (!connected && justLeft(r.lastIn, now, AUTOJOIN_BLIP)) continue;      // it may be back in a moment; nothing is joined until that is clear
     r.autoStop = r.autoStop || {};
-    // Left voice without the app moving it: a reload or crash goes back; a kick,
-    // a moderator's disconnect or your own Leave stops auto-join in that server.
+    // The page's own occupancy, plus what its voice lobby shows (channels made since
+    // the directory was read, in servers flagged as a whole).
+    const live = withLobby({ directory: a.directory || [], lobby: status.lobby, flags: channelFlags, occ: occOf(status), selfId: status.me?.id || null });
+    // Left voice without the app moving it: a reload or crash goes back (to a flagged
+    // channel only); a kick, a moderator's disconnect or your own Leave stops auto-join
+    // in that server, and that is remembered across restarts.
     if (!connected && r.lastIn) {
       const why = classifyLeave({ lastIn: r.lastIn, navAt: r.navAt || 0 }), back = r.lastIn;
       r.lastIn = null;
       if (why === 'removed') {
-        const g = guildOf(a.directory || [], back.channelId);
-        const gid = back.guildId || g?.guildId;
-        const gName = g?.guildName || (a.directory || []).find((x) => x.id === gid)?.name || '';
-        r.cooldowns[back.channelId] = now + AUTOJOIN_COOLDOWN;   // never straight back into the channel it was taken out of
-        if (gid) r.autoStop[gid] = { guildId: gid, guildName: gName, channelName: g?.name || '', at: now };
-        console.log(`auto-join: ${nameOf(a)} left voice in ${gName || gid} without the app moving it; stopped there`);
+        stopAfterLeaving(a, r, back, live.directory, now);
         broadcast();
       } else {
-        const o = occOf(status)[back.channelId];
         const held = connectedNow.has(back.channelId) && connectedNow.get(back.channelId) !== a.id;
-        const open = !o || (o.count >= AUTOJOIN_MIN && !(o.limit > 0 && o.count >= o.limit));
-        const g = guildOf(a.directory || [], back.channelId), gid = back.guildId || g?.guildId;
-        if (gid && !held && open && !((r.cooldowns[back.channelId] || 0) > now)) {
-          console.log(`auto-join: ${nameOf(a)} dropped out of ${g?.name || back.channelId} when its page reloaded; going back`);
-          autoJoinChannel(a, { guildId: gid, channelId: back.channelId, name: g?.name || '' });
+        const to = goBackTo({ back, directory: live.directory, flags: channelFlags, stops: r.autoStop, held, occ: live.occ,
+          cooldowns: r.cooldowns, now, minPeople: AUTOJOIN_MIN });
+        if (to) {
+          console.log(`auto-join: ${nameOf(a)} dropped out of ${to.name || back.channelId} when its page reloaded; going back`);
+          autoJoinChannel(a, to, null);
           connectedNow.set(back.channelId, a.id);
           continue;
         }
       }
     }
     if (connected !== r.inCh) { r.inCh = connected; r.inSince = now; }   // when it got to this channel, however it got there
-    // The page's own occupancy, plus what its voice lobby shows (channels made since
-    // the directory was read, in servers flagged as a whole).
-    const live = withLobby({ directory: a.directory || [], lobby: status.lobby, flags: channelFlags, occ: occOf(status), selfId: status.me?.id || null });
     if (connected) {
       // Which server it is in: from the directory (or the lobby, for a channel made since
       // it was read), else the page's own report. A kick needs this to stop in the right server.
@@ -1074,15 +1356,20 @@ function autoJoinTick() {
     const alone = isAlone({ occ, channelId: connected, ownHere: Math.max(0, (ownCount.get(connected) || 0) - 1), minPeople: AUTOJOIN_MIN });
     if (!alone || r.aloneIn !== connected) { r.aloneIn = alone ? connected : null; r.aloneSince = alone ? now : 0; }
     const ownChannels = new Set([...connectedNow.keys()].filter((ch) => connectedNow.get(ch) !== a.id));
-    const cands = candidates({ directory: live.directory.filter((g) => !r.autoStop[g.id]), flags: channelFlags, occ,
+    const cands = candidates({ directory: withoutStops(live.directory, r.autoStop), flags: channelFlags, occ,
       ownChannels, cooldowns: r.cooldowns, currentChannelId: connected, now, minPeople: AUTOJOIN_MIN });
-    if (connected) {
+    // Moving on (alone, or a quiet channel) only ever leaves a channel auto-join may
+    // manage: one it joined, or a flagged one. A call you joined yourself stays put.
+    const mayLeave = isManaged({ directory: live.directory, flags: channelFlags, channelId: connected, autoJoined: r.autoJoined });
+    if (connected && !mayLeave) {
+      // in a call auto-join doesn't manage: leave it be
+    } else if (connected) {
       if (alone && cands.length && now - r.aloneSince >= AUTOJOIN_ALONE * 1000) {
         const to = busiestFirst(cands)[0];
         console.log(`auto-join: ${nameOf(a)} was alone in ${connected}, moving to ${to.name || to.channelId}`);
         r.cooldowns[connected] = now + AUTOJOIN_COOLDOWN;
         r.aloneIn = null; r.aloneSince = 0;
-        autoJoinChannel(a, to);
+        autoJoinChannel(a, to, connected);
         if (connectedNow.get(connected) === a.id) connectedNow.delete(connected);
         connectedNow.set(to.channelId, a.id);
       } else if (cands.length
@@ -1091,16 +1378,16 @@ function autoJoinTick() {
         r.autoJoined = null;
         const to = busiestFirst(cands)[0];
         console.log(`auto-join: ${nameOf(a)} heard nobody in ${connected} for ${AUTOJOIN_IDLE} s, moving to ${to.name || to.channelId}`);
-        autoJoinChannel(a, to);
+        autoJoinChannel(a, to, connected);
         connectedNow.delete(connected); connectedNow.set(to.channelId, a.id);
       }
     } else if (cands.length) {
       const to = busiestFirst(cands)[0];             // the most people (favourites first)
       console.log(`auto-join: ${nameOf(a)} joining ${to.name || to.channelId} (${to.count} people)`);
-      autoJoinChannel(a, to);
+      autoJoinChannel(a, to, null);
       connectedNow.set(to.channelId, a.id);
     }
-  }
+  } catch (e) { console.log(`auto-join: skipped ${nameOf(a)} this time:`, e && e.message); }
 }
 
 function openExternal(url) {
@@ -1111,7 +1398,17 @@ function showMain() { if (!dash || dash.isDestroyed()) createDashboard(); dash.s
 
 // ----------------------------------------------------------------- update relaunch
 async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps = false }) {
-  splash('Installing the update…');
+  if (updating) return;
+  updating = true;
+  noServer();
+  try { await installUpdate({ rebuild, deps, appDeps }); }
+  catch (e) {
+    console.log('update: failed:', e && e.message);
+    updating = false;
+    splash(`The update didn't finish: ${e && e.message}. Start the server to go on for now, then quit Earshot and open it again.`, { error: true, offerStart: true });
+  }
+}
+async function installUpdate({ rebuild, deps, appDeps }) {
   await stopServer({ quiet: true });
   if (deps) {
     const uv = IS_WIN ? 'uv' : '/bin/zsh';
@@ -1122,7 +1419,7 @@ async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps
   if (IS_MAC && (rebuild || appDeps)) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
     const code = await run('/bin/zsh', ['-lc', `"${path.join(ROOT, 'app', 'mac', 'build.sh')}"`]);
-    if (code !== 0) { splash('The app rebuild failed. Run app/mac/build.sh in a terminal to see why.', { error: true, offerStart: true }); return; }
+    if (code !== 0) { updating = false; splash('The app rebuild failed. Run app/mac/build.sh in a terminal to see why.', { error: true, offerStart: true }); return; }
     const bundle = path.join(process.env.CT_INSTALL_DIR || path.join(app.getPath('home'), 'Applications'), 'Earshot.app');
     const envArgs = TEST ? Object.entries(process.env).filter(([k]) => k.startsWith('CT_')).flatMap(([k, v]) => ['--env', `${k}=${v}`]) : [];
     spawn('/usr/bin/open', ['-n', ...envArgs, bundle], { detached: true, stdio: 'ignore' }).unref();
@@ -1135,6 +1432,7 @@ async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps
   } else {
     app.relaunch();
   }
+  try { noteKicksNow(); } catch {}      // (no checks ran while the server was stopped)
   quitting = true;
   app.exit(0);
 }
@@ -1144,7 +1442,7 @@ function buildMenu() {
   const t = [];
   if (IS_MAC) t.push({ label: 'Earshot', submenu: [
     { role: 'about' }, { type: 'separator' },
-    { label: 'Settings…', accelerator: 'Cmd+,', click: () => { showMain(); dash?.webContents.executeJavaScript('window.openSettings?.()').catch(() => {}); } },
+    { label: 'Settings…', accelerator: 'Cmd+,', click: () => { showMain(); dash?.webContents.executeJavaScript('window.dialogOpen?.() || window.openSettings?.()').catch(() => {}); } },
     { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' },
     { label: 'Quit Earshot (stops transcribing)', accelerator: 'Cmd+Q', click: quit },
   ] });
@@ -1169,9 +1467,10 @@ function buildMenu() {
     { type: 'separator' },
     { label: 'Show Server Log', accelerator: 'CmdOrCtrl+L', click: () => shell.openPath(LOG) },
   ] });
-  const js = (code) => () => dash && !dash.isDestroyed() && dash.webContents.executeJavaScript(code).catch(() => {});
+  // (not behind an open question in the dashboard)
+  const js = (code) => () => dash && !dash.isDestroyed() && dash.webContents.executeJavaScript(`if (!window.dialogOpen?.()) { ${code} }`).catch(() => {});
   t.push({ label: 'View', submenu: [
-    { label: 'Reload Dashboard', accelerator: 'CmdOrCtrl+R', click: () => (server ? showDashboard() : splash('The server is stopped. Nothing is being transcribed.', { offerStart: true })) },
+    { label: 'Reload Dashboard', accelerator: 'CmdOrCtrl+R', click: () => (server && !updating ? showDashboard() : noServer()) },
     { label: 'Show/Hide Calls List', accelerator: 'CmdOrCtrl+\\', click: js("window.showView?.('calls'); document.getElementById('toggle-side')?.click()") },
     { label: 'Compact View (everything on one screen)', accelerator: 'CmdOrCtrl+Shift+K', click: js("window.showView?.('calls'); document.getElementById('toggle-compact')?.click()") },
     { label: 'Search All Calls…', accelerator: 'CmdOrCtrl+Shift+F', click: js("(()=>{window.showView?.('calls');const s=document.getElementById('shell');s?.classList.remove('collapsed');requestAnimationFrame(()=>document.getElementById('hq')?.focus())})()") },
@@ -1183,7 +1482,7 @@ function buildMenu() {
   ] });
   t.push({ role: 'editMenu' });
   t.push({ label: 'Window', submenu: [{ role: 'minimize' }, { label: 'Close Window (keeps transcribing)', accelerator: 'CmdOrCtrl+W', role: 'close' },
-    ...(IS_WIN ? [{ type: 'separator' }, { label: 'Settings…', accelerator: 'Ctrl+,', click: () => { showMain(); dash?.webContents.executeJavaScript('window.openSettings?.()').catch(() => {}); } },
+    ...(IS_WIN ? [{ type: 'separator' }, { label: 'Settings…', accelerator: 'Ctrl+,', click: () => { showMain(); dash?.webContents.executeJavaScript('window.dialogOpen?.() || window.openSettings?.()').catch(() => {}); } },
       { label: 'Quit (stops transcribing)', click: quit }] : [])] });
   Menu.setApplicationMenu(Menu.buildFromTemplate(t));
 }
@@ -1202,7 +1501,7 @@ function updateTray() {
     { label: 'Restart server', click: restartServer },
     { label: server ? 'Stop server' : 'Start server', click: () => (server ? stopServer() : startServer()) },
     { label: 'Open transcripts folder', click: () => shell.openPath(path.join(ROOT, 'transcripts')) },
-    { label: 'Settings…', click: () => { showMain(); dash?.webContents.executeJavaScript('window.openSettings?.()').catch(() => {}); } },
+    { label: 'Settings…', click: () => { showMain(); dash?.webContents.executeJavaScript('window.dialogOpen?.() || window.openSettings?.()').catch(() => {}); } },
     { type: 'separator' },
     { label: 'Quit (stops transcribing)', click: quit },
   ]));
@@ -1211,8 +1510,10 @@ function updateTray() {
 async function quit() {
   if (quitting) return;
   quitting = true;
+  try { noteKicksNow(); } catch {}
   try { syncer?.stop(); } catch {}
   await stopServer({ quiet: true });
+  try { noteKicksNow(); } catch {}      // (the calls go on until the windows close)
   app.quit();
 }
 
@@ -1230,7 +1531,8 @@ app.on('web-contents-created', (_e, wc) => {
 // A proxy that asks for a username and password gets the ones saved with the
 // account whose window made the request. Anything else keeps Electron's
 // default (cancel), as before.
-app.on('login', (event, wc, _details, authInfo, callback) => {
+app.on('login', (event, wc, details, authInfo, callback) => {
+  if (details?.firstAuthAttempt === false) return;        // refused once: the same login again would loop for ever (the page's own retry waits longer each time)
   const cred = proxyDetailsFor(wc, authInfo);
   if (!cred) return;
   event.preventDefault();
@@ -1263,10 +1565,18 @@ ipcMain.handle('ct:sync-unpair', (e, id) => (fromDash(e) && syncer ? syncer.unpa
 ipcMain.handle('ct:sync-rename', (e, name) => (fromDash(e) && syncer ? syncer.rename(String(name || '')) : null));
 
 app.whenReady().then(async () => {
+  // The dashboard and shared view only need to copy text. (Electron says yes to everything unless told
+  // otherwise, and a plugin runs in the dashboard's page.)
+  const dashMay = (perm) => perm === 'clipboard-sanitized-write';
+  session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(dashMay(perm)));
+  session.defaultSession.setPermissionCheckHandler((_wc, perm) => dashMay(perm));
+  powerMonitor.on('resume', afterSleep);
   accounts = loadAccounts(); saveAccounts();
   startSync();
   loadChannelFlags();
+  loadAutoStops();
   for (const a of accounts) await applyProxy(a);    // before any Discord window loads
+  proxiesReady = true;
   buildMenu();
   powerSaveBlocker.start('prevent-app-suspension');        // keep transcribing at full speed in the background
   if (IS_WIN && !TEST) {      // shortcuts from before the rename: "Call Transcriber" -> "Earshot"
@@ -1286,6 +1596,8 @@ app.whenReady().then(async () => {
     updateTray();
   }
   createDashboard();
+  if (accountsLost && !HIDDEN) dialog.showMessageBox(dash, { type: 'warning', message: "Earshot couldn't read its list of accounts",
+    detail: `It started with your main account only, and keeps that account offline until you set its proxy again (or choose no proxy) in Settings > Accounts. The unreadable list is saved as ${accountsFile()}.damaged.` }).catch(() => {});
   createDiscord(mainAccount(), { show: appSettings().showCallWindowOnStart });
   // Listener accounts load when you use them; the test harness loads every account.
   if (TEST) for (const a of accounts) if (a.role !== 'main') createDiscord(a);

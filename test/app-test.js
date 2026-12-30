@@ -9,7 +9,7 @@ fs.mkdirSync(SCRATCH, { recursive: true });
 const ROOT = path.join(__dirname, '..');
 const DESKTOP = path.join(ROOT, 'app', 'desktop');
 const OUT = path.join(SCRATCH, 'tx-app');
-const PORT = 8768;
+const [PORT, SITE] = require('./ports')(2);
 fs.rmSync(OUT, { recursive: true, force: true });
 
 const site = http.createServer((req, res) => {
@@ -17,7 +17,7 @@ const site = http.createServer((req, res) => {
   const f = path.join(__dirname, 'site', u === '/' ? 'index.html' : u.slice(1));
   if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { 'content-type': f.endsWith('.html') ? 'text/html' : 'audio/wav' }); fs.createReadStream(f).pipe(res);
-}).listen(8899);
+}).listen(SITE);
 
 const exe = process.env.EXE || (process.platform === 'darwin'
   ? path.join(DESKTOP, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
@@ -27,8 +27,8 @@ const fail = (msg) => { console.log('FAIL', msg); process.exitCode = 1; };
 
 (async () => {
   const app = await electron.launch({
-    executablePath: exe, args: [DESKTOP],
-    env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: 'http://localhost:8899/' + (process.env.SITE_QUERY || ''),
+    executablePath: exe, args: [require('./quiet'), DESKTOP],
+    env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/` + (process.env.SITE_QUERY || ''),
       CT_SERVER_ARGS: `--out ${OUT} ${process.env.SERVER_ARGS || ''}`, CT_USER_DATA: path.join(SCRATCH, 'userdata'),
       CT_SHOW: process.env.SHOW || '0', CT_SHARE_PICK: 'app:share' },
   });
@@ -39,7 +39,7 @@ const fail = (msg) => { console.log('FAIL', msg); process.exitCode = 1; };
   for (let i = 0; i < 100 && !(discord && dash); i++) {
     for (const w of app.windows()) {
       const u = w.url();
-      if (u.startsWith('http://localhost:8899')) discord = w;
+      if (u.startsWith(`http://localhost:${SITE}`)) discord = w;
       else if (u.startsWith(`http://127.0.0.1:${PORT}`) || u.startsWith('data:')) dash = w;
     }
     await sleep(300);
@@ -63,7 +63,7 @@ const fail = (msg) => { console.log('FAIL', msg); process.exitCode = 1; };
     for (let i = 0; i < 40 && !(await dash.evaluate(() => !!window.ctApp && location.href.startsWith('http'))); i++) await sleep(250);
     await dash.evaluate(() => window.ctApp.setMuted(true)); await sleep(300);
   }
-  const mutedNow = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.webContents).find((wc) => wc.getURL().startsWith('http://localhost:8899'))?.isAudioMuted());
+  const mutedNow = await app.evaluate(({ BrowserWindow }, SITE) => BrowserWindow.getAllWindows().map((w) => w.webContents).find((wc) => wc.getURL().startsWith(`http://localhost:${SITE}`))?.isAudioMuted(), SITE);
   console.log('CALL AUDIO MUTED FOR USER:', mutedNow);
   if (!mutedNow) fail('mute toggle did not mute the Discord window');
   await discord.click('#join');

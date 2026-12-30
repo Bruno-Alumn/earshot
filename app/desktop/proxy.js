@@ -15,7 +15,8 @@
 //   http://user:password@host:port
 //   https://user:password@host:port
 //   socks4://host:port
-//   socks5://user:password@host:port   (socks, socks5h and socks4a also work)
+//   socks5://user:password@host:port   (socks, socks5h and socks4a also work; SOCKS4 has no
+//                                       passwords, and socks-relay.js signs in to SOCKS5)
 //   pac:https://example.com/proxy.pac
 //
 // An empty value means "no proxy of your own": the account follows the
@@ -42,7 +43,7 @@ function result(config, extra = {}) {
 }
 
 function badHost(host) {
-  return !host || /[\s/?#@]/.test(host) || (host.includes(':') && !/^[0-9a-f:.]+$/i.test(host));
+  return !host || /[\s/?#@=;,|<>"'\\]/.test(host) || (host.includes(':') && !/^[0-9a-f:.]+$/i.test(host));
 }
 
 // `scheme` is the one the user wrote (kept for display); `rule` is what
@@ -54,6 +55,7 @@ function build(scheme, rule, host, port, username, password, defaultPort) {
   if (!Number.isInteger(p) || p < 1 || p > 65535) {
     return { ok: false, error: `The proxy port must be a number from 1 to 65535${port ? ` (got "${port}")` : ''}.` };
   }
+  if (rule === 'socks5' && [username, password].some((v) => Buffer.byteLength(v || '') > 255)) return { ok: false, error: 'A SOCKS5 username or password can be 255 characters at most.' };
   const h = host.includes(':') ? `[${host}]` : host;       // IPv6
   const proxyRules = rule === 'http' ? `${h}:${p}` : `${rule}://${h}:${p}`;
   return result({ mode: 'fixed_servers', proxyRules }, {
@@ -155,7 +157,10 @@ function parseProxy(input) {
 function redactProxy(input) {
   const p = parseProxy(input);
   if (!p.ok) return 'invalid proxy';
-  if (p.pac) return `PAC ${p.pac}`;
+  if (p.pac) {                     // a PAC address can carry a username and password too
+    try { const u = new URL(p.pac); if (u.username || u.password) { u.username = u.username ? '***' : ''; u.password = ''; } return `PAC ${u.href}`; }
+    catch { return 'PAC'; }
+  }
   if (!p.proxy) return '';
   const { scheme, host, port, username } = p.proxy;
   const h = host.includes(':') ? `[${host}]` : host;
@@ -164,12 +169,30 @@ function redactProxy(input) {
 
 // Credentials for the proxy host:port Chromium is asking about. Returns null
 // when there is nothing to send (or this isn't one of our proxies).
+const bare = (h) => String(h || '').toLowerCase().replace(/^\[(.*)\]$/, '$1');      // [::1] and ::1 are the same host
 function proxyLogin(input, host, port) {
   const p = parseProxy(input);
   if (!p.ok || !p.proxy || !p.proxy.username) return null;
-  if (String(p.proxy.host).toLowerCase() !== String(host || '').toLowerCase()) return null;
+  if (p.proxy.host.toLowerCase() !== bare(host)) return null;
   if (Number(p.proxy.port) !== Number(port)) return null;
   return { username: p.proxy.username, password: p.proxy.password };
 }
 
-module.exports = { parseProxy, redactProxy, proxyLogin };
+// Credentials to answer a proxy's sign-in with. `owner` is the account whose window
+// asked, when known. Requests that start outside a page have no window: then answer
+// only if every account on that proxy host and port has the same login, never with the first
+// match, which could sign one account in as another (Webshare's shared address
+// p.webshare.io:80 takes a different username per proxy) and tie the accounts together.
+function pickProxyLogin(accounts, owner, host, port) {
+  if (owner) return proxyLogin(owner.proxy, host, port);
+  const logins = [];
+  for (const a of accounts || []) {
+    const p = parseProxy(a && a.proxy);
+    if (!p.ok || !p.proxy || p.proxy.host.toLowerCase() !== bare(host) || p.proxy.port !== Number(port)) continue;
+    logins.push(proxyLogin(a.proxy, host, port));      // null: it uses this proxy without a login, so the request may be its
+  }
+  const same = (c) => c && c.username === logins[0].username && c.password === logins[0].password;
+  return logins.length && logins[0] && logins.every(same) ? logins[0] : null;
+}
+
+module.exports = { parseProxy, redactProxy, proxyLogin, pickProxyLogin };

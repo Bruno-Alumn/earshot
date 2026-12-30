@@ -75,6 +75,17 @@ ok("reads: union by time, in order", [r["at"] for r in per["u"]["reads"]] == [1,
 per, n = sync.merge_personas({"u": {"reads": [{"at": 1}, {"at": 5}]}}, {"u": {"reads": [{"at": 6}]}}, forgets=[["u", 4, 7]])
 ok("reads: a deletion's forgotten reads don't come back", [r["at"] for r in per["u"]["reads"]] == [1])
 
+# both split a merged call, each its own way: the same one stands, whichever list comes first
+a, b = [["c1", "c2"]], [["c2", "c3"]]
+ok("split two ways: the same result on both computers", sync.merge_groups3([["c1", "c2", "c3"]], a, b) == sync.merge_groups3([["c1", "c2", "c3"]], b, a) == [["c1", "c2"]])
+
+# what both held after a round that broke off: base, mine then, theirs then, theirs now
+ab = sync.agreed_base
+ok("agreed: both had it then", ab([], ["x"], ["x"], []) == {"x"})
+ok("agreed: mine then, and theirs has it by now", ab([], ["x"], [], ["x"]) == {"x"})
+ok("agreed: mine then, theirs never: the older base stands", ab([], ["x"], [], []) == set() and ab(["x"], [], ["x"], ["x"]) == {"x"})
+ok("agreed: gone from both", ab(["x"], [], [], ["x"]) == set() and ab(["x"], [], ["x"], []) == set())
+
 # test scores
 T, C = sync.merge_tests({}, {"tests": {"u": {"O": 1, "at": 10}}, "cleared": {}}, {"tests": {}, "cleared": {"u": 20}})
 ok("tests: a later clear wins", T == {} and C == {"u": 20})

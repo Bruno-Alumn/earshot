@@ -1,0 +1,92 @@
+// The call-audio tap (page-hook.js) in a hidden browser, with tones over real WebRTC
+// connections: nothing is played or transcribed, no app, no Discord, no speech model.
+//   node test/hook-test.js        (HOOK=<file> tests another copy)
+const { chromium } = require('playwright');
+const http = require('http'), fs = require('fs'), path = require('path');
+const HOOK = fs.readFileSync(process.env.HOOK || path.join(__dirname, '..', 'app', 'desktop', 'page-hook.js'), 'utf8');
+let failed = 0;
+const ok = (name, cond, extra) => { if (cond) console.log('  ok   ' + name); else { failed++; console.log('  FAIL ' + name + ' ' + JSON.stringify(extra)); } };
+
+function setup() {
+  window.got = []; window.U1 = '111111111111111111'; window.U2 = '222222222222222222';
+  addEventListener('message', (e) => { if (e.data.__dtAudio) got.push({ u: e.data.user, at: Date.now(), t: e.data.t }); if (e.data.__dtStatus) window.st = e.data.s; });
+  postMessage({ __dtControl: true, enabled: true }, location.origin);
+  window.wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  window.recent = (ms) => got.filter((x) => Date.now() - x.at < ms);
+  window.until = async (f, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (f()) return true; return false; };
+  // a one-way call: `sid` is the stream name (Discord's is "<user id>-<n>"), `tid` the track id
+  const name = (s, sid, tid) => s.replace(/a=msid:.*\r\n/g, `a=msid:${sid} ${tid}\r\n`).replace(/(a=ssrc:\d+ msid:).*\r\n/g, `$1${sid} ${tid}\r\n`);
+  window.call = async (sid, tid, before) => {
+    const a = new RTCPeerConnection(), z = new RTCPeerConnection(), qa = [], qz = [];
+    a.onicecandidate = (e) => e.candidate && qa.push(e.candidate); z.onicecandidate = (e) => e.candidate && qz.push(e.candidate);
+    const c = new AudioContext({ sampleRate: 48000 }), o = c.createOscillator(), g = c.createGain(), d = c.createMediaStreamDestination();
+    g.gain.value = 0.3; o.connect(g).connect(d); o.start(); a.addTrack(d.stream.getAudioTracks()[0], d.stream);
+    await a.setLocalDescription(await a.createOffer());
+    before?.(+(a.localDescription.sdp.match(/a=ssrc:(\d+)/) || [])[1]);
+    await z.setRemoteDescription({ type: 'offer', sdp: name(a.localDescription.sdp, sid, tid) });
+    await z.setLocalDescription(await z.createAnswer()); await a.setRemoteDescription(z.localDescription);
+    for (let i = 0; i < 50 && z.connectionState !== 'connected'; i++) { await wait(100); while (qa.length) await z.addIceCandidate(qa.shift()); while (qz.length) await a.addIceCandidate(qz.shift()); }
+    if (z.connectionState !== 'connected') throw new Error('no connection');
+    return { a, z, close: () => { a.close(); z.close(); } };
+  };
+}
+const TESTS = {
+  'a new connection with the same track id is read': async () => {
+    const x = await call(U1 + '-5', 'tk1'); const first = await until(() => recent(1000).length);
+    const y = await call(U1 + '-5', 'tk1'); x.close(); await wait(3500);
+    return { ok: first && recent(1000).length > 0, state: y.z.connectionState };
+  },
+  'leaving a call lets go of its readers and says so': async () => {
+    const x = await call(U1 + '-5', 'tk1'); await until(() => window.st?.tracks === 1); const before = { ...window.st };
+    x.close(); const gone = await until(() => window.st.pcs <= 1 && window.st.tracks === 0, 9000);   // (the sending half is a connection too)
+    return { ok: before.tracks === 1 && gone && __dtHook.live.length === 0, tracks: window.st.tracks, pcs: window.st.pcs };
+  },
+  'a voice number from an earlier call doesn\'t rename the person': async () => {
+    const old = new WebSocket('wss://x.discord.media/');
+    await call(U2 + '-7', 'tk3', (ssrc) => old.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ op: 5, d: { ssrc, user_id: U1 } }) })));
+    await until(() => got.length); await wait(4500);
+    const who = [...new Set(recent(1500).map((x) => x.u))];
+    return { ok: who.length === 1 && who[0] === U2, who };
+  },
+  'sound the browser paused starts again, at the right time': async () => {
+    await call(U2 + '-7', 'tk3'); await until(() => got.length); await wait(300);
+    const ctx = window.__ctxs.find((c) => c.__in); await ctx.suspend(); const n = got.length; await wait(2600);
+    const back = await until(() => got.length > n + 3, 5000); await wait(1500);
+    const off = got.at(-1).t - got.at(-1).at; return { ok: back && Math.abs(off) < 1000, back, off, state: ctx.state };
+  },
+  'nothing is dated by the clock from before a pause': async () => {
+    await call(U2 + '-7', 'tk3'); await until(() => got.length); await wait(1200);
+    const ctx = window.__ctxs.find((c) => c.__in), real = ctx.resume.bind(ctx); ctx.resume = () => Promise.reject();   // (only something else starts it again, as a click does)
+    await ctx.suspend(); await wait(4000); const n = got.length; await real(); await until(() => got.length > n + 8);
+    const off = got.slice(n + 1, n + 8).map((x) => Math.round(x.t - x.at)); return { ok: off.length === 7 && off.every((x) => Math.abs(x) < 1500), off };
+  },
+  'after an hour asleep, lines get the right time': async () => {
+    await call(U2 + '-7', 'tk3'); await until(() => got.length); await wait(500);
+    const off = got.at(-1).t - got.at(-1).at; return { ok: Math.abs(off) < 3000, off };
+  },
+};
+(async () => {
+  const clean = eval(HOOK.match(/const clean = (.*);.*/)[1]), cutName = clean('x'.repeat(59) + '\u{1F600}');
+  ok('a long name is never cut in the middle of an emoji', cutName === 'x'.repeat(59), cutName);
+  const srv = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end('x'); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio', require('./quiet')] });
+  await Promise.all(Object.entries(TESTS).map(async ([name, fn]) => {
+    let r;
+    for (let i = 0; i < 4; i++) {                  // (a local connection sometimes isn't made: that says nothing about the hook)
+      const p = await browser.newPage();
+      await p.addInitScript(() => { window.WebSocket = class extends EventTarget {}; });
+      if (/asleep/.test(name)) await p.addInitScript(() => { const t = performance.timeOrigin - 3600000; Object.defineProperty(performance, 'timeOrigin', { get: () => t }); });
+      // (which of the page's audio contexts reads the call: the one given a remote stream)
+      await p.addInitScript(() => { window.__ctxs = []; const A = AudioContext, f = A.prototype.createMediaStreamSource; window.AudioContext = class extends A { constructor(...a) { super(...a); __ctxs.push(this); } }; A.prototype.createMediaStreamSource = function (s) { this.__in = true; return f.call(this, s); }; });
+      await p.addInitScript(HOOK);
+      await p.goto(`http://127.0.0.1:${srv.address().port}/`); await p.evaluate(setup);
+      r = await p.evaluate(fn).catch((e) => ({ ok: false, error: e.message })); await p.close();
+      if (!/no connection/.test(r.error || '')) break;
+    }
+    ok(name, r.ok, r);
+  }));
+  await browser.close(); srv.close();
+  console.log(failed ? `\n${failed} FAILED` : '\nPASS');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

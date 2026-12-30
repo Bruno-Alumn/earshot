@@ -4,6 +4,8 @@
 const { spawn } = require('child_process');
 const path = require('path'), fs = require('fs'), os = require('os');
 const { createSync } = require('../app/desktop/sync.js');
+// PEER=<folder of another version>: B runs that one's server and sync, as a computer not updated yet does.
+const PEER = path.resolve(process.env.PEER || path.join(__dirname, '..')), createPeer = require(path.join(PEER, 'app', 'desktop', 'sync.js')).createSync;
 
 const SCRATCH = path.resolve(process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'ct-sync-')));
 const PY = path.join(__dirname, '..', 'server', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
@@ -28,8 +30,9 @@ function seed(dir, recs1, recs2, extra) {
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ personality: false, qaLinks: false }));
 }
 
-function server(dir, port) {
-  const p = spawn(PY, [path.join(__dirname, '..', 'server', 'server.py'), '--port', String(port), '--out', path.join(dir, 'transcripts'), ...(process.env.SERVER_ARGS || '').split(' ').filter(Boolean)], { cwd: path.join(__dirname, '..', 'server') });
+const [PA, PB, SA, SB, SA2] = require('./ports')(5);
+function server(dir, port, root = path.join(__dirname, '..')) {
+  const p = spawn(PY, [path.join(root, 'server', 'server.py'), '--port', String(port), '--out', path.join(dir, 'transcripts'), ...(process.env.SERVER_ARGS || '').split(' ').filter(Boolean)], { cwd: path.join(root, 'server') });
   let log = ''; p.stdout.on('data', (d) => (log += d)); p.stderr.on('data', (d) => (log += d));
   p.log = () => log;
   return p;
@@ -56,25 +59,26 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
     { id: 'b0000000x2', t: T2 + 3000, end: T2 + 4000, user: U2, speaker: 'Bob', text: 'and so is this', ...chX },
   ], { 'names.json': { [U3]: 'Carol' } });
 
-  const sA = server(A, 8790), sB = server(B, 8791);
+  const sA = server(A, PA), sB = server(B, PB, PEER);
   for (const s of [sA, sB]) { for (let i = 0; i < 200 && !s.log().includes('Dashboard:'); i++) await sleep(300); }
   ok(sA.log().includes('Dashboard:') && sB.log().includes('Dashboard:'), 'both servers up');
 
   // delete the call on B before they ever sync: A's copy of that call must go too
-  const callsB = await get(8791, '/api/calls');
+  const callsB = await get(PB, '/api/calls');
   const x = callsB.find((c) => c.ch === chX.ch);
-  const del = await get(8791, `/api/delete?kind=call&key=${encodeURIComponent(x.id)}`);
+  const del = await get(PB, `/api/delete?kind=call&key=${encodeURIComponent(x.id)}`);
   ok(del.lines === 2, `deleted the call on B (${del.lines} lines)`);
 
-  const mk = (dir, port, sport) => createSync({ stateFile: path.join(dir, 'app', 'sync.json'), serverBase: `http://127.0.0.1:${port}`, port: sport, name: path.basename(dir) });
-  const yA = mk(A, 8790, 8797), yB = mk(B, 8791, 8798);
+  const mk = (dir, port, sport, make = createSync) => make({ stateFile: path.join(dir, 'app', 'sync.json'), serverBase: `http://127.0.0.1:${port}`, port: sport, name: path.basename(dir) });
+  const yA = mk(A, PA, SA), yB = mk(B, PB, SB, createPeer);
   yA.start(); yB.start();
   const pc = await yA.startPairing();
+  if (!pc.code) { ok(false, 'pairing gives a code: ' + JSON.stringify(pc)); process.exit(1); }
   ok(/^\S+ [A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(pc.code), `A shows a code (${pc.code.replace(/ .*/, ' ****')})`);
   const secret = pc.code.split(' ')[1];
-  const bad = await yB.join(`127.0.0.1:8797 ${secret.replace(/^./, (c) => (c === 'A' ? 'B' : 'A'))}`);
+  const bad = await yB.join(`127.0.0.1:${SA} ${secret.replace(/^./, (c) => (c === 'A' ? 'B' : 'A'))}`);
   ok(!!bad.error, 'a wrong code is refused');
-  const j = await yB.join(`127.0.0.1:8797 ${secret}`);
+  const j = await yB.join(`127.0.0.1:${SA} ${secret}`);
   ok(j.ok && j.name === 'A', 'B pairs with A');
   ok(yA.view().peers.length === 1 && !yA.view().pairing, 'A knows B, the code is used up');
   await sleep(1500);
@@ -83,7 +87,7 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
   const r = r1[yA.installId];
   ok(r && !r.error, `sync round: ${r?.error || `got ${r.got}, sent ${r.sent}`}`);
 
-  const [mA, mB] = await Promise.all([get(8790, '/api/sync/manifest'), get(8791, '/api/sync/manifest')]);
+  const [mA, mB] = await Promise.all([get(PA, '/api/sync/manifest'), get(PB, '/api/sync/manifest')]);
   ok(JSON.stringify(mA.days) === JSON.stringify(mB.days), 'every day matches on both');
   for (const [n, dir] of [['A', A], ['B', B]]) {
     const L1 = lines(dir, day1), L2 = lines(dir, day2);
@@ -92,7 +96,7 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
     ok(L1.filter((x) => x.text === legacy.text).length === 1, `${n}: the old line without an id is there once`);
     ok(!L2.some((x) => x.ch === chX.ch), `${n}: the deleted call is gone`);
   }
-  const nA = await get(8790, '/api/names'), nB = await get(8791, '/api/names');
+  const nA = await get(PA, '/api/names'), nB = await get(PB, '/api/names');
   ok(nA[U3] === 'Carol' && nB[U1] === 'Alice', 'names went both ways');
   const pB = JSON.parse(fs.readFileSync(path.join(B, 'personas.json'), 'utf8'));
   ok(pB[U1]?.reads?.length === 1, 'personality reads went across');
@@ -110,7 +114,7 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
     { id: 'a000000003', t: T1 + 9000, end: T1 + 9500, user: U1, speaker: 'Alice', text: 'One more thing.', refined: true, ...ch },
   ]));
   await yB.syncNow();
-  const dB = await get(8791, `/api/day?d=${day1}`).catch(() => null);
+  const dB = await get(PB, `/api/day?d=${day1}`).catch(() => null);
   const shownB = (dB?.lines || dB || []).filter?.((x) => x.user === U1 && /one more thing/i.test(x.text)) || [];
   ok(lines(B, day1).some((x) => x.id === 'a000000003') && shownB.length === 1 && shownB[0].id === 'a000000003', `the rewritten line shows once on B (${shownB.length})`);
 
@@ -122,13 +126,13 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
   ok(lines(B, dToday).some((x) => x.id === 'a000000005'), 'a line from just now arrives');
 
   // archive on A, sync, unarchive on B, sync: both unarchived (three-way, not a union)
-  const callsA = await get(8790, '/api/calls');
+  const callsA = await get(PA, '/api/calls');
   const cA = callsA.find((c) => c.ch === ch.ch && c.id.startsWith(day1));
-  await get(8790, `/api/archive?kind=call&key=${encodeURIComponent(cA.id)}&on=1`);
+  await get(PA, `/api/archive?kind=call&key=${encodeURIComponent(cA.id)}&on=1`);
   await yA.syncNow();
   const arB = JSON.parse(fs.readFileSync(path.join(B, 'archive.json'), 'utf8')).keys;
   ok(arB.length === 1, `archiving reaches B (${arB})`);
-  await get(8791, `/api/archive?kind=call&key=${encodeURIComponent(arB[0].slice(5))}&on=0`);
+  await get(PB, `/api/archive?kind=call&key=${encodeURIComponent(arB[0].slice(5))}&on=0`);
   await yB.syncNow(); await yA.syncNow();
   const arA2 = JSON.parse(fs.readFileSync(path.join(A, 'archive.json'), 'utf8')).keys, arB2 = JSON.parse(fs.readFileSync(path.join(B, 'archive.json'), 'utf8')).keys;
   ok(arA2.length === 0 && arB2.length === 0, `unarchiving on B undoes it on both (A ${arA2.length}, B ${arB2.length})`);
@@ -144,13 +148,13 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
   await yA.syncNow();
   // B records more in that channel that A never sees before the delete
   fs.appendFileSync(path.join(B, 'transcripts', `${day3}.jsonl`), jl([{ id: 'b0000000y3', t: T3 + 1200000, end: T3 + 1201000, user: U3, speaker: 'Carol', text: 'pc only, not synced yet', ...chY }]));
-  const chKey = (await get(8790, '/api/calls')).find((c) => c.ch === chY.ch).chKey;
-  const delA = await get(8790, `/api/delete?kind=channel&key=${encodeURIComponent(chKey)}`);
+  const chKey = (await get(PA, '/api/calls')).find((c) => c.ch === chY.ch).chKey;
+  const delA = await get(PA, `/api/delete?kind=channel&key=${encodeURIComponent(chKey)}`);
   ok(delA.lines >= 3, `deleted the channel on A (${delA.lines} lines)`);
   await yA.syncNow();
   ok(!lines(B, day3).some((x) => x.ch === chY.ch), 'B lost every line in that channel, its own too');
   ok(!fs.readFileSync(path.join(B, 'transcripts', `${day3}.md`), 'utf8').includes('only the pc heard this'), 'and the .md lines');
-  const callsB3 = await get(8791, '/api/calls');
+  const callsB3 = await get(PB, '/api/calls');
   ok(!callsB3.some((c) => c.ch === chY.ch), 'the channel does not come back on B');
   await yB.syncNow();
   ok(!lines(A, day3).some((x) => x.ch === chY.ch), 'nor on A after B syncs');
@@ -174,18 +178,39 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
     { id: 'b0000000z1', t: T4 + 2000, end: T4 + 3000, user: U3, speaker: 'Carol', text: 'pc hears the first call', ...chZ },
     { id: 'b0000000z2', t: T4 + 14 * M, end: T4 + 14 * M + 1000, user: U3, speaker: 'Carol', text: 'pc hears chatter in the gap', ...chZ },
     { id: 'b0000000z3', t: T4 + 28 * M, end: T4 + 28 * M + 1000, user: U3, speaker: 'Carol', text: 'more chatter in the gap', ...chZ }]));
-  const c4 = (await get(8790, '/api/calls')).filter((c) => c.ch === chZ.ch).sort((a, b) => a.start - b.start);
+  const c4 = (await get(PA, '/api/calls')).filter((c) => c.ch === chZ.ch).sort((a, b) => a.start - b.start);
   ok(c4.length === 2, `A has two calls there (${c4.length})`);
-  await get(8790, `/api/delete?kind=call&key=${encodeURIComponent(c4[0].id)}`);
+  await get(PA, `/api/delete?kind=call&key=${encodeURIComponent(c4[0].id)}`);
   await yA.syncNow(); await yB.syncNow();
   const zA = lines(A, day4).map((x) => x.id), zB = lines(B, day4).map((x) => x.id);
   ok(!zB.includes('b0000000z1') && zB.includes('b0000000z3') && zB.includes('a0000000z2'), `B lost only its copy of the deleted call (${zB.join(',')})`);
   ok(zA.includes('a0000000z2') && zA.includes('b0000000z3') && !zA.includes('a0000000z1'), `A kept its second call and got B's later lines (${zA.join(',')})`);
 
+  // B heard more of a call than A (its copy runs 2 minutes longer, not synced yet) and A
+  // deletes the call. B's longer tail must not survive on either machine, whichever
+  // computer starts the next round.
+  for (const [who, dayN, chN, idp] of [['A', '2026-11-18', '900000000000000006', 'e'], ['B', '2026-11-17', '900000000000000007', 'f']]) {
+    const chE = { ch: chN, chName: 'Voice ' + idp, guild: '800000000000000001', guildName: 'Test' };
+    const T5 = new Date(dayN + 'T17:00:00').getTime();
+    fs.writeFileSync(path.join(A, 'transcripts', `${dayN}.jsonl`), jl([
+      { id: `a00000${idp}0001`, t: T5, end: T5 + 1000, user: U1, speaker: 'Alice', text: 'the mac hears the start', ...chE },
+      { id: `a00000${idp}0002`, t: T5 + M, end: T5 + M + 1000, user: U1, speaker: 'Alice', text: 'the mac hears a bit more', ...chE }]));
+    fs.writeFileSync(path.join(B, 'transcripts', `${dayN}.jsonl`), jl([
+      { id: `b00000${idp}0001`, t: T5 + 30000, end: T5 + 31000, user: U3, speaker: 'Carol', text: 'the pc hears the same call', ...chE },
+      { id: `b00000${idp}0002`, t: T5 + 3 * M, end: T5 + 3 * M + 1000, user: U3, speaker: 'Carol', text: 'only the pc heard the end', ...chE }]));
+    const cE = (await get(PA, '/api/calls')).find((c) => c.ch === chE.ch);
+    await get(PA, `/api/delete?kind=call&key=${encodeURIComponent(cE.id)}`);
+    const [first, second] = who === 'A' ? [yA, yB] : [yB, yA];
+    await first.syncNow(); await second.syncNow(); await first.syncNow();
+    const tail = `b00000${idp}0002`;
+    const eA = lines(A, dayN).map((x) => x.id), eB = lines(B, dayN).map((x) => x.id);
+    ok(!eA.includes(tail) && !eB.includes(tail), `${who} syncs first: the longer copy's tail of a deleted call stays deleted (A ${eA.join(',') || '-'}; B ${eB.join(',') || '-'})`);
+  }
+
   // archived on B in the middle of a round A runs: still archived on both afterwards
-  const cY = (await get(8791, '/api/calls')).find((c) => c.ch === ch.ch && c.id.startsWith(day1));
-  const yA2 = createSync({ stateFile: path.join(A, 'app', 'sync.json'), serverBase: 'http://127.0.0.1:8790', port: 8796, name: 'A',
-    hooks: { afterPull: () => get(8791, `/api/archive?kind=call&key=${encodeURIComponent(cY.id)}&on=1`) } });
+  const cY = (await get(PB, '/api/calls')).find((c) => c.ch === ch.ch && c.id.startsWith(day1));
+  const yA2 = createSync({ stateFile: path.join(A, 'app', 'sync.json'), serverBase: `http://127.0.0.1:${PA}`, port: SA2, name: 'A',
+    hooks: { afterPull: () => get(PB, `/api/archive?kind=call&key=${encodeURIComponent(cY.id)}&on=1`) } });
   await yA2.syncNow(); await yB.syncNow(); await yA.syncNow();
   const k1 = JSON.parse(fs.readFileSync(path.join(A, 'archive.json'), 'utf8')).keys, k2 = JSON.parse(fs.readFileSync(path.join(B, 'archive.json'), 'utf8')).keys;
   ok(k1.length === 1 && k2.length === 1, `an archive made mid-round sticks on both (A ${k1.length}, B ${k2.length})`);
