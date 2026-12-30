@@ -33,8 +33,8 @@ blank.unref();
       CT_DISCORD_URL: `http://127.0.0.1:${SITE}/`, CT_SERVER_ARGS: `--out ${path.join(SCRATCH, 'tx')}` } });
   const logs = []; app.process().stdout.on('data', (d) => logs.push(String(d))); app.process().stderr.on('data', (d) => logs.push(String(d)));
   let dash = null;
-  const dashUrl = new RegExp(`^(http://127\\.0\\.0\\.1:${PORT}|data:)`);
-  for (let i = 0; i < 150 && !dash; i++) {
+  const dashUrl = new RegExp(`^http://127\\.0\\.0\\.1:${PORT}`);     // (the "starting" page is replaced once the server is up)
+  for (let i = 0; i < 600 && !dash; i++) {
     dash = app.windows().find((w) => dashUrl.test(w.url())) || null;
     if (!dash) await sleep(200);
   }

@@ -300,7 +300,7 @@ S.PERSONA_BOOK = None
 # the key never goes into settings.json
 S.save_secret("anthropicKey", "sk-ant-xyz")
 check("sk-ant" not in (root / "settings.json").read_text(encoding="utf-8") and json.loads((root / "secrets.json").read_text(encoding="utf-8"))["anthropicKey"] == "sk-ant-xyz", "key kept in secrets.json, not settings")
-check(oct((root / "secrets.json").stat().st_mode)[-3:] == "600", "secrets.json readable by this user only")
+check(sys.platform == "win32" or oct((root / "secrets.json").stat().st_mode)[-3:] == "600", "secrets.json readable by this user only")
 S.save_secret("anthropicKey", None)
 check("anthropicKey" not in json.loads((root / "secrets.json").read_text(encoding="utf-8")), "key removed")
 
