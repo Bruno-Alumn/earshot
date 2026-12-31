@@ -64,12 +64,22 @@ DEST="${CT_INSTALL_DIR:-$HOME/Applications}"     # (tests install elsewhere)
 mkdir -p "$DEST"
 # The old app stays until the new one is there whole (the disk can be full, or the build be broken off).
 NEW="$DEST/.Earshot.new" OLD="$DEST/.Earshot.old"
-if [[ -d "$OLD" && ! -d "$DEST/Earshot.app" ]]; then mv "$OLD" "$DEST/Earshot.app"; fi      # (broken off between the two moves below)
+if [[ -d "$OLD" && ! -d "$DEST/Earshot.app" ]]; then mv "$OLD" "$DEST/Earshot.app"; fi      # (broken off between two moves)
 rm -rf "$NEW" "$OLD"
-cp -R "$APP" "$NEW" || { rm -rf "$NEW"; echo "Couldn't copy the new app to $DEST. The one you had is still there."; exit 1; }
-if [[ -d "$DEST/Earshot.app" ]]; then mv "$DEST/Earshot.app" "$OLD"; fi
-mv "$NEW" "$DEST/Earshot.app" || { [[ -d "$OLD" ]] && mv "$OLD" "$DEST/Earshot.app"; exit 1; }
-rm -rf "$OLD" "$DEST/Call Transcriber.app"      # (the app's name before Earshot)
+failed() { rm -rf "$NEW"; echo "Couldn't put the new app in $DEST. The one you had is still there."; exit 1; }
+cp -R "$APP" "$NEW" || failed
+# Old and new change places in one step (macOS's renameatx_np with RENAME_SWAP), so Earshot.app is never missing.
+swap() { /usr/bin/perl -e 'exit(syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) == 0 ? 0 : 1)' "$1" "$2" 2>/dev/null; }
+if [[ ! -d "$DEST/Earshot.app" ]]; then mv "$NEW" "$DEST/Earshot.app" || failed
+elif ! swap "$NEW" "$DEST/Earshot.app"; then      # (a disk that can't do that: two moves, not to be interrupted)
+  trap '' INT TERM HUP
+  mv "$DEST/Earshot.app" "$OLD" || failed
+  mv "$NEW" "$DEST/Earshot.app" || { mv "$OLD" "$DEST/Earshot.app"; failed; }
+  trap - INT TERM HUP
+fi
+# The new app is in: what can't be tidied up now goes at the next build. ("Call Transcriber" is its name before Earshot.)
+rm -rf "$NEW" "$OLD" "$DEST/Call Transcriber.app" || true
+rm -rf build || true                              # (250 MB; made afresh every time)
 # "Update now" notes what is still to be installed: this was the app's part of it (the server's Python packages may be left)
 NOTE="$REPO/update-parts.json"
 if [ -f "$NOTE" ] && [ -z "${CT_INSTALL_DIR:-}" ]; then

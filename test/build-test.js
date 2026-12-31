@@ -27,9 +27,18 @@ const tool = (name, script) => { put(path.join(bin, name), '#!/bin/sh\n' + scrip
   fs.unlinkSync(path.join(bin, 'cp')); r = await build(); ok('and the next build clears up after it', r.code === 0 && installed() === '1.0.1' && only() === 'Earshot.app', [r, only()]);
   fs.renameSync(path.join(dest, 'Earshot.app'), path.join(dest, '.Earshot.old')); tool('cp', `for a; do last="$a"; done\ncase "$last" in "${dest}"*) exit 1;; esac\nexec /bin/cp "$@"\n`);
   r = await build(); ok('broken off just before the new one was in place: the old one comes back', installed() === '1.0.1', [r, installed()]); fs.unlinkSync(path.join(bin, 'cp'));
-  version('1.0.2'); const two = await Promise.all([build(), build()]);
-  ok('two at once: one waits for the other', two.every((x) => x.code === 0) && installed() === '1.0.2' && only() === 'Earshot.app', [two, only()]);
+  // The new app can't be moved into place: the old one stays, and nothing is left over.
+  version('1.0.2'); tool('mv', 'exit 1\n');
+  r = await build(); ok('old and new change places in one step, without a moment when neither is there', r.code === 0 && installed() === '1.0.2' && only() === 'Earshot.app', [r, installed(), only()]);
+  // (a disk that can't do that: the build script with its one step taken out)
+  const sh = path.join(repo, 'app', 'mac', 'build.sh'), whole = fs.readFileSync(sh, 'utf8'), plain = whole.replace(/^swap\(\) .*$/m, 'swap() { false; }'); fs.writeFileSync(sh, plain); version('1.0.3');
+  r = await build(); ok('it can\'t be moved into place: the old one stays, and nothing is left over', plain !== whole && r.code !== 0 && /still there/.test(r.out) && installed() === '1.0.2' && only() === 'Earshot.app', [r, installed(), only()]);
+  tool('mv', `case "$1" in *.Earshot.new) exit 1;; esac\nexec /bin/mv "$@"\n`); r = await build(); ok('only the second move fails: the old one is put back', r.code !== 0 && installed() === '1.0.2' && only() === 'Earshot.app', [r, installed(), only()]);
+  fs.unlinkSync(path.join(bin, 'mv')); r = await build(); ok('and with two moves it works too', r.code === 0 && installed() === '1.0.3' && only() === 'Earshot.app', [r, installed(), only()]);
+  fs.writeFileSync(sh, whole); ok('the 250 MB it was built from are gone', !fs.existsSync(path.join(repo, 'app', 'mac', 'build')));
+  version('1.0.4'); const two = await Promise.all([build(), build()]);
+  ok('two at once: one waits for the other', two.every((x) => x.code === 0) && installed() === '1.0.4' && only() === 'Earshot.app', [two, only()]);
   ok('nothing is downloaded when the right Electron is there', !fs.existsSync(path.join(tmp, 'npm')));
-  fs.unlinkSync(path.join(E, 'path.txt')); version('1.0.3'); r = await build();
-  ok('an Electron that was only partly unpacked is fetched again, not built in', r.code !== 0 && fs.existsSync(path.join(tmp, 'npm')) && installed() === '1.0.2', [r, installed()]);
+  fs.unlinkSync(path.join(E, 'path.txt')); version('1.0.5'); r = await build();
+  ok('an Electron that was only partly unpacked is fetched again, not built in', r.code !== 0 && fs.existsSync(path.join(tmp, 'npm')) && installed() === '1.0.4', [r, installed()]);
 })().catch((e) => ok('ran', false, e.message)).finally(() => { fs.rmSync(tmp, { recursive: true, force: true }); console.log(failed ? `\n${failed} FAILED` : '\nPASS'); process.exit(failed ? 1 : 0); });

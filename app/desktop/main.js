@@ -179,12 +179,12 @@ async function startServer() {
     else serverCrashed(code ?? sig);
     updateTray();
   });
-  for (let i = 0; i < 480; i++) {                         // model loading can take a while the first time
-    if (server !== p || p.exitCode !== null) return;
+  for (let i = 0; ; i++) {                                // a busy computer can take minutes: it is asked until it answers or ends
+    if (server !== p || stopping === p || p.exitCode !== null) return;
     if (await serverUp()) { showDashboard(); updateTray(); return; }
-    await sleep(500);
+    if (i === 480 && server === p && stopping !== p) splash('The server is taking longer than usual to start. The dashboard opens as soon as it is ready.', { offerLog: true });
+    await sleep(i < 480 ? 500 : 2000);
   }
-  splash('The server is taking too long to start. See the server log.', { error: true });
 }
 
 // The server crashed: a call may be going on, and the dashboard is often hidden. Say so, and start it

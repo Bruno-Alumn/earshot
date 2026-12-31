@@ -501,6 +501,11 @@ async function crashed() {
   for (const how of ['throws', 'error']) { x = make(); await x.c.start(); x.refuse = how; x.locked = true; x.die(1); await later(12000); const tries = x.waits.filter((m) => m === 3000 || m === 6000).join(); x.refuse = null; await later(15000);
     ok(`a start that can't even launch (${how}) is tried again too`, /^3000,6000/.test(tries) && x.n === 2, [tries, x.n]); }
   ok('new code that still misses its parts: it offers to install them, once', x.asked === 1, x.asked);
+  // It takes more than four minutes to answer (a very busy computer).
+  const slow = (from) => { const y = make(); let asks = 0; y.shown = 0; y.c.sleep = async () => {}; y.c.serverUp = async () => { if (++asks === 600) y.at600?.(); return asks >= from; }; y.c.showDashboard = () => { y.shown++; }; return y; };
+  x = slow(700); await x.c.start(); ok('a very slow start: it says so, and the dashboard still opens once the server is ready', x.shown === 1 && x.said.filter(([t]) => /longer than usual/.test(t)).length === 1 && x.said.at(-1)[1].offerLog, [x.shown, x.said]);
+  x = slow(1e9); x.at600 = () => x.die(1); await x.c.start(); ok('it crashes after that: started again as ever', !x.shown && /stopped because of an error/.test(x.said.at(-1)[0]) && x.waits.at(-1) === 3000, [x.shown, x.said, x.waits]); x.c.set('quitting', true);
+  x = slow(601); x.at600 = () => { x.c.stop({ quiet: true }); }; await x.c.start(); ok('stopped after that: the dashboard doesn\'t open over it', !x.shown, x.said); x.c.set('quitting', true);
   x = make(); await x.c.start(); x.die(0); await later(3500); ok('a server that was asked to stop (not a crash) stays stopped', x.n === 1 && !x.told.length && /is stopped/.test(x.said.at(-1)[0]), [x.n, x.told, x.said.at(-1)]);
   // taken out of the call while the server was down
   const w = world(), now = Date.now(); w.r.wsOpen = false; w.r.lastIn = { channelId: CH, guildId: G, at: now - 21000, outAt: now - 20000 }; w.c.tick(); await settle();
