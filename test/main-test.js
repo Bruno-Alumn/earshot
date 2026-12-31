@@ -287,6 +287,9 @@ async function restart() {
   said.length = 0; c.upd(true); await c.stop({ quiet: true }); await sleep(1500 / SPEED); await c.start();
   c.stop(); c.again();
   ok('during an update the server stays stopped, and no Start button appears', !owner && said.length === 3 && said.every((t) => /Installing/.test(t)), said);
+  c.upd(false); await sleep(1500 / SPEED); const before = n; owner = Object.assign(new EventEmitter(), { pid: 99, exitCode: null });   // one left over on the port
+  const starting = c.start(); await sleep(100 / SPEED); await c.stop(); await starting; await sleep(1500 / SPEED);
+  ok('Stop pressed while Start clears a leftover server: none is started', n === before && !owner && !c.now(), [n - before, owner?.pid]);
 }
 // A voice blip, a kick that is overtaken by the next join, and one too quick to be seen.
 async function blips() {
