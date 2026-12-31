@@ -73,9 +73,11 @@ await until(() => y6.view().listenError); await new Promise((r) => setTimeout(r,
 ok('sync: its port is taken: said once, not at every try', /in use/.test(y6.view().listenError || '') && said.length === 1 && changes === 1);
 await new Promise((r) => other.close(r));
 ok('and it listens once the port is free', await until(() => y6.view().listening) && !y6.view().listenError);
-y6.unpair(peer.id); ok('nothing to listen for without a paired computer', !y6.view().listening); y6.stop();
+y6.unpair(peer.id); /* (nor an error to show) */ ok('nothing to listen for without a paired computer', !y6.view().listening); y6.stop();
 const busy = net.createServer(); await new Promise((r) => busy.listen(0, '0.0.0.0', r)); fs.writeFileSync(g, saved0);
 const p7 = busy.address().port, y7 = createSync({ stateFile: g, serverBase: 'http://127.0.0.1:9', port: p7, listenMs: 60 }); y7.start(); await until(() => y7.view().listenError);
+const p8 = createSync({ stateFile: g, serverBase: 'http://127.0.0.1:9', port: p7, listenMs: 60 }); p8.start(); await until(() => p8.view().listenError); p8.unpair(peer.id);
+ok('unpaired while the port is taken: no error is left to show', !p8.view().listenError); p8.stop();
 y7.stop(); await new Promise((r) => busy.close(r)); await new Promise((r) => setTimeout(r, 300)); ok('stopped: it doesn\'t start listening again', !y7.view().listening);
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? `\n${failed} FAILED` : '\nPASS');

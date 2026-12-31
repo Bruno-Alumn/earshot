@@ -3079,6 +3079,7 @@ class PersonalityReader:
 
     _engine_lock = threading.Lock()
     _engine_ok: tuple | None = None
+    _engine_bad_at = 0.0
     _engine_bad: tuple | None = None         # why it didn't load, the last time that was tried
 
     @classmethod
@@ -3093,7 +3094,7 @@ class PersonalityReader:
             res = cls._find_engine()
             if res[0]:
                 cls._engine_ok = res
-            cls._engine_bad = None if res[0] else res
+            cls._engine_bad, cls._engine_bad_at = None if res[0] else res, time.monotonic()
             return res
 
     @classmethod
@@ -3101,8 +3102,10 @@ class PersonalityReader:
         """engine_here for a page that only asks: on the Mac, whether the library is there, without loading
         it (2 to 12 s and about 90 MB). One that turned out not to load says so."""
         import importlib.util, platform
+        if cls._engine_bad and time.monotonic() - cls._engine_bad_at < 60:
+            return cls._engine_bad
         if cls._engine_ok or cls._engine_bad or not (sys.platform == "darwin" and platform.machine() == "arm64"):
-            return cls._engine_ok or cls._engine_bad or cls.engine_here()
+            return cls.engine_here()                         # (it failed a while ago: maybe repaired since)
         return ("mlx", "") if importlib.util.find_spec("mlx_vlm") else cls._find_engine()
 
     @staticmethod
@@ -3114,6 +3117,8 @@ class PersonalityReader:
                 return "mlx", ""
             except ImportError:
                 return None, "Install the Mac add-on: cd server && uv sync"
+            except Exception as e:                 # (there, but broken)
+                return None, f"The reading model's library doesn't load ({type(e).__name__}). Install it again: cd server && uv sync --reinstall-package mlx-vlm"
         try:
             import torch
             if torch.cuda.is_available():

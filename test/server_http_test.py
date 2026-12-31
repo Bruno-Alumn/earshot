@@ -1,7 +1,7 @@
 """Who may talk to the local server, and that it stops cleanly. Starts the real server on a
 free port with no speech model (offline, empty model folder) and nothing real in it.
   cd server && uv run python ../test/server_http_test.py       (SERVER=<file> tests another copy)"""
-import asyncio, http.client, json, os, signal, socket, subprocess, sys, tempfile, threading, time, atexit, shutil
+import asyncio, http.client, json, os, platform, signal, socket, subprocess, sys, tempfile, threading, time, atexit, shutil
 from pathlib import Path
 import websockets
 
@@ -75,8 +75,12 @@ try:
         before = held(); status_, _, said = get(path, X_CT="1"); time.sleep(0.2)
         check(status_ == 200 and ("voice" not in path or json.loads(said)["sessions"] == 1) and held() == before, f"nor does {path.split('?')[0]} ({status_})")
 
-    for path, lib in (("/api/persona/info", "the reading model's library"), ("/api/models", "a speech library")):
-        said = sum("loading a slow library" in x for x in log); slow = threading.Thread(target=get, args=(path,)); slow.start()
+    loading = lambda: sum("loading a slow library" in x for x in log)
+    if sys.platform == "darwin" and platform.machine() == "arm64":       # (elsewhere it has to load it to know)
+        before = loading(); t0 = time.time(); info = json.loads(get("/api/persona/info")[2]); took = time.time() - t0; time.sleep(0.2)
+        check(info["localAvailable"] and loading() == before and took < 2, f"opening the dashboard doesn't load the reading model's library ({took:.1f} s)")
+    for path, lib in (("/api/persona/start?day=2026-11-10", "the reading model's library"), ("/api/models", "a speech library")):
+        said = loading(); slow = threading.Thread(target=get, args=(path,), kwargs={"X_CT": "1"}); slow.start()
         end = time.time() + 10
         while sum("loading a slow library" in x for x in log) <= said and time.time() < end:
             time.sleep(0.02)

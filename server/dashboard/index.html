@@ -2074,7 +2074,10 @@ let inApp = !!desk || !!window.webkit?.messageHandlers?.app || !!window.pywebvie
 addEventListener('pywebviewready', () => { inApp = true; refreshPop?.(); });
 const appCmd = (action) => desk ? desk.server(action) : window.pywebview?.api ? window.pywebview.api.server(action) : window.webkit.messageHandlers.app.postMessage({ action });
 let appState = {};
-desk?.onState((s) => { appState = s || {}; renderState?.(); refreshPop?.(); renderMute?.(); renderAuto?.(); });
+desk?.onState((s) => { appState = s || {}; renderState?.(); refreshPop?.(); renderMute?.(); renderAuto?.();
+  const n = $('#tunsaved'), t = unsavedText(); if (n && n.textContent !== t) { n.textContent = t; n.hidden = !t; }       // (the Channels dialog, if it is open)
+  if ($('#b-restart')?.textContent === 'Restarting…') renderBanner();          // (you kept Earshot open instead)
+});
 // Save a file: native Save dialog in the apps, a download in a browser.
 function saveFile(name, content, mime = 'text/plain') {
   if (desk) {
@@ -2107,7 +2110,7 @@ function liveCalls(st) {
   return [...m.values()];
 }
 const unsavedText = () => { const l = appState.unsaved || [];
-  return l.length ? `Earshot can't save ${l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0]}. The disk may be full, or another program may be using the files. It tries again every 30 seconds. Quitting before that loses your last changes.` : ''; };
+  return l.length ? `Earshot can't save ${l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0]}. The disk may be full, or another program may be using the files. It tries again every 30 seconds. If you quit before that, changes you made to them are lost.` : ''; };
 // The status button: the worst problem if there is one, else what Earshot is listening to.
 // Returns [level, label, what to do about it].
 function statusSummary(st) {
@@ -2122,6 +2125,7 @@ function statusSummary(st) {
   if (appState.paused || e.paused) return ['warn', 'Paused', 'Nothing is being transcribed until you resume.'];
   if (!st.modelReady || st.modelLoading) return ['warn', 'Loading speech model', 'New lines wait and are transcribed once it\'s ready.'];
   if (!e.discordTab) return ['warn', 'Discord loading', 'Sign in once in the Discord window.'];
+  if (appState.reopen) return ['warn', 'Open Earshot again', 'Another program was using Earshot\'s list of accounts when it started, so changes to your accounts can\'t be saved. Quit Earshot and open it again.'];
   if (appState.unsaved?.length) return ['warn', 'Changes not saved', unsavedText()];
   const calls = liveCalls(st);
   if (!calls.length) return ['', 'Not in a call', 'Join a voice channel in the Discord window and transcription starts on its own.'];
@@ -4139,7 +4143,7 @@ async function openTranscribe() {
           <button class="flag fav${f.fav ? ' on' : ''}" data-c="${esc(c.id)}" data-key="fav" aria-pressed="${!!f.fav}" title="Favourite: sort ${esc(c.name)} to the top and try it first" aria-label="Favourite ${esc(c.name)}">${STAR_ICON}</button>
         </div>`;
       }).join('')}`; }).join('') || `<p>${(info.guilds || []).length ? 'No matches.' : 'No servers yet. Each account lists its servers a few seconds after it signs in.'}</p>`}</div>
-      ${unsavedText() ? `<div class="notice" role="status">${esc(unsavedText())}</div>` : ''}<div class="pnote" id="tmsg" role="status"></div>
+      <div class="notice" id="tunsaved" role="status"${unsavedText() ? '' : ' hidden'}>${esc(unsavedText())}</div><div class="pnote" id="tmsg" role="status"></div>
       <div class="btns"><button data-a="add">Add account</button><button data-a="close">Close</button></div>`;
     const inp = box.querySelector('#tq'); inp.oninput = () => { const v = inp.value; render(v); const i2 = box.querySelector('#tq'); i2.focus(); i2.setSelectionRange(v.length, v.length); };
     box.querySelector('[data-a="close"]').onclick = close;

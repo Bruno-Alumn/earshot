@@ -7,6 +7,7 @@ const path = require('path'), fs = require('fs'), os = require('os');
 const SCRATCH = path.resolve(process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'ct-export-')));
 const OUT = path.join(SCRATCH, 'tx-exp');
 let failed = 0;
+let log = '';                    // what the server printed, shown if this breaks off
 const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) failed++; };
 
 // A made-up call from a few minutes ago, today, in one server and channel.
@@ -27,7 +28,7 @@ const [PORT] = require('./ports')();
   const py = path.join(__dirname, '..', 'server', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   const srv = spawn(py, [path.join(__dirname, '..', 'server', 'server.py'), '--port', String(PORT), '--out', OUT], { cwd: path.join(__dirname, '..', 'server') });
   process.on('exit', () => srv.kill());
-  let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
+  srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 200 && !log.includes('Dashboard:'); i++) await new Promise((r) => setTimeout(r, 300));
   const b = await chromium.launch(); const page = await b.newPage({ acceptDownloads: true, viewport: { width: 1320, height: 860 } });
   const errors = []; page.on('pageerror', (e) => { errors.push(e.message); console.log('PAGE ERROR', e.message); });

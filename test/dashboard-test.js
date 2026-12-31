@@ -502,6 +502,8 @@ const tests = [
     await h.p.setViewportSize({ width: 390, height: 800 }); await h.p.evaluate(() => openTranscribe()); await h.until(() => document.querySelector('.tr .tc em'));
     const c = await h.p.evaluate(() => { const n = document.querySelector('.tr .tc:has(em) > span'); return [n.scrollWidth <= n.clientWidth, document.querySelector('.modal .notice')?.textContent || '']; });
     ok('on a phone a channel in use keeps its whole name, and the dialog says the flags aren\'t saved', c[0] && /can't save the channels you flagged/.test(c[1]), c);
+    ok('and that goes away once they are', await h.p.evaluate(() => { window.__state({ unsaved: [] }); return document.querySelector('.modal .notice').hidden; }));
+    ok('accounts that can\'t be saved until a restart: it says to open Earshot again', /Quit Earshot and open it again/.test(await h.p.evaluate(() => { window.__state({ unsaved: [], reopen: true }); return statusSummary({ ext: { connected: true, discordTab: true }, accounts: [], modelReady: true })[2]; })));
     await h.p.keyboard.press('Escape'); await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('#sync-box [data-s="now"]'));
     const y = await h.p.evaluate(() => { const row = document.querySelector('#sync-box .srow:has([data-s="now"])'), t = document.createRange(); t.selectNodeContents(row.querySelector('small')); const a = t.getBoundingClientRect(), b = row.querySelector('.keyin').getBoundingClientRect();
       return [a.bottom <= b.top || a.right <= b.left, document.querySelector('#sync-box .notice')?.textContent || '']; });

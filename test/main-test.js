@@ -157,7 +157,7 @@ function windowsUpdate() {
   fs.rmSync(root, { recursive: true, force: true });
 }
 async function updating() {
-  const noted = [], did = [], c = { updating: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
+  const noted = [], did = [], c = { updating: false, mayQuit: async () => true, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
   vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.state = () => updating;', c);
   await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
   // no internet: the server's new parts can't be downloaded
@@ -188,19 +188,33 @@ async function updating() {
 }
 // Changes the disk refuses: the dashboard names them, and quitting asks first.
 async function unsavedQuit() {
-  const go = async (answers, freeAt = 99, hidden = false) => {
-    const asked = [], did = []; let full = true;
-    const c = { HIDDEN: hidden, quitting: false, setInterval() {}, setTimeout: (f) => { try { f(); } catch {} }, broadcast: () => did.push('told'), console, AbortSignal, noteKicksNow() {}, syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit'), exit() {} },
-      dialog: { showMessageBox: async (o) => { asked.push(o); if (asked.length >= freeAt) full = false; const a = answers.shift(); if (a === undefined) throw new Error('aborted'); return { response: a }; } } };
-    vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('async function mayQuit()', '// ----------------------------------------------------------------- lifecycle')
-      + '\nfunction saveChannelFlags() { keepTrying(saveChannelFlags, this.fits()); } function saveSettings() { keepTrying(saveSettings, this.fits()); }\nthis.go = quit; this.names = unsavedNames; this.start = () => { saveChannelFlags(); saveSettings(); };', c);
-    c.fits = () => !full; c.start(); const names = [...c.names()]; await c.go(); return { asked, did, names, quitting: c.quitting };
+  // answers: a button, or 'wait' (nobody answers: the question ends as Electron does it, with cancelId, when its signal fires)
+  const go = async (answers, { freeAt = 99, hidden = false, during = () => {}, held = false, then = 'go' } = {}) => {
+    const asked = [], did = [], on = {}; let full = true;
+    const c = { HIDDEN: hidden, quitting: false, updating: false, accountsHeld: held, setInterval() {}, setTimeout: (f, ms) => (ms >= 10000 ? (ms === 60000 ? quick(f, 1000) : 0) : setTimeout(f, 0)), clearTimeout, broadcast: () => did.push('told'), console: { log() {} }, AbortController,
+      noteKicksNow() {}, noServer: () => did.push('noServer'), syncer: null, stopServer: async () => did.push('stop'), installUpdate: async () => did.push('install'), splash() {}, showMain: () => did.push('shown'), dash: { isDestroyed: () => false, isMinimized: () => false },
+      app: { quit: () => did.push('quit'), exit() {}, on: (n, f) => { on[n] = f; } },
+      dialog: { showMessageBox: (w, o) => { asked.push({ parent: w === c.dash, quitting: c.quitting, ...o }); during(c, on, did); if (asked.length >= freeAt) full = false; const a = answers.shift();
+        return a === 'wait' ? new Promise((r) => o.signal.addEventListener('abort', () => r({ response: o.cancelId }))) : Promise.resolve({ response: a }); } } };
+    vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('let asking = false', '// ----------------------------------------------------------------- lifecycle') + cut("app.on('before-quit'", "app.on('web-contents-created'") + cut('async function relaunchAfterUpdate', 'const updateFile')
+      + '\nfunction saveChannelFlags() { keepTrying(saveChannelFlags, this.fits()); } function saveSettings() { keepTrying(saveSettings, this.fits()); } function saveAccounts() { keepTrying(saveAccounts, false); }'
+      + '\nthis.go = quit; this.update = () => relaunchAfterUpdate({}); this.names = unsavedNames; this.wait = accountsWait; this.start = () => { saveChannelFlags(); saveSettings(); }; this.accts = saveAccounts;', c);
+    c.fits = () => !full; if (held) c.accts(); else c.start(); await sleep(5); const names = [...c.names()], reopen = c.wait(); await c[then](); return { asked, did, names, reopen, quitting: c.quitting, on };
   };
+  const ended = (x) => x.did.slice(-2).join() === 'stop,quit';
   let x = await go([2]); ok('what can\'t be saved is named for the dashboard', x.names.join() === 'the channels you flagged,the app settings' && x.did[0] === 'told', x.names);
   ok('quitting asks first, and Keep Earshot open keeps it running', x.asked.length === 1 && /the channels you flagged and the app settings\./.test(x.asked[0].detail) && !x.did.includes('stop') && !x.quitting, x);
-  x = await go([0, 0], 1); ok('Try again quits once it is saved', x.asked.length === 1 && x.did.slice(-2).join() === 'stop,quit', x.did);
-  x = await go([0, 1]); ok('Quit anyway quits', x.asked.length === 2 && x.did.slice(-2).join() === 'stop,quit', x.did);
-  x = await go([]); ok('no answer (the computer shuts down): it quits', x.asked.length === 1 && x.did.slice(-2).join() === 'stop,quit', x.did);
+  ok('nothing is held up while it asks, and the question belongs to the window', x.asked[0].quitting === false && x.asked[0].parent && x.did.includes('shown'), x.asked);
+  x = await go([0, 0], { freeAt: 1 }); ok('Try again quits once it is saved', x.asked.length === 1 && ended(x), x.did);
+  x = await go([0, 1]); ok('Quit anyway quits', x.asked.length === 2 && ended(x), x.did);
+  x = await go(['wait']); ok('no answer (the computer shuts down): it quits', x.asked.length === 1 && ended(x), x.did);
+  let held = 0; const again = (c, on) => { on['before-quit']({ preventDefault: () => held++ }); };
+  x = await go([2], { during: again }); ok('quitting again while it asks: no second question, and it doesn\'t quit unasked', held === 1 && x.asked.length === 1 && !x.did.includes('quit'), [held, x.did]);
+  x = await go([1]); let stop = 0; x.on['before-quit']({ preventDefault: () => stop++ }); ok('and once everything is saved, the app may go', stop === 0 && ended(x), [stop, x.did]);
+  x = await go([], { hidden: true }); ok('the test harness isn\'t asked', !x.asked.length && ended(x), x.did);
+  x = await go([], { held: true }); ok('accounts that only save after a restart: said so, and quitting doesn\'t ask', !x.asked.length && x.reopen && !x.names.length && ended(x), x);
+  x = await go([2], { then: 'update' }); ok('restarting for an update asks too', x.asked[0]?.buttons[1] === 'Restart anyway' && !x.did.includes('install'), x.did);
+  x = await go([1], { then: 'update' }); ok('Restart anyway goes on with it', x.did.includes('install'), x.did);
 }
 async function closing() {
   const did = [], c = { quitting: false, setTimeout() {}, console, mayQuit: async () => true, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };

@@ -819,13 +819,15 @@ check(one == (True, False) and two, f"heard through one account at a time, and t
 
 # ---- the dashboard only asks whether reads can be made here: the library isn't loaded for that
 import importlib.util
-R33 = S.PersonalityReader; keep33 = R33._engine_ok, R33._engine_bad, R33._find_engine, importlib.util.find_spec, sys.platform
+R33 = S.PersonalityReader; keep33 = R33._engine_ok, R33._engine_bad, R33.__dict__["_find_engine"], importlib.util.find_spec, sys.platform
 R33._engine_ok = R33._engine_bad = None; loads = []
 R33._find_engine = staticmethod(lambda: loads.append(1) or (None, "broken")); sys.platform = "darwin"; machine33, S_plat = __import__("platform").machine, __import__("platform"); S_plat.machine = lambda: "arm64"
 importlib.util.find_spec = lambda n: object()
 check(R33.engine_installed()[0] == "mlx" and not loads, "asking doesn't load it")
 check(R33.engine_here() == (None, "broken") and R33.engine_installed() == (None, "broken") and len(loads) == 1, "one that turned out not to load is said to be missing")
-R33._engine_bad = None; importlib.util.find_spec = lambda n: None
+R33._engine_bad_at -= 61; R33._find_engine = staticmethod(lambda: loads.append(1) or ("mlx", ""))
+check(R33.engine_installed()[0] == "mlx" and len(loads) == 2, "and a minute later it looks again (installed again since)")
+R33._engine_ok = R33._engine_bad = None; R33._find_engine = staticmethod(lambda: (None, "missing")); importlib.util.find_spec = lambda n: None
 check(R33.engine_installed()[0] is None, "not installed: the same answer as before")
 R33._engine_ok, R33._engine_bad, R33._find_engine, importlib.util.find_spec, sys.platform = keep33; S_plat.machine = machine33
 

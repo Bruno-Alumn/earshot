@@ -249,7 +249,8 @@ const keepTrying = (save, ok) => {
   return ok;
 };
 const UNSAVED = { saveAccounts: 'your accounts', saveChannelFlags: 'the channels you flagged', saveAutoStops: 'where auto-join stopped', saveSettings: 'the app settings' };
-const unsavedNames = () => [...unsaved].map((save) => UNSAVED[save.name]);
+const accountsWait = () => accountsHeld && unsaved.has(saveAccounts);      // only opening Earshot again helps, so it isn't one of these
+const unsavedNames = () => [...unsaved].filter((save) => save !== saveAccounts || !accountsHeld).map((save) => UNSAVED[save.name]);
 const saveAgain = () => { for (const save of [...unsaved]) try { save(); } catch {} };
 setInterval(saveAgain, 30000);
 const accountsFile = () => path.join(app.getPath('userData'), 'accounts.json');
@@ -457,7 +458,7 @@ function accountSummary(a) {
 const appState = () => {
   const m = mainAccount();
   return { discordOpen: !!winOf(m.id)?.isVisible(), paused, muted: !!m.muted, autoJoin: appSettings().autoJoin,
-    connected: accounts.some((a) => rt.get(a.id)?.wsOpen), accounts: accounts.map(accountSummary), unsaved: unsavedNames() };
+    connected: accounts.some((a) => rt.get(a.id)?.wsOpen), accounts: accounts.map(accountSummary), unsaved: unsavedNames(), reopen: accountsWait() };
 };
 
 // App settings that persist (userData/settings.json).
@@ -1511,6 +1512,7 @@ function showMain() { if (!opened || quitting) return; if (!dash || dash.isDestr
 // ----------------------------------------------------------------- update relaunch
 async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps = false }) {
   if (updating) return;
+  if (!(await mayQuit('Restart')) || updating || quitting) { broadcast(); return; }        // (the button can be pressed again)
   updating = true;
   noServer();
   try { await installUpdate({ rebuild, deps, appDeps }); }
@@ -1672,29 +1674,42 @@ function updateTray() {
 }
 
 // Something the disk still refuses is lost on quitting (a channel you unflagged would be flagged again). Asks
-// until it is saved. No answer in a minute counts as yes: the computer may be shutting down.
-async function mayQuit() {
+// until it is saved. No answer in a minute counts as yes: the computer may be shutting down. Everything goes on
+// while it asks (`quitting` isn't set yet), so Keep Earshot open leaves nothing undone.
+let asking = false;
+async function mayQuit(word = 'Quit') {
   saveAgain();
-  while (unsaved.size && !HIDDEN) {
-    const { response } = await dialog.showMessageBox({ type: 'warning', buttons: ['Try again', 'Quit anyway', 'Keep Earshot open'], defaultId: 0, cancelId: 2, signal: AbortSignal.timeout(60000),
-      message: 'Your last changes aren\'t saved', detail: `Earshot can't save ${listed(unsavedNames())}. The disk may be full, or another program may be using the files. If you quit now, those changes are lost.` })
-      .catch(() => ({ response: 1 }));
-    if (response === 2) return false;
-    if (response === 1) break;
-    saveAgain();
-  }
-  return true;
+  if (HIDDEN) return true;
+  if (asking) return false;                    // (asked already: that answer counts)
+  asking = true;
+  try {
+    while (unsavedNames().length) {
+      showMain();                              // (on a Mac only a question that belongs to a window can end by itself)
+      if (!dash || dash.isDestroyed()) return true;
+      if (dash.isMinimized()) dash.restore();
+      let late = false; const end = new AbortController(), timer = setTimeout(() => { late = true; end.abort(); }, 60000);
+      const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Try again', `${word} anyway`, 'Keep Earshot open'], defaultId: 0, cancelId: 2, signal: end.signal,
+        message: 'Your last changes aren\'t saved', detail: `Earshot can't save ${listed(unsavedNames())}. The disk may be full, or another program may be using the files. If you ${word.toLowerCase()} now, changes you made to them are lost.` })
+        .catch(() => ({ response: 1 })).finally(() => clearTimeout(timer));
+      if (late || response === 1) return true;       // (an ended question reads as cancelled)
+      if (response === 2) return false;
+      saveAgain();
+    }
+    return true;
+  } finally { asking = false; }
 }
 const listed = (l) => (l.length < 2 ? l.join() : `${l.slice(0, -1).join(', ')} and ${l.at(-1)}`);
+let mayGo = false;                             // everything is stopped and saved: the app itself may quit
 async function quit() {
   if (quitting) return;
-  quitting = true;
   try { noteKicksNow(); } catch {}
-  if (!(await mayQuit())) { quitting = false; return; }
+  if (!(await mayQuit()) || quitting) return;
+  quitting = true;
   try { syncer?.stop(); } catch {}
-  await stopServer({ quiet: true });
+  try { await stopServer({ quiet: true }); } catch (e) { console.log('quit: the server:', e && e.message); }
   try { noteKicksNow(); } catch {}      // (the calls go on until the windows close)
   saveAgain();                          // (there may be room on the disk by now)
+  mayGo = true;
   app.quit();
   setTimeout(() => { console.log('quit: something kept a window open; ending anyway'); app.exit(0); }, 10000);      // (everything is saved by now)
 }
@@ -1704,8 +1719,8 @@ app.on('second-instance', showMain);
 app.on('activate', showMain);
 app.on('window-all-closed', () => {});                    // closing windows keeps transcribing
 app.on('before-quit', (e) => {
-  if (quitting) return;
-  e.preventDefault(); quit();
+  if (mayGo) return;
+  e.preventDefault(); quit();            // (also a second time while it asks or stops)
 });
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (ev) => ev.preventDefault());
