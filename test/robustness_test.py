@@ -742,5 +742,55 @@ got = ask.request([], 0, 0, "", sp); first = Seen.looked; ask.request([], 0, 0, 
 check(got["waiting"] == 3000 and len(ask.todo) == 400 and Seen.looked < 60000, f"3000 waiting questions: {Seen.looked} looks at a line, not millions")
 S.day_data, S.QAJudge._worker = real_day, real_worker
 
+# ---- another program holds a file for a moment: it must not read as empty, and nothing is saved over it
+import builtins
+r28 = fresh({}); held = set(); real_open = Path.read_text
+def held_open(self, *a, **k):
+    if self in held: raise PermissionError(13, "held", str(self))
+    return real_open(self, *a, **k)
+Path.read_text = held_open; naps, S.time = [], type("T", (), {**{k: staticmethod(getattr(time, k)) for k in ("time", "monotonic", "time_ns", "perf_counter", "localtime", "strftime")}, "sleep": staticmethod(lambda s: naps.append(s))})
+O1, O2 = "333333333333333333", "444444444444444444"; five = {k: "3" for k in "OCEAS"}
+disk = {"study": {"tests": {O1: {"O": 1}}}, "settings": {"boost": "high", "nameStyle": "username"}, "secrets": {"anthropicKey": "k"}, "names": {O1: "Old", O2: "Two"},
+        "people": {O1: {"username": "old", "usernames": ["old"], "names": [], "nicks": [], "first": 1}}, "personas": {O1: {"reads": [{"at": 5, "lines": 50}]}}, "merges": {"groups": [["a", "b"]]}, "archive": {"keys": ["call:a"]}}
+for n, d in disk.items(): (r28 / f"{n}.json").write_text(json.dumps(d), encoding="utf-8"); held.add(r28 / f"{n}.json")
+def refused(f):
+    try: f(); return False
+    except OSError: return True
+loop28, S.PersonaBook._loop = S.PersonaBook._loop, lambda self: None
+h28 = S.Hub("m"); b28 = S.PersonaBook(h28, None)
+check(0 < len(naps) <= 30, f"waited a moment for each ({len(naps)})")
+bad = [n for n, f in {"study": lambda: S.save_test(O2, dict(five)), "settings": lambda: S.save_settings(boost="off"), "secrets": lambda: S.save_secret("x", "y"),
+                      "merges": lambda: S.save_merge_groups([["c", "d"]]), "archive": lambda: S.save_archived({"call:c"})}.items() if not refused(f)]
+check(not bad, f"a save is refused instead of wiping the file ({bad})")
+check(refused(S._study_sync), "sync doesn't tell the other computer every score is gone")
+h28.learn_name(ME, "New"); h28.learn_account(ME, {"u": "new"}); b28.data[ME] = {"reads": [{"at": 9, "lines": 60}]}; refused(b28._save)
+names = lambda n: json.loads(real_open(r28 / f"{n}.json", encoding="utf-8"))
+check(all(names(n) == d for n, d in disk.items()), f"every file is as it was ({[n for n, d in disk.items() if names(n) != d]})")
+check(not list(r28.glob("*.tmp")), f"no half-saved file left ({list(r28.glob('*.tmp'))})")
+held.clear(); h28.save_names(); h28._save_people(); b28._save()
+check(set(names("names")) == {O1, O2, ME} and set(names("people")) == {O1, ME} and set(names("personas")) == {O1, ME}, "free again: what was there and what came since are both kept")
+refused(lambda: S.save_test(O2, dict(five))); S.save_test(O2, dict(five)); refused(lambda: S.save_settings(boost="off")); S.save_settings(boost="off")
+check(set(names("study")["tests"]) == {O1, O2} and names("settings") == {"boost": "off", "nameStyle": "username"}, "and scores and settings save again")
+held.add(r28 / "settings.json"); naps.clear(); check(S.load_settings().get("nameStyle") == "username" and not naps, "held while in use: the last known settings stay, without a wait")
+S.save_settings(nameStyle="nick"); check(names("settings") == {"boost": "off", "nameStyle": "nick"} and S.load_settings()["nameStyle"] == "nick", "and a change keeps the rest")
+held.clear(); S.PersonaBook._loop = loop28; Path.read_text, S.time = real_open, time
+
+# ---- one person, two of your accounts; the clock is set back
+h29 = S.Hub("m"); w1, w2 = object(), object(); h29.conns = {w1: {"capturing": True}, w2: {"capturing": True}}
+clock = {"time": 5000.0, "monotonic": 100.0}; S.time = type("T", (), {k: staticmethod(lambda k=k: clock[k]) for k in clock})
+one = h29.takes(ME, w1), h29.takes(ME, w2); clock.update(time=4000.0, monotonic=103.0); two = h29.takes(ME, w2); S.time = time
+check(one == (True, False) and two, f"heard through one account at a time, and through the other 3 s later whatever the clock says ({one}, {two})")
+
+# ---- people/<name>.md: one pass over the days for everyone, and a file that is right isn't written again
+r30 = fresh({f"2026-10-{d:02d}": [{**rec(d * 100 + i, int(S.dt.datetime(2026, 10, d, 20, 0, i).timestamp() * 1000), f"line {i}"), "user": str(500000000000000000 + i % 40)} for i in range(40)] for d in range(1, 6)})
+h30 = S.Hub("m"); ids = [str(500000000000000000 + i) for i in range(40)]
+for i, u in enumerate(ids): h30.people_dir[u] = {"username": f"u{i}", "usernames": [], "names": [], "nicks": []}
+asked, real_day30 = [], S.day_data
+S.day_data = lambda d: (asked.append(d), real_day30(d))[1]
+S.write_people_files(h30, ids); n30 = len(asked); f30 = r30 / "people" / "u7.md"; body = f30.read_text(encoding="utf-8")
+check(n30 < 40 * 5 + 30, f"40 people over 5 days: the days are gone through once, not once each ({n30})")
+check(body.count("line 7") == 5 and "Lines: 5" in body and body == S.person_markdown(h30, ids[7]), "the file has all their lines")
+S.os.utime(f30, (1, 1)); S.write_people_files(h30, ids); check(f30.stat().st_mtime == 1, "one that hasn't changed isn't written again"); S.day_data = real_day30
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

@@ -220,6 +220,18 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
   ok(k1.length === 1 && k2.length === 1, `an archive made mid-round sticks on both (A ${k1.length}, B ${k2.length})`);
   yA2.stop();
 
+  // a long history comes in pieces: one that breaks off keeps what it got, and goes on from there
+  const old = [1, 2, 3].map((d) => `2026-10-0${d}`), t0 = (d) => new Date(2026, 9, +d.slice(-2), 20).getTime();
+  for (const d of old) fs.writeFileSync(path.join(B, 'transcripts', `${d}.jsonl`), jl(Array.from({ length: 30 }, (_, i) => ({ id: `b${d.slice(-2)}${String(i).padStart(7, '0')}`, t: t0(d) + i * 5000, end: t0(d) + i * 5000 + 900, user: U3, speaker: 'Carol', text: `sentence ${i} of ${d}`, ...ch }))));
+  let pieces = 0; const had = () => old.map((d) => lines(A, d).length);
+  const yA3 = createSync({ stateFile: path.join(A, 'app', 'sync.json'), serverBase: `http://127.0.0.1:${PA}`, port: SA2, name: 'A', chunk: 25, hooks: { afterPiece: () => { if (++pieces === 1) throw new Error('the network went away'); } } });
+  const broke = (await yA3.syncNow())[yB.installId], half = had();
+  ok(/went away/.test(broke?.error || '') && half.join() === '30,0,0', `a first sync that breaks off keeps what came (${half}; ${broke?.error})`);
+  const rest = (await yA3.syncNow())[yB.installId];
+  ok(had().join() === '30,30,30' && rest.got === 60, `the next one brings only the rest (${had()}; got ${rest.got} ${rest.error || ''})`);
+  const [endA, endB] = await Promise.all([get(PA, '/api/sync/manifest'), get(PB, '/api/sync/manifest')]);
+  ok(old.every((d) => endA.days[d] && endA.days[d] === endB.days[d]), 'and then both have the same'); yA3.stop();
+
   // an unpaired computer is refused
   yA.unpair(yB.installId);
   const r3 = (await yB.syncNow())[yA.installId];

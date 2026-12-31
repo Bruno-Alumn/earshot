@@ -30,6 +30,23 @@ let saved; try { saved = writeJson(f, [{ id: 'main' }, { id: 'l2' }]); } finally
 ok('a save cut off half-way leaves the file as it was', saved === false && text(f) === before);
 fs.mkdirSync(path.join(dir, 'd.json'));
 ok('a save that can\'t be made says so', writeJson(path.join(dir, 'd.json'), {}) === false);
+// Another program holds the file for a moment (a virus scanner, a backup).
+const g = path.join(dir, 'sync.json'), readReal = fs.readFileSync; let held = 0;
+const holding = (n, fn) => { held = n; fs.readFileSync = (p, ...a) => { if (p === g && held-- > 0) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return readReal(p, ...a); }; try { return fn(); } finally { fs.readFileSync = readReal; } };
+fs.writeFileSync(g, '{"a":1}');
+ok('a file held for a moment is read once it is free', holding(2, () => readJson(g)).data?.a === 1);
+const lk = holding(99, () => readJson(g)); ok('one that stays held says so', lk.state === 'damaged' && lk.locked === true && !lk.data);
+fs.writeFileSync(g, '{"a'); ok('a cut-off one isn\'t "held"', !readJson(g).locked);
+const { createSync } = require('../app/desktop/sync');
+const peer = { id: 'b'.repeat(16), name: 'PC', addrs: ['127.0.0.1'], keyStore: { key: Buffer.alloc(32).toString('base64') } };
+const saved0 = JSON.stringify({ installId: 'a'.repeat(16), name: 'Mac', peers: [peer], last: {} });
+const mk = () => createSync({ stateFile: g, serverBase: 'http://127.0.0.1:9', port: 0 });
+fs.writeFileSync(g, saved0); fs.rmSync(g + '.bak', { force: true });
+const y = holding(99, () => { const s = mk(); s.rename('X'); return s; });
+ok('sync: settings that can\'t be opened are left as they are', text(g) === saved0 && !!y.view().unread);
+ok('and read again later, with the pairing', !y.rename('Mac 2').error && y.view().peers.length === 1 && y.installId === 'a'.repeat(16) && !y.view().unread && JSON.parse(text(g)).peers.length === 1);
+y.stop(); fs.writeFileSync(g, text(g).slice(0, 40)); const y2 = mk();
+ok('a cut-off one: the copy keeps the pairing', y2.view().peers.length === 1 && y2.installId === 'a'.repeat(16)); y2.stop();
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? `\n${failed} FAILED` : '\nPASS');
 process.exit(failed ? 1 : 0);

@@ -347,23 +347,72 @@ def still_there(days, ids) -> bool:
 def swap_in(tmp: Path, path: Path):
     """Put a finished temporary file in place of the real one, safely on disk first:
     after a power cut the old file or the new one is there, never an empty one."""
+    if path in UNREAD:                               # what is saved was put together without what is in the file
+        tmp.unlink(missing_ok=True)
+        settle(path)
+        raise OSError(f"{path.name} couldn't be opened a moment ago. Try again.")
     with open(tmp, "rb+") as f:
         os.fsync(f.fileno())
+        text = f.read().decode("utf-8") if path in SAVED else None
     os.replace(tmp, path)
+    if text is not None:
+        SAVED[path] = text
 
 
-def read_saved(path: Path) -> dict:
-    """A small JSON file this app keeps ({} when there is none yet). One that can't be read
+# Another program (a virus scanner, a backup) can hold a file for a moment. That must not read as
+# "nothing saved yet": the next save would wipe it.
+SAVED: dict[Path, str] = {}       # what each small file held when it was last read or written
+UNREAD: dict = {}                 # files that couldn't be opened, not even once -> what to do with their contents when they can
+
+
+def settle(path: Path):
+    """Read a file again that couldn't be opened before, and put its contents with what came since.
+    OSError while it still can't be."""
+    if path not in UNREAD:
+        return
+    d = read_saved(path)
+    if path in UNREAD:
+        raise OSError(f"{path.name} can't be opened right now: another program is using it.")
+    return d
+
+
+def read_saved(path: Path, later=None) -> dict:
+    """A small JSON file this app keeps ({} when there is none yet). One that makes no sense
     is copied to <name>.damaged first: the next save replaces it, and it may hold things
-    that can still be rescued (names, personality reads, test scores)."""
+    that can still be rescued (names, personality reads, test scores). One that can't be opened
+    reads as it was last time; `later` gets the contents if that was never."""
+    text = None
+    for i in range(6):
+        try:
+            text = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            SAVED.pop(path, None); UNREAD.pop(path, None)
+            return {}
+        except OSError as e:
+            text = SAVED.get(path)
+            if text is not None:
+                break
+            if path in UNREAD or i == 5:
+                if path not in UNREAD:
+                    print(f"{path.name} can't be opened ({type(e).__name__}); it is left as it is and read again later", flush=True)
+                UNREAD[path] = later or UNREAD.get(path)
+                return {}
+            time.sleep(0.1)
+        except ValueError:
+            break
+    d = None
     try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(d, dict):
-            return d
-    except FileNotFoundError:
-        return {}
-    except Exception:
+        d = json.loads(text) if text is not None else None
+    except ValueError:
         pass
+    if isinstance(d, dict):
+        SAVED[path] = text
+        put_together = UNREAD.pop(path, None)
+        if put_together:
+            put_together(d)
+        return d
+    UNREAD.pop(path, None)
     try:
         dst = path.with_suffix(path.suffix + ".damaged")
         if path.exists() and not dst.exists():
@@ -975,6 +1024,10 @@ def json_unreadable(path: Path, field: str) -> bool:
 
 def keep_damaged(path: Path, field: str):
     """Before replacing an unreadable file, keep a copy of it to look at (once)."""
+    try:
+        path.read_bytes()
+    except OSError:
+        return                                         # missing, or held by another program: not damaged
     if json_unreadable(path, field):
         try:
             dst = path.with_suffix(path.suffix + ".damaged")
@@ -996,14 +1049,14 @@ def keep_damaged(path: Path, field: str):
 
 def merge_groups() -> list[list[str]]:
     try:
-        groups = json.loads(merges_path().read_text(encoding="utf-8")).get("groups", [])
+        groups = read_saved(merges_path()).get("groups", [])
         return [[str(i) for i in g] for g in groups if isinstance(g, list) and len(g) >= 2]
     except Exception:
         return []
 
 
 def save_merge_groups(groups: list[list[str]]):
-    keep_damaged(merges_path(), "groups")
+    merge_groups(); keep_damaged(merges_path(), "groups")
     tmp = merges_path().with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"groups": [g for g in groups if len(g) >= 2]}, indent=1), encoding="utf-8")
     swap_in(tmp, merges_path())
@@ -1199,7 +1252,7 @@ def archive_path() -> Path:
 
 def archived_keys() -> set[str]:
     try:
-        return set(json.loads(archive_path().read_text(encoding="utf-8")).get("keys", []))
+        return set(read_saved(archive_path()).get("keys", []))
     except Exception:
         return set()
 
@@ -1226,7 +1279,7 @@ def archived_now() -> set[str]:
 
 
 def save_archived(keys: set):
-    keep_damaged(archive_path(), "keys")
+    archived_keys(); keep_damaged(archive_path(), "keys")
     tmp = archive_path().with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"keys": sorted(keys)}, indent=1), encoding="utf-8")
     swap_in(tmp, archive_path())
@@ -1429,16 +1482,26 @@ def safe_file_name(name: str) -> str:
     return re.sub(r"[^\w.-]+", "_", name).strip("._")[:60] or "person"
 
 
-def person_lines(uid: str) -> list[dict]:
-    out = []
+def lines_of(uids) -> dict[str, list]:
+    """[(day, line)] per person, from one pass over the days."""
+    out: dict[str, list] = {u: [] for u in uids}
     for d in sorted(all_days()):
-        recs, calls = day_data(d)
-        for r in recs:
-            if r.get("user") == uid and not r.get("bg") and r.get("text"):
-                call = next((c for c in calls if c["start"] <= r["t"] <= c["end"] and (not r.get("ch") or not c.get("ch") or c["ch"] == r["ch"])), None)   # (two channels can overlap)
-                out.append({"day": d, "t": r["t"], "end": r.get("end", r["t"]), "text": r["text"], "speaker": r.get("speaker"),
-                            "chName": r.get("chName") or (call or {}).get("chName"), "guildName": r.get("guildName") or (call or {}).get("guildName"),
-                            "call": call and call["id"]})
+        for r in day_data(d)[0]:
+            own = out.get(r.get("user"))
+            if own is not None and not r.get("bg") and r.get("text"):
+                own.append((d, r))
+    return out
+
+
+def person_lines(uid: str, own: list | None = None) -> list[dict]:
+    out = []
+    for d, rs in itertools.groupby(lines_of([uid])[uid] if own is None else own, key=lambda x: x[0]):
+        calls = day_data(d)[1]
+        for _, r in rs:
+            call = next((c for c in calls if c["start"] <= r["t"] <= c["end"] and (not r.get("ch") or not c.get("ch") or c["ch"] == r["ch"])), None)   # (two channels can overlap)
+            out.append({"day": d, "t": r["t"], "end": r.get("end", r["t"]), "text": r["text"], "speaker": r.get("speaker"),
+                        "chName": r.get("chName") or (call or {}).get("chName"), "guildName": r.get("guildName") or (call or {}).get("guildName"),
+                        "call": call and call["id"]})
     return out
 
 
@@ -1476,9 +1539,9 @@ def people_summary(hub) -> list[dict]:
     return out
 
 
-def person_markdown(hub, uid: str) -> str:
+def person_markdown(hub, uid: str, own: list | None = None) -> str:
     p = hub.people_dir.get(uid) or {}
-    lines = person_lines(uid)
+    lines = person_lines(uid, own)
     names = list(dict.fromkeys([r["speaker"] for r in reversed(lines) if r.get("speaker")] + p.get("names", []) + p.get("nicks", [])))
     title = p.get("username") and "@" + p["username"] or (names[0] if names else uid)
     head = [f"# {title}", "", f"Discord id: {uid}"]
@@ -1525,7 +1588,9 @@ def write_people_files(hub, uids) -> int:
         return folder / f"{name}-{uid if same_end or short.lower() in names else uid[-4:]}.md"
     # someone now shares a name with a person written before: both files get their id's last digits
     late = {u for u in twins if not file_of(u, hub.username_of(u)).exists()} if twins & set(uids) else set()
-    for uid in {**dict.fromkeys(uids), **dict.fromkeys(late)}:
+    todo = {**dict.fromkeys(uids), **dict.fromkeys(late)}
+    said = lines_of([u for u in todo if u not in skip and hub.username_of(u)])
+    for uid in todo:
         un = hub.username_of(uid)
         if not un or uid in skip:
             continue
@@ -1533,7 +1598,13 @@ def write_people_files(hub, uids) -> int:
             folder.mkdir(exist_ok=True)
             name = safe_file_name(un)             # (alex and _alex would otherwise share alex.md)
             f = file_of(uid, un)
-            tmp = f.with_suffix(".md.tmp"); tmp.write_text(person_markdown(hub, uid), encoding="utf-8"); tmp.replace(f)
+            text = person_markdown(hub, uid, said.pop(uid, None))
+            try:
+                same = f.read_text(encoding="utf-8") == text
+            except (OSError, ValueError):
+                same = False
+            if not same:
+                tmp = f.with_suffix(".md.tmp"); tmp.write_text(text, encoding="utf-8"); tmp.replace(f)
             old = name if uid in twins else f"{name}-{uid[-4:]}"     # from before the name was shared, or while it was
             if uid in twins or old.lower() not in names:
                 (folder / f"{old}.md").unlink(missing_ok=True)
@@ -1767,6 +1838,9 @@ class Presence:
         with self.lock:
             self.mode = scope.get("mode", "recorded")
             self.own_seen |= {x for x in own if isinstance(x, str)}
+            if self.updated - int(at) > 60_000:        # the computer's clock was set back: go on from there
+                self.cut_all("clock")
+                self.updated = 0
             at = max(int(at), self.updated)            # another window's snapshot can be a few seconds older: time never runs back
             if token != self.src_token:
                 if self.src_token is not None:
@@ -1848,7 +1922,7 @@ class Presence:
     def check(self, now_ms: int):
         """The source stopped reporting: close everything where it was last seen."""
         with self.lock:
-            if self.open and self.updated and now_ms - self.updated > PRESENCE_STALE_MS:
+            if self.open and self.updated and not -60_000 <= now_ms - self.updated <= PRESENCE_STALE_MS:
                 self.cut_all("stale")
 
     def gone(self, token):
@@ -2287,13 +2361,17 @@ class Hub:
         self.presence: "Presence | None" = None      # voice channel members over time (see Presence)
         self.load_people()
         self.names_file = TRANSCRIPTS.parent / "names.json"
-        self.names: dict[str, str] = read_saved(self.names_file)
+        self.names: dict[str, str] = read_saved(self.names_file, lambda d: [self.names.setdefault(u, n) for u, n in d.items()])
 
     # ---- people: everyone's Discord account, with every name they have used
     def load_people(self):
         self.people_file = TRANSCRIPTS.parent / "people.json"
         self.people_dirty: set = set()
-        self.people_dir: dict = {u: p for u, p in read_saved(self.people_file).items() if isinstance(p, dict)}
+        self.people_dir: dict = {}
+        def join(d):
+            for u, p in sync.merge_people(self.people_dir, d)[0].items():
+                self.people_dir[u] = p
+        self.people_dir.update({u: p for u, p in read_saved(self.people_file, join).items() if isinstance(p, dict)})
 
     def username_of(self, uid: str) -> str | None:
         return (self.people_dir.get(uid) or {}).get("username") if uid else None
@@ -2320,6 +2398,7 @@ class Hub:
 
     def _save_people(self):
         try:
+            settle(self.people_file)
             tmp = self.people_file.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(self.people_dir, ensure_ascii=False, indent=1), encoding="utf-8")
             swap_in(tmp, self.people_file)
@@ -2345,11 +2424,21 @@ class Hub:
 
     def save_names(self):
         try:
+            settle(self.names_file)
             tmp = self.names_file.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(self.names, ensure_ascii=False, indent=1), encoding="utf-8")
             swap_in(tmp, self.names_file)
         except OSError:
             pass
+
+    def takes(self, uid: str, ws) -> bool:
+        """Two of your accounts in one call both hear this person: their audio is taken from one
+        connection only, until it goes quiet for 2 s (or at once when that one stands by)."""
+        own, now = self.uid_owner.get(uid), time.monotonic()       # (not the clock: set back, it would keep them on the old one)
+        if own and own[0] is not ws and own[0] in self.conns and self.conns[own[0]]["capturing"] and now - own[1] < 2.0:
+            return False
+        self.uid_owner[uid] = (ws, now)
+        return True
 
     def own_ids(self) -> set:
         ids = {c.get("userId") for c in self.conns.values() if c.get("userId")}
@@ -3582,7 +3671,10 @@ def study_path() -> Path:
 
 
 def load_study() -> dict:
-    return read_saved(study_path())
+    d = read_saved(study_path())
+    if study_path() in UNREAD:                       # (sync would tell the other computer every score was removed)
+        raise OSError("study.json can't be opened right now: another program is using it.")
+    return d
 
 
 def study_data(hub, book) -> dict:
@@ -4003,7 +4095,11 @@ class PersonaBook:
         self.hub, self.reader = hub, reader
         self.file = TRANSCRIPTS.parent / "personas.json"
         self.lock = threading.Lock()
-        self.data: dict = {u: b for u, b in read_saved(self.file).items() if isinstance(b, dict)}
+        self.data: dict = {}
+        def join(d):
+            for u, b in sync.merge_personas(self.data, d, [])[0].items():
+                self.data[u] = b
+        self.data.update({u: b for u, b in read_saved(self.file, join).items() if isinstance(b, dict)})
         if self._rescore():
             self._save()
         self.queue: list[str] = []            # asked for now (opened with no read yet, or Read again)
@@ -4034,6 +4130,7 @@ class PersonaBook:
         return n_done
 
     def _save(self):
+        settle(self.file)
         tmp = self.file.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
         swap_in(tmp, self.file)
@@ -4154,6 +4251,7 @@ class PersonaBook:
                 time.sleep(5)
 
     def _work(self):
+        settle(self.file)                                  # (nobody seems to have a read while it can't be opened)
         while current_settings()["personality"]:
             uid = self.queue.pop(0) if self.queue else self._due()
             if not uid:
@@ -6446,6 +6544,11 @@ async def main():
         person's whole history written again, so every 5 minutes (and at each start, and when lines are deleted)."""
         dirty = set(hub.people_dir)                            # everyone known, once at start
         while True:
+            for f in list(UNREAD):
+                try:
+                    settle(f)
+                except OSError:
+                    pass
             try:
                 if dirty:
                     write_people_files(hub, dirty)
@@ -6806,14 +6909,8 @@ async def main():
                 if not conn["capturing"]:          # another of your accounts is transcribing this channel
                     return
                 uid = ev["user"]
-                # Two of your accounts in one call both hear this person: take their
-                # audio from one connection only (until it goes quiet for 2 s).
-                own = hub.uid_owner.get(uid)
-                now_t = time.time()
-                if (own and own[0] is not ws and own[0] in hub.conns and hub.conns[own[0]]["capturing"]
-                        and now_t - own[1] < 2.0):
-                    return                         # (hands over at once when that one stands by)
-                hub.uid_owner[uid] = (ws, now_t)
+                if not hub.takes(uid, ws):
+                    return
                 if uid not in people:
                     sens = current_settings()["sensitivity"]
                     people[uid] = Segmenter(q, args.threshold * SENSITIVITY.get(sens, 1.0),

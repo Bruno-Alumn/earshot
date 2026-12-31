@@ -93,6 +93,21 @@ const TESTS = {
   const cap = new Capture(), feed = (v, n) => { for (let i = 0; i < n; i++) { cap.process(v === null ? [[]] : sound(v)); thread.currentTime += 128 / 16000; } };
   feed(0.3, 10); feed(null, 1000); const back = thread.currentTime; feed(0.3, 25);
   ok('speech after a pause has its own time, and what came before it is sent', sent.length === 2 && sent[0].t0 === 0 && sent[0].n === 1280 && sent[0].pcm.byteLength === 2560 && Math.abs(sent[1].t0 - back) < 1e-6 && sent[1].n === 3200, [back, sent.map((m) => [m.t0, m.n])]);
+  // who the page says was in the call: someone who left isn't told about for days, under a name they had then
+  const users = {}, timers = [], posts = [], G = '800000000000000001', C = '900000000000000001', at = (n) => String(100000000000000000n + BigInt(n));
+  let clock = Date.now(), inCall = [];
+  const store = (n, o) => ({ exports: { x: { getName: () => n, ...o } } });
+  const cache = { a: store('UserStore', { getCurrentUser: () => ({ id: '999999999999999999', username: 'me' }), getUser: (i) => users[i] }),
+    b: store('VoiceStateStore', { getAllVoiceStates: () => ({ [G]: Object.fromEntries(inCall.map((i) => [i, { channelId: C }])) }), getVoiceStateForUser: () => ({ channelId: C }), getVoiceStatesForChannel: () => Object.fromEntries(inCall.map((i) => [i, { userId: i }])) }),
+    c: store('SelectedChannelStore', { getVoiceChannelId: () => C }), d: store('ChannelStore', { getChannel: () => ({ id: C, name: 'V', guild_id: G, type: 2 }) }), e: store('GuildStore', { getGuilds: () => ({ [G]: { id: G, name: 'G' } }), getGuild: () => ({ id: G, name: 'G' }) }),
+    f: store('GuildMemberStore', { getNick: () => null }), g: store('GuildChannelStore', { getChannels: () => ({ VOCAL: [{ channel: { id: C } }] }) }) };
+  const win = { Date: class extends Date { static now() { return clock; } }, console: { error() {}, log() {} }, performance: { now: () => clock, timeOrigin: 0 }, setInterval: (f, ms) => timers.push([f, ms, clock]), setTimeout, location: { origin: 'x', pathname: `/channels/${G}/${C}` },
+    document: { readyState: 'loading', querySelectorAll: () => [], addEventListener() {} }, addEventListener() {}, postMessage: (m) => { if (m.__dtStatus) posts.push(m.s); }, WebSocket: class {}, webpackChunkdiscord_app: { push(a) { a[2]({ c: cache }); }, pop() {} }, URL, Blob };
+  win.window = win; require('vm').runInNewContext(HOOK, win);
+  const pass = (ms) => { for (const end = clock + ms; clock < end;) { clock += 1000; for (const t of timers) if (clock - t[2] >= t[1]) { t[2] = clock; t[0](); } } };
+  users[at(1)] = { username: 'alex' }; users[at(2)] = { username: 'bo' }; inCall = [at(1), at(2)]; pass(20000);
+  ok('the page says who is in the call', posts.at(-1).accounts[at(1)]?.u === 'alex' && posts.at(-1).accounts[at(2)]?.u === 'bo', posts.at(-1).accounts);
+  inCall = [at(2)]; pass(20000); ok('and stops when they leave', !posts.at(-1).accounts[at(1)] && posts.at(-1).accounts[at(2)]?.u === 'bo', posts.at(-1).accounts);
   await browser.close(); srv.close();
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);

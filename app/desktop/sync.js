@@ -28,6 +28,7 @@ const zlib = require('zlib');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
+const { writeJson, readJson, isObject } = require('./store');
 
 const PROTO = 1;
 const PAIR_MS = 10 * 60 * 1000;                 // a pairing code works for 10 minutes
@@ -36,7 +37,7 @@ const ROUND_MS = 3 * 60 * 1000;                 // automatic sync every 3 minute
 const MAX_BODY = 256 * 1024 * 1024;            // from a paired computer
 const PAIR_BODY = 16 * 1024;                    // anyone else: a pairing request at most
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';  // no 0/O, 1/I/L
-const PUSH_CHUNK = 15000;                       // lines per push request
+const PUSH_CHUNK = 15000;                       // lines per piece, each way
 
 const clockText = (name) => `The clocks of this computer and ${name} are more than 3 minutes apart. Set both to the right time, then try again.`;
 const b64 = (b) => Buffer.from(b).toString('base64');
@@ -141,28 +142,29 @@ function postJson(url, obj, timeoutMs, headers = {}) {
 }
 
 function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unsealKey = (o) => o.key, port = 8767,
-                      log = () => {}, onChange = () => {}, name = os.hostname(), hooks = {} } = {}) {
-  let state = { installId: null, name, peers: [], last: {} };
-  try { state = { ...state, ...JSON.parse(fs.readFileSync(stateFile, 'utf8')) }; }
-  catch (e) { if (e.code !== 'ENOENT') { try { fs.copyFileSync(stateFile, stateFile + '.damaged'); } catch {} } }   // keep it for a look; start fresh
-  // (only what reads as a paired computer: one odd entry must not stop sync from starting)
-  state.peers = (Array.isArray(state.peers) ? state.peers : []).filter((p) => p && ID_RE.test(p.id || '') && Array.isArray(p.addrs));
-  state.last = Object.fromEntries(Object.entries(Object(state.last)).filter(([, v]) => v && typeof v === 'object'));
-  if (!ID_RE.test(state.installId || '')) state.installId = crypto.randomBytes(8).toString('hex');
+                      log = () => {}, onChange = () => {}, name = os.hostname(), hooks = {}, chunk = PUSH_CHUNK } = {}) {
+  let state, unread = false;                           // unread: the file is there but can't be opened now; read again later, never saved over
   const keys = new Map();                              // peer id -> key Buffer
-  for (const p of state.peers) { try { const k = unsealKey(p.keyStore); if (k) keys.set(p.id, unb64(k)); } catch {} }
-  const save = () => {
-    try {
-      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-      // Write a copy, then swap it in: a crash mid-write can't leave a cut-off file (which
-      // would lose the pairing and make undone changes come back from the other computer).
-      const tmp = stateFile + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(state, null, 1), { mode: 0o600 });
-      fs.renameSync(tmp, stateFile);
-      return true;
-    } catch { return false; }
+  const load = () => {
+    const got = readJson(stateFile, isObject);
+    unread = !!got.locked;
+    state = { installId: null, name, peers: [], last: {}, ...got.data };
+    // (only what reads as a paired computer: one odd entry must not stop sync from starting)
+    state.peers = (Array.isArray(state.peers) ? state.peers : []).filter((p) => p && ID_RE.test(p.id || '') && Array.isArray(p.addrs));
+    state.last = Object.fromEntries(Object.entries(Object(state.last)).filter(([, v]) => v && typeof v === 'object'));
+    if (!ID_RE.test(state.installId || '')) state.installId = crypto.randomBytes(8).toString('hex');
+    for (const p of state.peers) { try { const k = unsealKey(p.keyStore); if (k) keys.set(p.id, unb64(k)); } catch {} }
   };
-  save();
+  // (whole or not at all, with a copy beside it: a cut-off file would lose the pairing and make
+  // undone changes come back from the other computer)
+  const save = () => {
+    if (unread) return false;
+    try { fs.mkdirSync(path.dirname(stateFile), { recursive: true }); } catch { return false; }
+    return writeJson(stateFile, state, { indent: 1 });
+  };
+  const ready = () => { if (unread) { load(); if (!unread) { save(); if (state.peers.length) listen(); onChange(); } } return !unread; };
+  const UNREAD = 'Earshot can\'t open its sync settings right now, because another program is using them. It keeps trying.';
+  load(); save();
   let pairing = null;                                  // { secret, key, until, fails: Map(ip -> n) }
   let server = null, listening = false, listenError = null;
   let busy = false, timer = null, startTimer = null;
@@ -346,24 +348,33 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     if (peer.addrs[0] !== addr) { peer.addrs = [addr, ...peer.addrs.filter((a) => a !== addr)]; save(); }
     const [mL, mR] = await Promise.all([local('manifest'), rpc(peer, addr, 'manifest')]);
     const days = [...new Set([...Object.keys(mL.days), ...Object.keys(mR.days)])].filter((d) => mL.days[d] !== mR.days[d]).sort();
-    const pulled = [], pushed = [], pushedDays = new Set();
+    const parts = Object.keys({ ...mL.parts, ...mR.parts }).filter((k) => mL.parts[k] !== mR.parts[k]);
+    const pR = parts.length ? await rpc(peer, addr, 'parts', { names: parts }, 120000) : {};
+    const split = (p) => { const { deleted, ...rest } = p || {}; return { deleted: deleted || [], parts: rest }; };
+    const fromR = split(pR);
+    // 1. take in theirs (merged against what both had last time; kept as pending until they have ours).
+    // A long history comes in pieces, so one that breaks off goes on from there next time: their
+    // deletions with the first, the lists with the last.
+    const pulled = [], pushed = [], pushedDays = new Set(), got = { added: 0, dupes: 0 };
+    let deleted = fromR.deleted;
+    const take = async (last) => {
+      const lists = last ? fromR.parts : {};
+      if (!pulled.length && !deleted.length && !Object.keys(lists).length) return;
+      const r = await localImport({ deleted, records: pulled.splice(0), parts: lists }, peer.id, 'pull');
+      deleted = []; got.added += r.added || 0; got.dupes += r.dupes || 0;
+    };
     for (let i = 0; i < days.length; i += 20) {
       const batch = days.slice(i, i + 20);
       const [kL, kR] = await Promise.all([local('keys', { days: batch.join(',') }), rpc(peer, addr, 'keys', { days: batch })]);
       for (const d of batch) {
         const l = new Set(kL[d] || []), r = new Set(kR[d] || []);
         const need = [...r].filter((k) => !l.has(k)), give = [...l].filter((k) => !r.has(k));
-        if (need.length) pulled.push(...await rpc(peer, addr, 'records', { day: d, keys: need }, 120000));
+        if (need.length) for (const x of await rpc(peer, addr, 'records', { day: d, keys: need }, 120000)) pulled.push(x);
         if (give.length) { const g = new Set(give); pushed.push(...(await local('records', { day: d })).filter(([k]) => g.has(k))); pushedDays.add(d); }
+        if (pulled.length >= chunk) { await take(false); if (hooks.afterPiece) await hooks.afterPiece(); }
       }
     }
-    const parts = Object.keys({ ...mL.parts, ...mR.parts }).filter((k) => mL.parts[k] !== mR.parts[k]);
-    const pR = parts.length ? await rpc(peer, addr, 'parts', { names: parts }, 120000) : {};
-    const split = (p) => { const { deleted, ...rest } = p || {}; return { deleted: deleted || [], parts: rest }; };
-    const fromR = split(pR);
-    // 1. take in theirs (merged against what both had last time; kept as pending until they have ours)
-    let got = { added: 0 };
-    if (pulled.length || fromR.deleted.length || Object.keys(fromR.parts).length) got = await localImport({ deleted: fromR.deleted, records: pulled, parts: fromR.parts }, peer.id, 'pull');
+    await take(true);
     if (hooks.afterPull) await hooks.afterPull();       // tests only: something happens mid-round
     // Their deletions may have just removed lines picked to send: don't send those back.
     if (fromR.deleted.length && pushed.length) {
@@ -375,9 +386,9 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     const fromL = split(parts.length ? await local('parts', { names: parts.join(',') }) : {});
     let sent = 0;
     if (pushed.length || fromL.deleted.length || Object.keys(fromL.parts).length) {
-      for (let i = 0; i === 0 || i < pushed.length; i += PUSH_CHUNK) {
-        const last = i + PUSH_CHUNK >= pushed.length;
-        const r = await rpc(peer, addr, 'push', { bundle: { deleted: i === 0 ? fromL.deleted : [], records: pushed.slice(i, i + PUSH_CHUNK), parts: last ? fromL.parts : {} } }, 300000);
+      for (let i = 0; i === 0 || i < pushed.length; i += chunk) {
+        const last = i + chunk >= pushed.length;
+        const r = await rpc(peer, addr, 'push', { bundle: { deleted: i === 0 ? fromL.deleted : [], records: pushed.slice(i, i + chunk), parts: last ? fromL.parts : {} } }, 300000);
         sent += r?.added || 0;
       }
     }
@@ -393,6 +404,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
 
   async function syncNow(only, auto = false) {
     if (busy) return { busy: true };
+    if (!ready()) return { error: UNREAD };
     busy = true; onChange();                           // true, then the id of the computer it is syncing with
     const results = {};
     try {
@@ -424,7 +436,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     clearTimeout(timer); clearTimeout(startTimer);
     startTimer = setTimeout(() => syncNow().catch(() => {}), 20000);
     const next = () => {                           // a little jitter, so two computers rarely start at the same moment
-      timer = setTimeout(async () => { if (state.peers.length) await syncNow(null, true).catch(() => {}); next(); }, ROUND_MS + Math.floor(Math.random() * 30000));
+      timer = setTimeout(async () => { if (unread || state.peers.length) await syncNow(null, true).catch(() => {}); next(); }, ROUND_MS + Math.floor(Math.random() * 30000));
     };
     next();
   }
@@ -438,12 +450,13 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     get installId() { return state.installId; },
     view() {
       return {
-        name: state.name, installId: state.installId, addrs: localAddrs(), port, listening, listenError, busy: !!busy,
+        name: state.name, installId: state.installId, addrs: localAddrs(), port, listening, listenError, unread: unread ? UNREAD : null, busy: !!busy,
         pairing: pairing && Date.now() < pairing.until ? { code: `${localAddrs()[0] || '?'}${port !== 8767 ? ':' + port : ''} ${fmtSecret(pairing.secret)}`, until: pairing.until } : null,
         peers: state.peers.map((p) => ({ id: p.id, name: p.name, addrs: p.addrs, pairedAt: p.pairedAt, last: state.last[p.id] || {} })),
       };
     },
     async startPairing() {
+      if (!ready()) return { error: UNREAD };
       if (!(await listen())) return { error: `The other computer couldn't reach this one: ${listenError} Pair from this computer instead: show the code on the other one and type it here.` };
       const secret = newSecret();
       pairing = { secret, key: pairKey(secret), until: Date.now() + PAIR_MS, fails: new Map() };
@@ -453,6 +466,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     },
     cancelPairing() { pairing = null; closeIfIdle(); onChange(); },
     async join(code) {
+      if (!ready()) return { error: UNREAD };
       const c = parseCode(code);
       if (!c) return { error: 'That code doesn\'t look right. It is an address and 16 letters and numbers, like 100.64.1.2 ABCD-EFGH-JKLM-NPQR.' };
       const key = pairKey(c.secret);
@@ -482,7 +496,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       state.peers = state.peers.filter((p) => p.id !== id); delete state.last[id]; keys.delete(id);
       save(); closeIfIdle(); onChange(); return { ok: true };
     },
-    rename(n) { state.name = String(n || '').trim().slice(0, 60) || os.hostname(); save(); onChange(); return { ok: true }; },
+    rename(n) { if (!ready()) return { error: UNREAD }; state.name = String(n || '').trim().slice(0, 60) || os.hostname(); save(); onChange(); return { ok: true }; },
   };
 }
 

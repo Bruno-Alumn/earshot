@@ -3738,6 +3738,7 @@ async function renderSync(v) {
       : `<div class="srow"><span><b>Pair a computer</b><small>Shows a code to type on the other computer.</small></span><button data-s="pair">Show a pairing code</button></div>`}
     <div class="srow key"><span><b>Enter a code</b><small>The code the other computer shows under Pair a computer.</small></span>
       <span class="keyin"><input data-s="code" aria-label="Pairing code" placeholder="100.64.1.2 ABCD-EFGH-JKLM-NPQR" autocomplete="off" spellcheck="false"><button data-s="join" class="primary">Pair</button></span></div>
+    ${S.unread ? `<div class="srow"><span><small>${esc(S.unread)}</small></span></div>` : ''}
     ${S.listenError ? `<div class="srow"><span><small>The other computer can't reach this one: ${esc(S.listenError)} This one can still sync with it.</small></span></div>` : ''}
     <p class="pnote" id="sync-msg" role="status">${esc(syncMsg)}</p>`;
   const say = (t) => { syncMsg = t; const n = root.querySelector('#sync-msg'); if (n) n.textContent = t; };
@@ -3748,7 +3749,7 @@ async function renderSync(v) {
     say('Syncing…');
     const r = await desk.syncNow();
     const errs = Object.values(r || {}).filter((x) => x?.error);
-    syncMsg = r?.busy ? 'A sync is already running.' : errs.length ? errs[0].error : 'Synced.';
+    syncMsg = r?.busy ? 'A sync is already running.' : typeof r?.error === 'string' ? r.error : errs.length ? errs[0].error : 'Synced.';
     renderSync();
   });
   on('unpair', async (e) => {

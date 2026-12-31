@@ -21,13 +21,24 @@ function writeJson(file, data, { mode, indent } = {}) {
 }
 // { data, state }: 'ok', 'missing' (nothing saved yet), 'backup' (the file was damaged,
 // its copy was good) or 'damaged' (neither reads; the bad file is kept as .damaged).
+// `locked`: the file itself may be fine, but another program (a virus scanner, a backup) didn't
+// let go of it. Nothing may be saved over it then.
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function readJson(file, valid = (d) => !!d && typeof d === 'object') {
   const read = (f) => { const d = JSON.parse(fs.readFileSync(f, 'utf8')); if (!valid(d)) throw new Error('not what was saved'); return d; };
-  try { return { data: read(file), state: 'ok' }; }
-  catch (e) { if (e.code === 'ENOENT') return { data: null, state: 'missing' }; }
+  let locked = false;
+  for (let i = 0; i < 5; i++) {
+    try { return { data: read(file), state: 'ok' }; }
+    catch (e) {
+      if (e.code === 'ENOENT') return { data: null, state: 'missing' };
+      locked = !!e.code;                               // (bad JSON has no code: asking again won't help)
+      if (!locked) break;
+      if (i < 4) pause(60);
+    }
+  }
   try { if (!fs.existsSync(file + '.damaged')) fs.copyFileSync(file, file + '.damaged'); } catch {}
   try { return { data: read(file + '.bak'), state: 'backup' }; } catch {}
-  return { data: null, state: 'damaged' };
+  return { data: null, state: 'damaged', locked };
 }
 const isObject = (d) => !!d && typeof d === 'object' && !Array.isArray(d);
 

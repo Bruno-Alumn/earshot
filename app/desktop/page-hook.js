@@ -337,6 +337,7 @@
 
   setInterval(() => {
     const ids = new Set([...(inChannelIds() || []), ...[...readers.values()].map((r) => r.userId).filter(Boolean)]);
+    for (const id of accounts.keys()) if (!ids.has(id)) accounts.delete(id);      // left: a name they had here must not be told again for days
     for (const id of ids) {
       const old = accounts.get(id);
       if (old && Date.now() - old.at < 60000) continue;           // look each person up again once a minute

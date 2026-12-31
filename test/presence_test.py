@@ -319,5 +319,16 @@ t_ = time.time(); Big.recompute(T); took = time.time() - t_
 check(took < 20, f"150k stints: pair totals in {took:.1f} s (background thread)")
 t_ = time.time(); Big.fresh_pairs(T); check(time.time() - t_ < 0.01, "a request never recomputes the totals")
 
+# --- the clock is set back an hour in the middle of a call
+P = S.Presence(); H1 = 3_600_000; T9 = T + 40 * 86_400_000
+for i in range(8): obs(lobby(T9 + i * 15_000, {C1: [person(A)]}), T9 + i * 15_000)
+back = T9 + 7 * 15_000 - H1
+for i in range(1, 41): obs(lobby(back + i * 15_000, {C1: [person(A)]}), back + i * 15_000)
+now9 = back + 40 * 15_000
+check(A in P.open and now9 - 20_000 <= P.open[A]["e"] <= now9 and P.open[A]["e"] - P.open[A]["s"] >= 39 * 15_000, f"clock set back: time in voice goes on counting ({(P.open[A]['e'] - P.open[A]['s']) / 1000:.0f} s)")
+P.check(now9 + 60_000); check(not P.open, "and someone is no longer shown once the reports stop")
+obs(lobby(T9, {C1: [person(A)]}), T9); P.check(T9 - H1); check(not P.open, "also when the clock changes after the last report")
+obs(lobby(T9 + 1000, {C1: [person(A)]}), T9 + 1000); obs(lobby(T9 - 5000, {C1: [person(A)]}), T9 - 5000); check(A in P.open and not P.open[A]["cut"], "another window's slightly older report changes nothing")
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nall presence checks passed")
 sys.exit(1 if fails else 0)
