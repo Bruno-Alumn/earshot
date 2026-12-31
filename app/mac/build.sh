@@ -65,22 +65,26 @@ DEST="${DEST:a}"                                 # (whole, so a name that starts
 mkdir -p "$DEST"
 # The old app stays until the new one is there whole (the disk can be full, or the build be broken off).
 NEW="$DEST/.Earshot.new" OLD="$DEST/.Earshot.old"
-if [[ -d "$OLD" && ! -d "$DEST/Earshot.app" ]]; then mv "$OLD" "$DEST/Earshot.app"; fi      # (broken off between two moves)
-rm -rf "$NEW" "$OLD"
+# (zsh's own rename, not the mv program: the two moves below are then as close together as they can be)
+zmodload -F zsh/files b:zf_mv
+move() { zf_mv -f "$1" "$2"; }
 failed() {
-  rm -rf "$NEW" build
   echo "Couldn't put the new app in $DEST."
-  if [[ -d "$DEST/Earshot.app" ]]; then echo "The one you had is still there."; fi
+  if [[ -d "$DEST/Earshot.app" ]]; then echo "The one you had is still there."
+  elif [[ -d "$OLD" ]]; then echo "The one you had is in $OLD. The next build puts it back, or rename it to Earshot.app yourself."; fi
+  if ! rm -rf "$NEW" build; then echo "Some files of the new one couldn't be deleted either. They are in $NEW or $MAC/build."; fi
   exit 1
 }
+if [[ -d "$OLD" && ! -d "$DEST/Earshot.app" ]]; then move "$OLD" "$DEST/Earshot.app" || failed; fi      # (broken off between two moves)
+rm -rf "$NEW" "$OLD" || failed
 cp -R "$APP" "$NEW" || failed
 # Old and new change places in one step (macOS's renameatx_np with RENAME_SWAP), so Earshot.app is never missing.
 swap() { /usr/bin/perl -e 'exit(syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) == 0 ? 0 : 1)' -- "$1" "$2" 2>/dev/null; }
-if [[ ! -d "$DEST/Earshot.app" ]]; then mv "$NEW" "$DEST/Earshot.app" || failed
+if [[ ! -d "$DEST/Earshot.app" ]]; then move "$NEW" "$DEST/Earshot.app" || failed
 elif ! swap "$NEW" "$DEST/Earshot.app"; then      # (a disk that can't do that: two moves, not to be interrupted)
   trap '' INT TERM HUP
-  mv "$DEST/Earshot.app" "$OLD" || failed
-  mv "$NEW" "$DEST/Earshot.app" || { mv "$OLD" "$DEST/Earshot.app"; failed; }
+  move "$DEST/Earshot.app" "$OLD" || failed
+  move "$NEW" "$DEST/Earshot.app" || { move "$OLD" "$DEST/Earshot.app" || true; failed; }
   trap - INT TERM HUP
 fi
 # The new app is in: what can't be tidied up now goes at the next build. ("Call Transcriber" is its name before Earshot.)

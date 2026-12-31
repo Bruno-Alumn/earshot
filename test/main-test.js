@@ -196,6 +196,11 @@ async function updating() {
     ok('the rebuild broke off: it asks to finish it, though Electron is the right one', s[0].join() === '1,true', s); ok('it finished after you quit: nothing to ask', s[1].join() === '0,false', s);
     ok('but the server\'s parts are still asked for', s[2].join() === '1,true', s); ok('Windows: the right Electron is enough', s[3].join() === '0,false', s);
     [c.IS_MAC, c.fs, c.dialog] = was; c.left = null; delete c.require; }
+  // The rebuild fails: what the build script said is passed on, and it writes to a file (it goes on if you quit).
+  { const was = c.fs; let text = 'npm noise\nCouldn\'t put the new app in /A & <B>.\nThe one you had is still there.\n', io = null; const fails = async () => { Object.assign(c, { quitting: false, updating: false, IS_MAC: true, TEST: false, said: null, run: async (_c, _a, o) => { io = o?.stdio; return 1; } }); await c.go({ rebuild: true }); return c.said; };
+    c.fs = { ...was, openSync: () => 7, closeSync() {}, readFileSync: () => text }; const a = await fails(); text = 'npm error ENOTFOUND\n'; const b = await fails(), wrote = io?.join(); c.fs = { ...was, openSync() { throw new Error('full'); } }; const d = await fails();
+    ok('a failed rebuild says why, in the build\'s own words', /rebuild failed\. Couldn't put the new app in \/A &amp; &lt;B&gt;\. The one you had is still there\. The details are in app-build\.log/.test(a?.[0]) && a[1].offerStart && wrote === 'ignore,7,7', [a, wrote]);
+    ok('or where to look when only its tools said something', /app-build\.log in Earshot's folder says why/.test(b?.[0]) && !/npm/.test(b[0]) && /in a terminal/.test(d?.[0]), [b, d]); c.fs = was; c.IS_MAC = false; c.left = null; }
   c.quitting = false;
   c.updating = false; c.app.relaunch = () => { throw new Error('disk full'); }; did.length = 0; await c.go({}).catch(() => {});
   const threw = [c.state(), [...did], c.said];
@@ -638,14 +643,27 @@ function picking() {
 // Our own windows: a page that crashed or didn't load comes back.
 async function windows() {
   const made = [];
-  const c = { updating: false, noServer: () => c.splash('The server is stopped.'), quitting: false, dash: null, server: {}, shareWins: new Map(), BASE: 'http://127.0.0.1:1/', path, __dirname: '/x', shell: {}, Math, Date, Promise, encodeURIComponent, URL, setTimeout: quick, windowBg: () => '', icon: () => undefined, openExternal() {}, isDashUrl: () => true, appState: () => ({}), serverUp: async () => true, stoppedByUser: false,
+  const c = { updating: false, stopping: null, starting: null, startingSplash: () => c.splash('Starting'), sleep: (ms) => new Promise((f) => quick(f, ms)), noServer: () => c.splash('The server is stopped.'), quitting: false, dash: null, server: {}, shareWins: new Map(), BASE: 'http://127.0.0.1:1/', path, __dirname: '/x', shell: {}, Math, Date, Promise, encodeURIComponent, URL, setTimeout: quick, windowBg: () => '', icon: () => undefined, openExternal() {}, isDashUrl: () => true, appState: () => ({}), serverUp: async () => true, stoppedByUser: false,
     shown: 0, splash: (t) => { c.said = t; }, showDashboard: () => { c.shown++; }, up: true,
     BrowserWindow: class extends EventEmitter { constructor() { super(); this.dead = false; this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send() {} }); made.push(this); } show() {} hide() {} showInactive() {} isDestroyed() { return this.dead; } destroy() { this.dead = true; this.emit('closed'); }
       async loadURL() { quick(() => this.webContents.emit('did-finish-load'), 50); if (!c.up) throw new Error('refused'); } } };
-  vm.createContext(c); vm.runInContext(cut('function createDashboard', 'function chromeUserAgent') + cut('function openShareView', 'async function sourceFor') + '\nthis.make = createDashboard; this.share = openShareView;', c);
+  vm.createContext(c); vm.runInContext(cut('// The dashboard, or what there', '// ----------------------------------------------------------------- accounts') + cut('function createDashboard', 'function chromeUserAgent') + cut('function openShareView', 'async function sourceFor') + '\nthis.make = createDashboard; this.open = openDashboard; this.share = openShareView;', c);
   c.make(); c.dash.webContents.emit('render-process-gone', {}, { reason: 'oom' }); await sleep(1500 / SPEED);
   ok('a crashed dashboard loads again', c.shown === 1, c.shown);
-  c.server = null; c.dash.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); await sleep(3000 / SPEED);
+  // It runs, but doesn't answer (a very busy computer).
+  let asks = 0, from = 5; c.serverUp = async () => ++asks >= from; const lose = () => c.dash.webContents.emit('did-fail-load', {}, -102, '', c.BASE, true), later = () => sleep(9000 / SPEED + 60);
+  c.said = null; lose(); lose(); await sleep(1500 / SPEED); const meanwhile = [c.shown, c.said]; await later();
+  ok('a dashboard that didn\'t load: it says that the server isn\'t answering, and comes back once it does', meanwhile[0] === 1 && /isn't answering/.test(meanwhile[1]) && c.shown === 2 && asks === 5, [meanwhile, c.shown, asks]);
+  asks = 0; from = 1; c.said = null; lose(); await later(); ok('a short hiccup: it comes back without a word', c.shown === 3 && !c.said, [c.shown, c.said]);
+  for (const [name, set, back] of [['stopped', () => { c.stopping = c.server; }, () => { c.stopping = null; }], ['updated', () => { c.updating = true; }, () => { c.updating = false; }], ['quit', () => { c.quitting = true; }, () => { c.quitting = false; }], ['replaced', () => { c.server = {}; }, () => {}]]) {
+    asks = 0; from = 2; const n = c.shown, was = c.serverUp; c.serverUp = async () => { const up = await was(); if (up) set(); return up; }; lose(); await later(); const tries = asks; await later(); c.serverUp = was; back();
+    ok(`${name} meanwhile: it stops asking, and nothing opens over it`, c.shown === n && asks === tries, [c.shown, n, asks, tries]); }
+  // Reload Dashboard, and a page that crashed, while there is nothing to load yet
+  const n = c.shown, open = (o) => { Object.assign(c, { stopping: null, starting: null, updating: false, said: null }, o); c.open(); return [c.shown - n, c.said]; };
+  const o = [open({ starting: c.server }), open({ stopping: c.server }), open({ updating: true }), open({})];
+  ok('Reload Dashboard while the server starts, stops or is updated: what it says stays', o[0].join() === '0,Starting' && o[1].join() === '0,Stopping the server…' && o[2][0] === 0 && !!o[2][1] && o[3].join() === '1,', o);
+  c.starting = c.server; c.dash.webContents.emit('render-process-gone', {}, { reason: 'oom' }); await sleep(3000 / SPEED); ok('a page that crashes meanwhile: the same', c.shown === n + 1 && c.said === 'Starting', [c.shown - n, c.said]); c.starting = null; c.make();
+  c.shown = 1; c.server = null; c.dash.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); await sleep(3000 / SPEED);
   ok('or offers to start the server when that is stopped', c.shown === 1 && /stopped/.test(c.said), c.said);
   c.up = false; const bad = await c.share('1'); c.up = true; const good = await c.share('1');
   ok('a shared view that couldn\'t load is not kept', bad === null && !!good && !good.dead, [!!bad, !!good]);

@@ -136,7 +136,8 @@ async function stopStrays() {
 
 let startGen = 0;                  // the latest start or stop asked for: an older start still waiting gives way
 const noServer = () => (updating ? splash('Installing the update…') : splash('The server is stopped. Nothing is being transcribed.', { offerStart: true }));
-let starting = null;               // the server that hasn't answered yet
+let starting = null, slowStart = false;      // the server that hasn't answered yet, and whether it has taken minutes
+const startingSplash = () => (slowStart ? splash('The server is taking longer than usual to start. The dashboard opens as soon as it is ready.', { offerLog: true }) : splash('Starting the transcription server…'));
 async function startServer() {
   if (updating) return noServer();   // the update starts it again itself
   const gen = ++startGen;
@@ -166,7 +167,7 @@ async function startServer() {
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
   });
   } catch (e) { return failed(e); }      // (the log is in use by something else, say)
-  server = starting = p;
+  server = starting = p; slowStart = false;
   p.on('error', (e) => {                 // it couldn't start at all (no 'exit' follows)
     if (server !== p) return;
     server = null; failed(e);
@@ -185,7 +186,7 @@ async function startServer() {
     // (asked after the answer: it can have been stopped, or an update or quitting begun, while it was on its way)
     if (server !== p || stopping === p || p.exitCode !== null || updating || quitting) return;
     if (up) { starting = null; showDashboard(); updateTray(); return; }
-    if (i === 480) splash('The server is taking longer than usual to start. The dashboard opens as soon as it is ready.', { offerLog: true });
+    if (i === 480) { slowStart = true; startingSplash(); }
     await sleep(i < 480 ? 500 : 2000);
   }
 }
@@ -237,6 +238,32 @@ async function restartServer() {
   // (only the server this restart stopped is let go: a second press must not lose track of the new one)
   if (old && old.exitCode === null) { splash('Restarting the server…'); await stopServer({ quiet: true }); if (server === old) server = null; }
   return startServer();
+}
+
+// The dashboard, or what there is to say while it can't be shown.
+function openDashboard() {
+  if (!server || updating) return noServer();
+  if (stopping === server) return splash('Stopping the server…');
+  if (starting === server) return startingSplash();
+  showDashboard();
+}
+// Its page didn't load though the server runs (a very busy computer): asked for until the server answers.
+let lost = null;                   // the server it is being asked of
+async function dashboardLost() {
+  const p = server, gone = () => server !== p || stopping === p || updating || quitting;
+  const say = () => splash("The server isn't answering. The dashboard comes back as soon as it does.", { offerLog: true });
+  if (!p || gone() || starting === p) return openDashboard();
+  if (lost === p) return say();
+  lost = p;
+  for (let i = 0; !gone(); i++) {
+    await sleep(i < 60 ? 1000 : 3000);
+    if (gone()) break;
+    const up = await serverUp();
+    if (gone()) break;
+    if (up) { lost = null; showDashboard(); return; }
+    if (!i) say();
+  }
+  if (lost === p) lost = null;
 }
 
 // ----------------------------------------------------------------- accounts
@@ -729,7 +756,7 @@ function createDashboard() {
   dash.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
     if (!isMain || code === -3 || !url.startsWith(BASE)) return;      // -3: aborted by our own navigation
     if (!server) splash(stoppedByUser ? 'The server is stopped. Nothing is being transcribed.' : 'Server not running.', { offerStart: true, error: !stoppedByUser });
-    else setTimeout(async () => { if (await serverUp()) showDashboard(); }, 1000);
+    else dashboardLost();
   });
   // The dashboard's page crashed (out of memory, say): bring it back, waiting longer each time.
   let crashes = [];
@@ -738,7 +765,7 @@ function createDashboard() {
     const t = Date.now(); crashes = crashes.filter((x) => t - x < 600000).concat(t);
     setTimeout(() => {
       if (quitting || !dash || dash.isDestroyed()) return;
-      if (server && !updating) showDashboard(); else noServer();
+      openDashboard();
     }, Math.min(1000 * 2 ** (crashes.length - 1), 60000));
   });
   splash('Starting…');
@@ -1578,6 +1605,13 @@ const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${
   'if not exist node_modules ren node_modules.old node_modules',
   'if exist node_modules.old rmdir /s /q node_modules.old',
   ':done', 'if exist .update rmdir /s /q .update', ''].join('\r\n');
+// What the Mac build itself said went wrong (what its tools say is only in the log).
+function buildSaid(file) {
+  try {
+    const l = fs.readFileSync(file, 'utf8').split('\n').map((x) => x.trim()).filter(Boolean), i = l.findIndex((x) => /^(Couldn't|Another build) /.test(x));
+    return i < 0 ? '' : l.slice(i).join(' ').slice(0, 400).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+  } catch { return ''; }
+}
 async function installUpdate({ rebuild, deps, appDeps }) {
   // The new code is in place already. Until the rest has worked too, it is noted here, and the next start goes on with it.
   const left = updateLeft() || {};        // (also what an earlier update left undone)
@@ -1595,8 +1629,15 @@ async function installUpdate({ rebuild, deps, appDeps }) {
   const desktopDir = __dirname;
   if (IS_MAC && (rebuild || appDeps)) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
-    const code = await run('/bin/zsh', ['-lc', `"${path.join(ROOT, 'app', 'mac', 'build.sh')}"`]);
-    if (code !== 0) { updating = false; if (quitting) return; splash('The app rebuild failed. Run app/mac/build.sh in a terminal to see why.', { error: true, offerStart: true }); return; }
+    // (what it says goes to a file, not to this app: the build goes on when Earshot quits)
+    const said = path.join(ROOT, 'app-build.log'); let out = 'ignore'; try { out = fs.openSync(said, 'w'); } catch {}
+    const code = await run('/bin/zsh', ['-lc', `"${path.join(ROOT, 'app', 'mac', 'build.sh')}"`], { stdio: ['ignore', out, out] });
+    if (out !== 'ignore') try { fs.closeSync(out); } catch {}
+    if (code !== 0) {
+      updating = false; if (quitting) return;
+      const why = out === 'ignore' ? '' : buildSaid(said);
+      splash(`The app rebuild failed. ${why ? `${why} The details are in app-build.log, in Earshot's folder.` : out === 'ignore' ? 'Run app/mac/build.sh in a terminal to see why.' : "app-build.log in Earshot's folder says why."}`, { error: true, offerStart: true }); return;
+    }
     noteUpdate({});
     if (quitting) return;
     const bundle = path.join(process.env.CT_INSTALL_DIR || path.join(app.getPath('home'), 'Applications'), 'Earshot.app');
@@ -1651,7 +1692,7 @@ function buildMenu() {
   // (not behind an open question in the dashboard)
   const js = (code) => () => dash && !dash.isDestroyed() && dash.webContents.executeJavaScript(`if (!window.dialogOpen?.()) { ${code} }`).catch(() => {});
   t.push({ label: 'View', submenu: [
-    { label: 'Reload Dashboard', accelerator: 'CmdOrCtrl+R', click: () => (server && !updating ? showDashboard() : noServer()) },
+    { label: 'Reload Dashboard', accelerator: 'CmdOrCtrl+R', click: openDashboard },
     { label: 'Show/Hide Calls List', accelerator: 'CmdOrCtrl+\\', click: js("window.showView?.('calls'); document.getElementById('toggle-side')?.click()") },
     { label: 'Compact View (everything on one screen)', accelerator: 'CmdOrCtrl+Shift+K', click: js("window.showView?.('calls'); document.getElementById('toggle-compact')?.click()") },
     { label: 'Search All Calls…', accelerator: 'CmdOrCtrl+Shift+F', click: js("(()=>{window.showView?.('calls');const s=document.getElementById('shell');s?.classList.remove('collapsed');requestAnimationFrame(()=>document.getElementById('hq')?.focus())})()") },
