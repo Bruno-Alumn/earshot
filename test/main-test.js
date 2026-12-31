@@ -349,7 +349,8 @@ function heldFiles() {
     x = start(true); x.rt.get('main').autoStop = stop(G3); x.c.saveStops();
     ok('the accounts couldn\'t be read: their stops are not forgotten', !!get('autojoin-stops').l1[G3] && !!get('autojoin-stops').main[G3], get('autojoin-stops'));
     const all = () => { busy.clear(); for (const [n, d] of [['settings', { autoJoin: true }], ['channels', { [CH]: { auto: true, fav: false } }], ['autojoin-stops', { l1: stop(G) }]]) { put(n, d); fs.rmSync(at(n) + '.bak', { force: true }); } };
-    all(); x = start(); x.c.set('autoJoin', false); busy.add(at('settings'));
+    all(); x = start(); const mv = fs.renameSync; fs.renameSync = (f, t) => { mv(f, t); if (t === at('settings')) busy.add(t); };       // (a virus scanner looks at what was just written)
+    try { x.c.set('autoJoin', false); } finally { fs.renameSync = mv; }
     ok('Auto turned off, and the file is held right after it was saved: it stays off', !x.c.get().autoJoin);
     all(); busy.add(at('autojoin-stops')); x = start(); x.c.inVoice(); busy.clear(); x.again();
     ok('in a call while Auto waits: it doesn\'t go on by itself (a kick may have been missed)', !x.c.get().autoJoin && get('settings').autoJoin === false && !!get('autojoin-stops').l1[G]);
