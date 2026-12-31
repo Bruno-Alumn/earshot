@@ -605,14 +605,14 @@ function windowBg() { return require('electron').nativeTheme.shouldUseDarkColors
 const icon = () => (IS_WIN && fs.existsSync(ICON_ICO) ? ICON_ICO : fs.existsSync(ICON_PNG) ? ICON_PNG : undefined);
 
 function createDashboard() {
-  dash = new BrowserWindow({
+  const w = dash = new BrowserWindow({
     width: 1320, height: 860, minWidth: 760, minHeight: 540, title: 'Earshot', show: false,   // the dashboard adapts down to this
     backgroundColor: windowBg(), icon: icon(), autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'dashboard-preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: true },
   });
-  dash.once('ready-to-show', () => dash.show());
-  dash.webContents.on('did-finish-load', () => dash.webContents.send('ct:app-state', appState()));
-  dash.on('close', (e) => { if (!quitting) { e.preventDefault(); dash.hide(); } });   // keeps transcribing
+  w.once('ready-to-show', () => w.show());
+  w.webContents.on('did-finish-load', () => w.webContents.send('ct:app-state', appState()));
+  w.on('close', (e) => { if (!quitting) { e.preventDefault(); w.hide(); } });   // keeps transcribing
   dash.webContents.on('will-navigate', (e, url) => { if (!isDashUrl(url)) { e.preventDefault(); openExternal(url); } });
   dash.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
   dash.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
@@ -1124,7 +1124,7 @@ function transcribeChannel(guildId, channelId) {
   const r = R(a.id);
   const url = discordUrl(a, `/channels/${guildId}/${channelId}`);
   r.hint = { guildId, channelId, at: Date.now() };
-  if (r.lastIn?.outAt && r.lastIn.channelId !== channelId) noteKick(a);
+  if (r.lastIn?.outAt) noteKick(a);              // taken out a moment ago: auto-join stays out, also of this one if you never click Join
   r.lastIn = null;                               // you picked a channel: don't rejoin the old one
   const w = winOf(a.id);
   if (w) w.loadURL(url).catch(() => {}); else createDiscord(a, { url });
@@ -1398,7 +1398,8 @@ function openExternal(url) {
   try { const u = new URL(url); if (u.protocol === 'https:' || u.protocol === 'http:') shell.openExternal(u.href); } catch {}
 }
 
-function showMain() { if (!dash || dash.isDestroyed()) createDashboard(); dash.show(); dash.focus(); }
+let opened = false;                // startup has made the dashboard: opening Earshot again before that must not make another
+function showMain() { if (!opened) return; if (!dash || dash.isDestroyed()) createDashboard(); dash.show(); dash.focus(); }
 
 // ----------------------------------------------------------------- update relaunch
 async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps = false }) {
@@ -1412,18 +1413,54 @@ async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps
     splash(`The update didn't finish: ${e && e.message}. Start the server to go on for now, then quit Earshot and open it again.`, { error: true, offerStart: true });
   }
 }
+const updateFile = () => path.join(app.getPath('userData'), 'update-unfinished.json');
+function noteUpdate(left) {
+  if (Object.values(left).some(Boolean)) { writeJson(updateFile(), left); return; }
+  try { fs.rmSync(updateFile(), { force: true }); } catch {}
+}
+// An update that broke off (no internet, or the app was quit during it): the new code would run with old parts.
+async function finishUpdate() {
+  const left = readJson(updateFile(), isObject).data;
+  if (!left) return false;
+  if (left.app && !left.deps && process.versions.electron === require('./package.json').devDependencies.electron) { noteUpdate({}); return false; }
+  const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Finish the update', 'Later'], defaultId: 0, cancelId: 1,
+    message: "The last update didn't finish", detail: 'Some of its parts still have to be downloaded. Until then Earshot may not work properly.' });
+  if (response !== 0 || quitting || updating) return false;
+  relaunchAfterUpdate({ rebuild: !!left.rebuild, deps: !!left.deps, app: !!left.app });
+  return true;
+}
+// Windows: the new Electron is downloaded next to the old one and takes its place only once it is complete
+// (without internet, the old one still opens). A folder in use can't be renamed: it waits up to 30 s for that.
+const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${dir}"`,
+  'if exist .update rmdir /s /q .update', 'mkdir .update', 'copy /y package.json .update >nul', 'copy /y package-lock.json .update >nul',
+  'cd .update', 'call npm ci --no-audit --no-fund', 'node node_modules\\electron\\install.js', 'cd ..',
+  'if not exist .update\\node_modules\\electron\\dist\\electron.exe goto done',
+  'if not exist .update\\node_modules\\electron\\path.txt goto done',      // (written last, once everything is unpacked)
+  'if exist node_modules if exist node_modules.old rmdir /s /q node_modules.old',
+  'for /l %%i in (1,1,30) do if exist node_modules (ren node_modules node_modules.old 2>nul || ping -n 2 127.0.0.1 >nul)',
+  'if exist node_modules goto done',
+  'move .update\\node_modules node_modules >nul',
+  'if not exist node_modules ren node_modules.old node_modules',
+  'if exist node_modules.old rmdir /s /q node_modules.old',
+  ':done', 'if exist .update rmdir /s /q .update', ''].join('\r\n');
 async function installUpdate({ rebuild, deps, appDeps }) {
+  // The new code is in place already. Until the rest has worked too, it is noted here, and the next start goes on with it.
+  const left = readJson(updateFile(), isObject).data || {};        // (also what an earlier update left undone)
+  rebuild ||= !!left.rebuild; deps ||= !!left.deps; appDeps ||= !!left.app;
+  noteUpdate({ rebuild, deps, app: appDeps });
   await stopServer({ quiet: true });
   if (deps) {
     const uv = IS_WIN ? 'uv' : '/bin/zsh';
     const args = IS_WIN ? ['sync', '--inexact'] : ['-lc', 'uv sync --inexact'];
-    await run(uv, args, { cwd: SERVER_DIR, shell: IS_WIN });
+    if (await run(uv, args, { cwd: SERVER_DIR, shell: IS_WIN }) !== 0) throw new Error("the server's new parts couldn't be installed. Is the internet connection working?");
+    noteUpdate({ rebuild, app: appDeps });
   }
   const desktopDir = __dirname;
   if (IS_MAC && (rebuild || appDeps)) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
     const code = await run('/bin/zsh', ['-lc', `"${path.join(ROOT, 'app', 'mac', 'build.sh')}"`]);
     if (code !== 0) { updating = false; splash('The app rebuild failed. Run app/mac/build.sh in a terminal to see why.', { error: true, offerStart: true }); return; }
+    noteUpdate({});
     const bundle = path.join(process.env.CT_INSTALL_DIR || path.join(app.getPath('home'), 'Applications'), 'Earshot.app');
     const envArgs = TEST ? Object.entries(process.env).filter(([k]) => k.startsWith('CT_')).flatMap(([k, v]) => ['--env', `${k}=${v}`]) : [];
     spawn('/usr/bin/open', ['-n', ...envArgs, bundle], { detached: true, stdio: 'ignore' }).unref();
@@ -1431,9 +1468,10 @@ async function installUpdate({ rebuild, deps, appDeps }) {
     // electron.exe can't be replaced while it runs: refresh it after we exit, then start again.
     const exe = path.join(desktopDir, 'node_modules', 'electron', 'dist', 'electron.exe');
     const script = path.join(app.getPath('temp'), 'ct-update.cmd');
-    fs.writeFileSync(script, `@echo off\r\nping -n 3 127.0.0.1 >nul\r\ncd /d "${desktopDir}"\r\ncall npm ci --no-audit --no-fund\r\nnode node_modules\\electron\\install.js\r\nstart "" "${exe}" "${desktopDir}"\r\n`);
+    fs.writeFileSync(script, `${WIN_UPDATE(desktopDir)}start "" "${exe}" "${desktopDir}"\r\n`);
     spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
   } else {
+    noteUpdate({});
     app.relaunch();
   }
   try { noteKicksNow(); } catch {}      // (no checks ran while the server was stopped)
@@ -1599,11 +1637,12 @@ app.whenReady().then(async () => {
     tray.on('click', showMain);
     updateTray();
   }
-  createDashboard();
+  createDashboard(); opened = true;
   if (accountsLost && !HIDDEN) dialog.showMessageBox(dash, { type: 'warning', message: "Earshot couldn't read its list of accounts",
     detail: `It started with your main account only, and keeps that account offline until you set its proxy again (or choose no proxy) in Settings > Accounts. The unreadable list is saved as ${accountsFile()}.damaged.` }).catch(() => {});
   createDiscord(mainAccount(), { show: appSettings().showCallWindowOnStart });
   // Listener accounts load when you use them; the test harness loads every account.
   if (TEST) for (const a of accounts) if (a.role !== 'main') createDiscord(a);
   startServer().then(() => { for (const a of accounts) if (winOf(a.id)) connect(a); });
+  finishUpdate().catch((e) => console.log('update:', e && e.message));       // (asks; transcribing doesn't wait for the answer)
 });

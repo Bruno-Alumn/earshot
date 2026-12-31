@@ -125,8 +125,8 @@ check(1.0 in [l[0] for l in wl.lines], f"a piece both models missed once is stil
 # its call is deleted while it waits: it doesn't come back
 fresh(); turn.update(small=1, big=0); h, q, wl = loop(load); q.put((float(T), np.full(FOREIGN, .1, np.float32), "Alice", ME, WCH, [(0, float(T))])); until(lambda: not turn["small"] and h.waiting.items)
 S.sync_log_deletion("call", "k", [[T - 1000, T + 1000, CH["ch"]]], [], {})
-say(T + 5000, S.SR + 1); until(lambda: wl.lines); time.sleep(.3)
-check([l[0] for l in wl.lines] == [T + 5000.0], f"speech from a call deleted meanwhile is left out ({[l[0] - T for l in wl.lines]})")
+say(T + 3600000, S.SR + 1); until(lambda: wl.lines); time.sleep(.3)
+check([l[0] for l in wl.lines] == [T + 3600000.0], f"speech from a call deleted meanwhile is left out ({[l[0] - T for l in wl.lines]})")
 
 # words from just before its first line, or in a channel deleted whole: also gone. Said after the delete: a new call
 fresh(); S.sync_log_deletion("call", "k", [[T, T + 60000, CH["ch"]]], [], {}, at=T + 300000)
@@ -337,6 +337,56 @@ check(S.parse_parts("2026-11-10~1~2~c") == [("2026-11-10", 1, 2, "c")], "a stret
 for raw in ("2026-11-10~\u00b2~5~c", "2026-11-10~\u0661~\u0662~c"):
     try: check(S.parse_parts(raw) is None, f"a number written in odd digits is refused ({raw!r})")
     except Exception as e: check(False, f"odd digits: {type(e).__name__}")
+
+# ---- the computer's time zone changed since the lines were said
+if hasattr(time, "tzset"):
+    old_tz = os.environ.get("TZ")
+    def zone(z): os.environ["TZ"] = z; time.tzset(); S._day_cache.clear()
+    try:
+        zone("America/New_York")
+        TZ0 = int(dt.datetime(2026, 11, 10, 20).timestamp() * 1000)
+        lines = [rec(i, TZ0 + i * 20000, "yeah" if i % 4 == 0 else f"line number {i}") for i in range(12)]
+        other = [rec(50 + i, TZ0 + i * 20000 + 7000, f"next door {i}", ch="900000000000000002", chName="Voice 2") for i in range(4)]
+        for z in ("Europe/London", "America/Los_Angeles", "Asia/Kathmandu"):
+            zone("America/New_York"); fresh({DAY: sorted(lines + other, key=lambda r: r["t"])}); zone(z)
+            check(len(S.day_data(DAY)[0]) == 16, f"opened in {z}: each line once ({len(S.day_data(DAY)[0])})")
+            call = next(c for c in S.day_data(DAY)[1] if c["ch"] == CH["ch"]); S.delete_group("call", call["id"])
+            check(sorted(said()) == [f"next door {i}" for i in range(4)] and len(S.day_data(DAY)[0]) == 4, f"and a call deleted there is gone from the readable file too ({len(said())} lines left)")
+            zone("America/New_York"); check(len(S.day_data(DAY)[0]) == 4, "also back home")
+        # the day the clocks went back in one zone: calls before and after it are off by different amounts
+        zone("America/New_York"); d2 = "2026-11-01"; at = lambda h, m: int(dt.datetime(2026, 11, 1, h, m).timestamp() * 1000)
+        parts = [[rec(100 * k + i, at(h, 10) + i * 15000, w) for i, w in enumerate(ws)] for k, (h, ws) in enumerate(((0, [f"a{i}" for i in range(30)]), (2, [f"b{i}" for i in range(5)]), (3, [f"c{i}" for i in range(5)])))]
+        fresh({d2: sum(parts, [])}); zone("Europe/London")
+        check(len(S.day_data(d2)[0]) == 40, f"a day the clocks changed: each line once ({len(S.day_data(d2)[0])})")
+        S.delete_group("call", next(c for c in S.day_data(d2)[1] if c["start"] == at_b)["id"]) if (at_b := parts[1][0]["t"]) else None
+        check(not [w for w in said(d2) if w[0] == "b"] and len(said(d2)) == 35, f"and only the call you delete goes ({sorted({w[0] for w in said(d2)})}, {len(said(d2))})")
+        # a day half from before the data file, in the same zone: the old lines still show
+        zone("America/New_York"); fresh({DAY: lines}); old = [rec(80 + i, TZ0 - 3600000 + i * 9000, f"older words {i}") for i in range(5)]
+        MD().write_text("# t\n\n" + "".join(mdl(r) for r in old + lines), encoding="utf-8"); S._day_cache.clear()
+        check(len(S.day_data(DAY)[0]) == 17, "lines from before the data file still count")
+    finally:
+        if old_tz is None: os.environ.pop("TZ", None)
+        else: os.environ["TZ"] = old_tz
+        time.tzset(); S._day_cache.clear()
+
+# ---- a call over midnight whose first day was deleted goes on
+fresh(); mid = int(dt.datetime(2026, 11, 11).timestamp() * 1000)
+S.sync_log_deletion("call", "k", [[mid - 600000, mid - 10000, CH["ch"]]], [], {}, at=mid + 60000)
+check([S.in_deleted_call(mid + s * 1000, CH["ch"]) for s in (-5, 50)] == [True, False], "the next day's words aren't part of the day that was deleted")
+
+# ---- a call deleted while its last words are still being transcribed
+fresh(); busy, on = threading.Event(), threading.Event()
+def load(engine, repo, language):
+    def run(a):
+        if len(a) == S.SR + 7: busy.set(); on.wait(10)
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+h, q, wl = loop(load); T0 = int(time.time() * 1000) - 5000
+put = lambda t, n: q.put((float(t), np.full(n, .1, np.float32), "Alice", ME, WCH, [(0, float(t))]))
+put(T0, S.SR + 7); busy.wait(10); put(T0 + 1000, S.SR + 1)
+S.sync_log_deletion("call", "k", [[T0 - 60000, T0, CH["ch"]]], [], {}); on.set()
+put(T0 + 60000, S.SR + 1); until(lambda: wl.lines); time.sleep(.3)
+check([l[0] - T0 for l in wl.lines] == [60000.0], f"words still in the queue go with it; what is said later is kept ({[l[0] - T0 for l in wl.lines]})")
 
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

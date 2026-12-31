@@ -535,7 +535,8 @@ class H23:
     def _save_people(self): pass
 S.HUB, old_hub = H23(), S.HUB
 try:
-    out23 = S.sync_import_parts({"people": {"100000000000000011": {"usernames": 5}}, "study": {"tests": {"1": {"at": "soon"}, "2": {"at": None}}, "cleared": 5}, "merges": [[1, 2], [[3], 4]], "names": {"100000000000000012": "Bo"}, "archive": ["call:a@1"]}, "peer-test", "pull")
+    odd = {"people": {"100000000000000011": {"usernames": 5}}, "study": {"tests": {"1": {"at": "soon"}, "2": {"at": None}}, "cleared": 5}, "merges": [[1, 2], [[3], 4]], "names": {"100000000000000012": "Bo"}, "archive": ["call:a@1"]}
+    out23 = {**S.sync_import_people(odd), **S.sync_import_parts(odd, "peer-test", "pull")}
     S.sync_import_records({"deleted": 5}, "peer-test"); S.sync_import_records({"deleted": [{"id": ["a"]}]}, "peer-test")
     check(out23.get("names") == 1 and "archive" in out23, f"the good parts are taken in ({out23})")
 except Exception as e:

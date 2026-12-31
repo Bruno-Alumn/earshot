@@ -14,6 +14,7 @@ import sys
 import asyncio
 import base64
 import datetime as dt
+import functools
 import gc
 import glob
 import itertools
@@ -700,13 +701,52 @@ def md_marks(recs: list[dict]) -> set:
     return {(int(r["t"] // 1000), r.get("text")) for r in recs if not r.get("tomb")}
 
 
-def md_hit(base: dt.datetime, m, stretches, kept: set) -> bool:
-    """Does this .md line (a MD_LINE match) belong to the stretches being deleted?"""
-    times = md_times(base, *(int(x) for x in m.groups()[:3]))
+def md_text(m) -> str:
+    return m.group(5)[len(BG_MARK):] if m.group(5).startswith(BG_MARK) else m.group(5)
+
+
+def md_clock(day: str, found: list, recs: list[dict]):
+    """For a day's .md lines (MD_LINE matches): a function giving the moment(s) each one can mean.
+    The .md has clock times only, so after the computer's time zone changed they read hours off. The
+    same lines in the .jsonl have the real time: if most lines without a match there are the same
+    whole number of quarter hours away from one, that is how far off they are. (A line whose words
+    only fit another distance has that one: the clocks changed that day, or it was a day of travel.)"""
+    base = dt.datetime.strptime(day, "%Y-%m-%d")
+    here = lambda m: md_times(base, *(int(x) for x in m.groups()[:3]))
+    said: dict = {}
+    for r in recs:
+        if not r.get("tomb") and not r.get("via") and isinstance(r.get("text"), str):      # (what came by sync isn't in this .md)
+            said.setdefault(r["text"], set()).add(int(r["t"] // 1000))
+    off, votes = {}, {}                              # line -> how far off it can be; distance -> lines that fit it
+    for m in found:
+        secs, times = said.get(md_text(m), ()), here(m)
+        if any(abs(s - t // 1000) <= 1 for s in secs for t in times):
+            continue
+        near = off.setdefault(m.string, set())
+        for s in secs:
+            d = s - times[0] // 1000; q = round(d / 900) * 900
+            if q and abs(d - q) <= 1 and abs(q) <= 26 * 3600:
+                near.add(q)
+    for near in off.values():
+        for q in near:
+            votes[q] = votes.get(q, 0) + 1
+    best = max(votes, key=votes.get, default=0)
+    if sum(map(bool, off.values())) * 2 < max(1, len(off)):
+        return here
+    def clock(m):
+        if m.string not in off:
+            return here(m)
+        near = off[m.string]
+        t = here(m)[0] + (max(near, key=votes.get) if near else best) * 1000       # (best has the most votes: it wins where it fits)
+        return [t, t]                                # (worked out, not read: md_hit looks whether that line stays)
+    return clock
+
+
+def md_hit(times: list[int], m, stretches, kept: set) -> bool:
+    """Does this .md line (a MD_LINE match), said at one of `times`, belong to the stretches being deleted?"""
     if not any(md_in(t, m.group(4), stretches) for t in times):
         return False
-    text = m.group(5)[len(BG_MARK):] if m.group(5).startswith(BG_MARK) else m.group(5)
-    return len(times) == 1 or not any((t // 1000, text) in kept for t in times)
+    return len(times) == 1 or not any((t // 1000, md_text(m)) in kept for t in times)
 
 
 def tomb_needed(r: dict, kept_ids: set) -> bool:
@@ -723,6 +763,16 @@ MD_LINE = re.compile(r"^\*\*\[(\d\d):(\d\d):(\d\d)\] (.+?):\*\* (.*)$")
 DAY_NAME = re.compile(r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])")
 
 
+def one_copy(r):
+    """A record with its names and ids shared between lines instead of kept once per line: about half the memory."""
+    if type(r) is not dict:
+        return r
+    return {sys.intern(k): sys.intern(v) if type(v) is str and k in SHARED_FIELDS else v for k, v in r.items()}
+
+
+SHARED_FIELDS = {"user", "speaker", "username", "ch", "chName", "guild", "guildName", "via"}
+
+
 def load_day(day: str) -> list[dict]:
     """All lines for a day. Older lines that predate the .jsonl data file are
     recovered from the .md transcript (duration estimated from word count)."""
@@ -731,7 +781,7 @@ def load_day(day: str) -> list[dict]:
     if jl.exists():
         for line in read_lines(jl):
             try:
-                r = json.loads(line)
+                r = one_copy(json.loads(line))
             except ValueError:
                 continue
             if good_rec(r):                 # (a stray value or a broken record is skipped)
@@ -742,13 +792,11 @@ def load_day(day: str) -> list[dict]:
             synced_text.setdefault(sync.norm_text(r["text"]), []).append(r["t"])
     first = min((r["t"] for r in recs if not r.get("via")), default=float("inf"))   # lines synced in don't count:
     if md.exists():                                                                    # the .md holds only this machine's
-        base = dt.datetime.strptime(day, "%Y-%m-%d")
-        for line in read_lines(md):
-            m = MD_LINE.match(line)
-            if not m:
-                continue
-            h, mi, se, who, text = m.groups()
-            times = md_times(base, int(h), int(mi), int(se))
+        found = [m for m in map(MD_LINE.match, read_lines(md)) if m]
+        clock = md_clock(day, found, recs)
+        for m in found:
+            who, text = m.group(4), m.group(5)
+            times = clock(m)
             t = times[0]
             if times[-1] >= first - 1000:
                 continue
@@ -957,14 +1005,22 @@ def load_problem(mid: str, e: BaseException, again: bool = False, what: str = "s
     return f"{mid}: {str(e)[:200] or type(e).__name__}"
 
 
+_DELETION_SEEN: dict = {}            # deletion id -> when it was first seen here
+local_day = lambda ms: dt.date.fromtimestamp(ms / 1000)
+
+
 def in_deleted_call(t: float, ch) -> bool:
     """Was this said in a call that was deleted since? Its first or last words can lie outside the
     deleted stretch, if they had no line yet."""
     for e in sync_deletions():
         at = e.get("at") or 0
-        slack = GAP_MS - 1 if t <= at else 0
-        if sync.in_ranges({"t": t, "ch": ch}, e.get("ranges") or [], slack=slack):
-            return True
+        # (its clock can be ahead of this one: what is said after the delete got here is never part of it)
+        at = min(at, _DELETION_SEEN.setdefault(e.get("id"), time.time() * 1000))
+        for x in e.get("ranges") or []:
+            # a call ends at midnight: words from after it belong to the next day's, which wasn't deleted
+            near = t <= at and any(local_day(t) == local_day(s) for s in x[:2])
+            if sync.in_ranges({"t": t, "ch": ch}, [x], slack=GAP_MS - 1 if near else 0):
+                return True
     return False
 
 
@@ -3479,7 +3535,15 @@ def study_data(hub, book) -> dict:
             "rules": {"chunk": CODE_CHUNK, "coders": CODERS, "first": PERSONA_FIRST, "every": PERSONA_EVERY}}
 
 
+STUDY_LOCK = threading.Lock()         # a sync puts the test scores together on another thread
+
+
 def save_test(uid: str, params: dict) -> dict:
+    with STUDY_LOCK:
+        return _save_test(uid, params)
+
+
+def _save_test(uid: str, params: dict) -> dict:
     st = load_study()
     tests = st.setdefault("tests", {})
     cleared = st.setdefault("cleared", {})               # for sync: a clear beats an older entry from the other machine
@@ -5295,8 +5359,8 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                 item = second["item"] if second else q.get(timeout=0.5)
                 t0, audio, who, uid, ch = item[:5]
                 marks = item[5] if len(item) > 5 else [(0, t0)]
-                if second and in_deleted_call(t0, (ch or {}).get("id")):
-                    continue                     # its call was deleted meanwhile
+                if in_deleted_call(t0, (ch or {}).get("id")):
+                    continue                     # its call was deleted before this had a line
                 hub.busy_t0 = t0
             except queue.Empty:
                 continue
@@ -5360,9 +5424,13 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                 except Exception as e:      # never lose a line over this
                     print("voiceprint error:", e, flush=True)
             written = []
-            for part, a, b in keep:
-                start = to_clock(marks, a)
-                written.append(writer.write(start, max(0.3, (to_clock(marks, b) - start) / 1000), uid, who, part, ch, bg))
+            with JSONL_LOCK:                 # (a delete waits, or is done and seen here)
+                if in_deleted_call(t0, (ch or {}).get("id")):
+                    hub.busy_t0 = None
+                    continue
+                for part, a, b in keep:
+                    start = to_clock(marks, a)
+                    written.append(writer.write(start, max(0.3, (to_clock(marks, b) - start) / 1000), uid, who, part, ch, bg))
             if refine_run and written and not used_2b and not any(w.get("_dup") for w in written):   # (2B already wrote it; or the other computer did)
                 while hub.refine_q and time.time() - hub.refine_q[0]["queued"] >= 60:
                     hub.refine_q.popleft()                 # too late to rewrite, and never reached while live lines queue up
@@ -5543,8 +5611,18 @@ SYNC_PARTS = ["people", "names", "qa", "merges", "archive", "personas", "study",
 # What the other computer was handed in the round it is running: what it sends back was worked out
 # from that, so that is what a change made here since is measured against.
 _SERVED: dict[str, dict] = {}
+_LISTS_LOCK = threading.RLock()       # one at a time: what hands out, takes in or settles the merged lists (taken before JSONL_LOCK)
 
 
+def lists_turn(fn):
+    @functools.wraps(fn)
+    def turn(*a, **k):
+        with _LISTS_LOCK:
+            return fn(*a, **k)
+    return turn
+
+
+@lists_turn
 def sync_serve_parts(names: list[str], peer: str) -> dict:
     """sync_parts for the other computer."""
     with JSONL_LOCK:
@@ -5623,12 +5701,13 @@ def _md_cut(d: str, stretches: list, stamp: str, kept: set = frozenset()) -> int
     md = TRANSCRIPTS / f"{d}.md"
     if not md.exists() or not stretches:
         return 0
-    base = dt.datetime.strptime(d, "%Y-%m-%d")
+    lines = read_lines(md)
+    clock = md_clock(d, [m for m in map(MD_LINE.match, lines) if m], _raw_day(d))      # (the .jsonl still has what goes)
     out, gone, skip_blank = [], [], False
-    for line in read_lines(md):
+    for line in lines:
         m = MD_LINE.match(line)
         if m:
-            if md_hit(base, m, stretches, kept):     # .md has 1-second timestamps; same channel only
+            if md_hit(clock(m), m, stretches, kept):     # .md has 1-second timestamps; same channel only
                 gone.append(line); skip_blank = True; continue
         if skip_blank and line == "":
             skip_blank = False; continue
@@ -5945,6 +6024,7 @@ def _base_file(peer: str, pending=False) -> Path:
     return sync_dir() / f"base-{tag}{'.pending' if pending else ''}.json"
 
 
+@lists_turn
 def sync_commit(peer: str, names: list[str]):
     """The other machine has what this one merged: what both now hold is the base for next time.
     Only for the lists this round moved and put together here ("round"): one left waiting by an earlier
@@ -5959,6 +6039,7 @@ def sync_commit(peer: str, names: list[str]):
             _drop_pending_base(peer, done)
 
 
+@lists_turn
 def sync_settle(peer: str, names: list[str], hashes: dict | None = None):
     """Both machines hold the same of these: that is the base (repairs a round that broke off)."""
     with JSONL_LOCK:
@@ -6007,9 +6088,33 @@ def one_part(name: str):
         print(f"sync: skipped the other computer's {name}: {type(e).__name__} {e}", flush=True)
 
 
+def sync_import_people(parts: dict) -> dict:
+    """The other machine's people and names. On the event loop: everything there reads and changes these."""
+    out = {}
+    with one_part("people"):
+        if isinstance(parts.get("people"), dict) and HUB:
+            merged, changed = sync.merge_people(HUB.people_dir, parts["people"])
+            if changed:
+                for u in changed:
+                    HUB.people_dir[u] = merged[u]          # one key at a time: other threads never see it empty
+                HUB._save_people()
+                HUB.people_dirty |= {u for u in changed if merged.get(u, {}).get("seen") != "voice"}
+                out["people"] = len(changed)
+    with one_part("names"):
+        if isinstance(parts.get("names"), dict) and HUB:
+            merged, n = sync.merge_names(HUB.names, parts["names"])
+            if n:
+                for u, v in merged.items():
+                    HUB.names.setdefault(u, v)
+                HUB.save_names()
+                out["names"] = n
+    return out
+
+
+@lists_turn
 def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
-    """The other machine's people, names, Q&A, merges, archive, reads, tests and voice history.
-    Runs on the event loop, after the lines are in.
+    """The other machine's Q&A, merges, archive, reads, tests and voice history, after the lines
+    are in. It reads the days that changed again, so it runs on a thread of its own.
     mode "pull": this machine started the round; its base moves only once the push lands (commit).
     mode "push": the other machine already merged; what both hold now is the base."""
     out = {}
@@ -6032,23 +6137,6 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
     def landed(k):                                    # did this computer's last list get there before that round broke off? None: can't tell
         old = (pending.get("pushes") or {}).get(k)
         return None if pushes is None or old is None or k not in pending else whole(pushes.get(k, 0)) > whole(old)
-    with one_part("people"):
-        if isinstance(parts.get("people"), dict) and HUB:
-            merged, changed = sync.merge_people(HUB.people_dir, parts["people"])
-            if changed:
-                for u in changed:
-                    HUB.people_dir[u] = merged[u]          # one key at a time: other threads never see it empty
-                HUB._save_people()
-                HUB.people_dirty |= {u for u in changed if merged.get(u, {}).get("seen") != "voice"}
-                out["people"] = len(changed)
-    with one_part("names"):
-        if isinstance(parts.get("names"), dict) and HUB:
-            merged, n = sync.merge_names(HUB.names, parts["names"])
-            if n:
-                for u, v in merged.items():
-                    HUB.names.setdefault(u, v)
-                HUB.save_names()
-                out["names"] = n
     with one_part("qa"):
         if isinstance(parts.get("qa"), dict) and QA_JUDGE:
             n = 0
@@ -6104,7 +6192,7 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                 if keys != archived_keys():
                     save_archived(keys); out["archive"] = len(keys)
                 newbase["archive"] = sorted(norm_keys(parts["archive"]) if mode == "push" else keys)
-    with one_part("study"):
+    with one_part("study"), STUDY_LOCK:
         if isinstance(parts.get("study"), dict):
             local = _study_sync()
             tests, cleared = sync.merge_tests(base.get("study") or {}, local, parts["study"])
@@ -6154,11 +6242,12 @@ def _people_changed():
 async def sync_import(name: str, peer: str, mode: str) -> dict:
     """Take in a bundle the desktop app saved in sync/inbox/<name>.json."""
     f = sync_dir() / "inbox" / f"{name}.json"
-    try:
+    def read():
         text = f.read_text(encoding="utf-8")
-        bundle = json.loads(text)
-        if "\\ud" in text or "\\uD" in text:
-            bundle = plain(bundle)               # half an emoji in a name
+        got = json.loads(text)
+        return plain(got) if "\\ud" in text or "\\uD" in text else got       # half an emoji in a name
+    try:
+        bundle = await asyncio.to_thread(read)
     except Exception as e:
         return {"error": f"Couldn't read what the other computer sent: {type(e).__name__}"}
     finally:
@@ -6180,7 +6269,10 @@ async def sync_import(name: str, peer: str, mode: str) -> dict:
         HUB.people_dirty |= res["users"] | set(res["touched"])
     refused = None
     try:
-        parts = sync_import_parts(bundle.get("parts") or {}, peer, mode) if isinstance(bundle.get("parts"), dict) else {}
+        parts = {}
+        if isinstance(bundle.get("parts"), dict):
+            parts = sync_import_people(bundle["parts"])
+            parts.update(await asyncio.to_thread(sync_import_parts, bundle["parts"], peer, mode))
     except OSError as e:
         parts, refused = {}, e
         print("sync: couldn't save the lists:", e, flush=True)
@@ -6360,7 +6452,7 @@ async def main():
                 if path == "/api/sync/parts":
                     names = [x for x in unquote_plus(params.get("names", "")).split(",") if x]
                     # (peer: it is for that computer, not for this one's own round)
-                    return respond(sync_serve_parts(names, params["peer"]) if re.fullmatch(r"[A-Za-z0-9-]{4,64}", params.get("peer", "")) else sync_parts(names))
+                    return respond(await asyncio.to_thread(sync_serve_parts, names, params["peer"]) if re.fullmatch(r"[A-Za-z0-9-]{4,64}", params.get("peer", "")) else sync_parts(names))
                 peer = unquote_plus(params.get("peer", ""))
                 if path in ("/api/sync/import", "/api/sync/commit", "/api/sync/settle") and not re.fullmatch(r"[A-Za-z0-9-]{4,64}", peer):
                     return respond({"error": "bad request"}, status=400)
@@ -6370,9 +6462,9 @@ async def main():
                         return respond({"error": "bad request"}, status=400)
                     return respond(await sync_import(name, peer, "push" if params.get("mode") == "push" else "pull"))
                 if path == "/api/sync/commit":
-                    sync_commit(peer, unquote_plus(params.get("names", "")).split(",")); return respond({"ok": True})
+                    await asyncio.to_thread(sync_commit, peer, unquote_plus(params.get("names", "")).split(",")); return respond({"ok": True})
                 if path == "/api/sync/settle":
-                    sync_settle(peer, [x for x in unquote_plus(params.get("names", "")).split(",") if x],
+                    await asyncio.to_thread(sync_settle, peer, [x for x in unquote_plus(params.get("names", "")).split(",") if x],
                                 dict(x.split(":", 1) for x in unquote_plus(params.get("hashes", "")).split(",") if ":" in x)); return respond({"ok": True})
             except Exception as e:
                 print("sync:", type(e).__name__, e, flush=True)

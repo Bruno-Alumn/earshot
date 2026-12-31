@@ -144,6 +144,9 @@ jobs:
           node test/dashboard-test.js
           node test/hook-test.js
           node test/export-test.js "$RUNNER_TEMP/export-test"
+      - name: App logic on Windows (the script that puts a new Electron in place)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: node test/main-test.js
       - name: Desktop app test (built-in Discord window, fake call, 4 speakers)
         if: ${{ !cancelled() }}
         shell: bash

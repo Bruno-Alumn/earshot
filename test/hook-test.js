@@ -86,6 +86,13 @@ const TESTS = {
     }
     ok(name, r.ok, r);
   }));
+  // the audio-thread code on its own: a track that pauses with a piece half full
+  let Capture; const sent = [], sound = (v) => [[new Float32Array(128).fill(v)]];
+  const thread = { currentTime: 0, sampleRate: 16000, Float32Array, Int16Array, Math, registerProcessor: (_n, C) => { Capture = C; }, AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (m) => sent.push(m) }; } } };
+  require('vm').runInNewContext(/const WORKLET = `([\s\S]*?)`;/.exec(HOOK)[1], thread);
+  const cap = new Capture(), feed = (v, n) => { for (let i = 0; i < n; i++) { cap.process(v === null ? [[]] : sound(v)); thread.currentTime += 128 / 16000; } };
+  feed(0.3, 10); feed(null, 1000); const back = thread.currentTime; feed(0.3, 25);
+  ok('speech after a pause has its own time, and what came before it is sent', sent.length === 2 && sent[0].t0 === 0 && sent[0].n === 1280 && sent[0].pcm.byteLength === 2560 && Math.abs(sent[1].t0 - back) < 1e-6 && sent[1].n === 3200, [back, sent.map((m) => [m.t0, m.n])]);
   await browser.close(); srv.close();
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);

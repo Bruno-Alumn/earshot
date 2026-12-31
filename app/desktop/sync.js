@@ -167,6 +167,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
   let server = null, listening = false, listenError = null;
   let busy = false, timer = null, startTimer = null;
   const seen = new Map();                              // request ids seen recently (replays are refused)
+  const greeted = new Set();                     // computers that said hello and have not asked for the list of what is here yet: a new round
 
   const local = async (p, params = {}) => {
     const q = new URLSearchParams(params).toString();
@@ -262,7 +263,8 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     for (const [k, t] of seen) if (Date.now() - t > 2 * SKEW_MS) seen.delete(k);
     const peer = state.peers.find((p) => p.id === env.from);
     if (peer && ip && !peer.addrs.includes(ip)) { peer.addrs = [ip, ...peer.addrs].slice(0, 8); save(); }
-    if (msg.op === 'manifest') { const l = state.last[env.from] = state.last[env.from] || {}; l.inAt = Date.now(); l.gotLines = 0; save(); onChange(); }   // it started a round
+    if (msg.op === 'manifest') { const l = state.last[env.from] = state.last[env.from] || {}; l.inAt = Date.now(); if (greeted.delete(env.from)) l.gotLines = 0; save(); onChange(); }   // it started a round (it asks for this again after sending its lines)
+    if (msg.op === 'hello') greeted.add(env.from);
     try {
       const out = await serve(msg.op, msg.args || {}, env.from);
       return reply(200, seal(key, { ok: true, rid: msg.rid, out }, `res:${env.from}`));

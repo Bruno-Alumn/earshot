@@ -107,6 +107,10 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
   fs.appendFileSync(path.join(A, 'transcripts', `${day1}.jsonl`), jl([{ id: 'a000000002', t: T1 + 9000, end: T1 + 9500, user: U1, speaker: 'Alice', text: 'one more thing', ...ch }]));
   await yB.syncNow();
   ok(lines(B, day1).some((x) => x.id === 'a000000002'), 'a new line reaches the other machine');
+  // and one said on B, sent by B's own round: A says how many it got
+  fs.appendFileSync(path.join(B, 'transcripts', `${day1}.jsonl`), jl([{ id: 'b000000009', t: T1 + 15000, end: T1 + 15500, user: U3, speaker: 'Carol', text: 'the answer from here', ...ch }]));
+  await yB.syncNow(); const said = yA.view().peers[0].last.gotLines; await yB.syncNow();
+  ok(said === 1 && yA.view().peers[0].last.gotLines === 0, `the receiving side counts what a round brought (${said}, then ${yA.view().peers[0].last.gotLines})`);
 
   // a 2B rewrite on A: its refined line replaces the live one on B too (not taken for a copy of it)
   fs.appendFileSync(path.join(A, 'transcripts', `${day1}.jsonl`), jl([

@@ -370,26 +370,27 @@
   class DtCapture extends AudioWorkletProcessor {
     constructor() { super(); this.buf = new Float32Array(3200); this.n = 0; this.t0 = 0; this.tail = 0; this.done = false;
       this.port.onmessage = (e) => { if (e.data && e.data.stop) this.done = true; }; }
+    send() {
+      let sq = 0; for (let k = 0; k < this.n; k++) sq += this.buf[k] * this.buf[k];
+      const rms = Math.sqrt(sq / this.n), n = this.n;
+      if (rms >= 0.002 || this.tail > 0) {
+        this.tail = rms >= 0.002 ? 4 : this.tail - 1;
+        const out = new Int16Array(n);
+        for (let k = 0; k < n; k++) { const v = Math.max(-1, Math.min(1, this.buf[k])); out[k] = v * 32767; }
+        this.port.postMessage({ t0: this.t0, n, rms, pcm: out.buffer }, [out.buffer]);
+      } else {
+        this.port.postMessage({ t0: this.t0, n, rms });        // silent: counted, not sent
+      }
+      this.n = 0;
+    }
     process(inputs) {
       if (this.done) return false;           // released: let the audio thread drop this node
       const ch = inputs[0] && inputs[0][0];
-      if (!ch) return true;
+      if (!ch) { if (this.n) this.send(); return true; }      // the track paused: what comes after it isn't part of this piece
       for (let i = 0; i < ch.length; i++) {
         if (this.n === 0) this.t0 = currentTime + i / sampleRate;
         this.buf[this.n++] = ch[i];
-        if (this.n === this.buf.length) {
-          let sq = 0; for (let k = 0; k < this.n; k++) sq += this.buf[k] * this.buf[k];
-          const rms = Math.sqrt(sq / this.n);
-          if (rms >= 0.002 || this.tail > 0) {
-            this.tail = rms >= 0.002 ? 4 : this.tail - 1;
-            const out = new Int16Array(this.n);
-            for (let k = 0; k < this.n; k++) { const v = Math.max(-1, Math.min(1, this.buf[k])); out[k] = v * 32767; }
-            this.port.postMessage({ t0: this.t0, rms, pcm: out.buffer }, [out.buffer]);
-          } else {
-            this.port.postMessage({ t0: this.t0, rms });        // silent: counted, not sent
-          }
-          this.n = 0;
-        }
+        if (this.n === this.buf.length) this.send();
       }
       return true;
     }
@@ -470,7 +471,7 @@
       node.port.onmessage = ({ data }) => {
         H.frames = (H.frames || 0) + 1;
         // Audio-clock seconds covered, per this track: a shortfall vs wall time = dropped audio.
-        entry.audioSec = (entry.audioSec || 0) + 0.2;
+        entry.audioSec = (entry.audioSec || 0) + data.n / 16000;
         if (!data.pcm) { H.silent = (H.silent || 0) + 1; return; }
         H.loudMax = Math.max(H.loudMax || 0, data.rms); H.lastHeard = Date.now();
         if (enabled && entry.userId) emit(entry, wallOf(data.t0), data.pcm, data.rms);

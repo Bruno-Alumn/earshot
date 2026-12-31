@@ -47,6 +47,7 @@ def take(m, bundle, peer, mode):
     new = hasattr(m, "merged_before"); before = m.merged_before() if new and bundle["deleted"] else {}
     res = m.sync_import_records(bundle, peer)
     if res["deleted"]: m.prune_merges(before) if new else m.prune_merges()
+    if hasattr(m, "sync_import_people"): m.sync_import_people(bundle["parts"])
     m.sync_import_parts(bundle["parts"], peer, mode)
 def manifest(m, asker=None):
     return m.sync_manifest(m.sync_snapshot())

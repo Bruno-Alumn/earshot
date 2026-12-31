@@ -132,10 +132,42 @@ async function kickedWhileMoving() {
   x.c.tick(); await settle(); ok('kicked while auto-join is opening the next channel: no click', x.w.loads.length === 1 && !x.wc.clicks, [x.w.loads.length, x.wc.clicks]);
   x.r.statusAt = Date.now(); x.r.lastIn.outAt -= 10000; x.c.tick(); await settle(); ok('and it stops there', !!x.r.autoStop?.[G] && !x.wc.clicks, x.r.autoStop);
 }
+// The script that puts a new Electron in place on Windows, run with a pretend npm (Windows only).
+function windowsUpdate() {
+  const c = {}; vm.createContext(c); vm.runInContext(cut('const WIN_UPDATE', 'async function installUpdate') + '\nthis.make = WIN_UPDATE;', c);
+  if (process.platform !== 'win32') { ok('Windows: the old Electron stays until the new one is there', c.make('C:\\x').indexOf('electron.exe goto done') < c.make('C:\\x').indexOf('ren node_modules node_modules.old')); return; }
+  const { spawnSync } = require('child_process'), root = fs.mkdtempSync(path.join(os.tmpdir(), 'ear shot ')), bin = path.join(root, 'bin'), dir = path.join(root, 'desk top');
+  const exe = path.join(dir, 'node_modules', 'electron', 'dist', 'electron.exe');
+  const run = (npm) => {
+    fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(exe, 'old'); fs.writeFileSync(path.join(dir, 'package.json'), '{}'); fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}');
+    fs.writeFileSync(path.join(bin, 'npm.cmd'), npm); fs.writeFileSync(path.join(root, 'u.cmd'), c.make(dir));
+    const env = { ...process.env }; for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') { env[k] = bin + ';' + env[k]; }
+    spawnSync('cmd.exe', ['/c', path.join(root, 'u.cmd')], { env, timeout: 90000 });
+    return [fs.existsSync(exe) && fs.readFileSync(exe, 'utf8').trim(), fs.readdirSync(dir).sort().join()];
+  };
+  const stay = 'node_modules,package-lock.json,package.json';
+  let r = run('@exit /b 1\r\n'); ok('Windows: no internet, the old Electron stays', r[0] === 'old' && r[1] === stay, r);
+  r = run('@echo off\r\nmkdir node_modules\\electron\\dist\r\necho new>node_modules\\electron\\dist\\electron.exe\r\necho require("fs").writeFileSync("node_modules/electron/path.txt","x") >node_modules\\electron\\install.js\r\n');
+  ok('Windows: downloaded whole, the new one takes its place', r[0] === 'new' && r[1] === stay, r);
+  r = run('@echo off\r\nmkdir node_modules\\electron\\dist\r\necho new>node_modules\\electron\\dist\\electron.exe\r\necho process.exit(1) >node_modules\\electron\\install.js\r\n');
+  ok('Windows: unpacked only partly, the old one stays', r[0] === 'old' && r[1] === stay, r);
+  fs.rmSync(root, { recursive: true, force: true });
+}
 async function updating() {
-  const did = [], c = { updating: false, noServer() {}, console: { log() {} }, splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, noteKicksNow: () => did.push('kicks'), app: { relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
-  vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.state = () => updating;', c);
+  const noted = [], did = [], c = { updating: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: () => ({ data: c.left }), isObject: (x) => !!x, fs: { rmSync() { c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
+  vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.state = () => updating;', c);
   await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
+  // no internet: the server's new parts can't be downloaded
+  c.updating = c.quitting = false; did.length = 0; c.run = async () => 1; await c.go({ deps: true });
+  ok('parts that can\'t be downloaded: it says so and doesn\'t restart', !did.includes('relaunch') && !did.includes('exit') && /internet/.test(c.said?.[0]) && c.said[1].offerStart && c.left?.deps, [did, c.said, c.left]);
+  c.updating = false; did.length = 0; c.run = async () => { did.push('install'); return 1; }; await c.go({});
+  ok('a later update without new parts still gets the ones that are missing', did.includes('install') && c.left?.deps, [did, c.left]);
+  c.updating = false; did.length = 0; let asked = 0; c.dash = {}; c.dialog = { showMessageBox: async () => { asked++; return { response: 0 }; } }; c.run = async () => { did.push('install'); return 0; };
+  const again = await c.finish(); await settle();
+  ok('the next start asks, and finishes it', again && asked === 1 && did.includes('install') && did.includes('exit') && !c.left, [did, c.left]);
+  ok('and then there is nothing left to ask', !(await c.finish()) && asked === 1);
+  c.quitting = false;
   c.updating = false; c.app.relaunch = () => { throw new Error('disk full'); }; did.length = 0; await c.go({}).catch(() => {});
   const threw = [c.state(), [...did], c.said];
   Object.assign(c, { IS_MAC: true, run: async () => 1, path, ROOT: '/x', process: { env: {} } }); c.said = null; did.length = 0; await c.go({ rebuild: true });
@@ -388,7 +420,7 @@ function picking() {
     vm.createContext(c); vm.runInContext(cut('function transcribeChannel', 'const JOIN_CSS') + '\nthis.go = transcribeChannel;', c); c.go(G, ch); return [kicks.length, r.lastIn]; };
   const kicked = { channelId: OTHER, guildId: G, at: 1, outAt: 2 };
   ok('picking a channel right after a kick from another keeps that stop', JSON.stringify(go({ ...kicked }, CH)) === '[1,null]');
-  ok('picking the same one again is your choice', JSON.stringify(go({ ...kicked }, OTHER)) === '[0,null]');
+  ok('also when it is the same channel: only your own click on Join puts it back', JSON.stringify(go({ ...kicked }, OTHER)) === '[1,null]');
 }
 // Our own windows: a page that crashed or didn't load comes back.
 async function windows() {
@@ -427,7 +459,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, closing, refusedLogin, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, closing, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();
