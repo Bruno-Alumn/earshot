@@ -356,6 +356,7 @@ def swap_in(tmp: Path, path: Path):
     os.replace(tmp, path)
     if text is not None:
         SAVED[path] = text
+    JOINED.pop(path, None)
 
 
 # Another program (a virus scanner, a backup) can hold a file for a moment. That must not read as
@@ -363,6 +364,7 @@ def swap_in(tmp: Path, path: Path):
 SAVED: dict[Path, str] = {}       # what each small file held when it was last read or written (shown while it is held, never saved from)
 HELD: set[Path] = set()           # couldn't be opened, not even once: said, and not waited for again
 WAITING: dict[Path, tuple] = {}   # files kept in memory that couldn't be read at the start -> (join, save)
+JOINED: dict[Path, object] = {}   # read since, and not saved yet with what came meanwhile -> save
 _settling = threading.RLock()
 _strict = threading.local()
 held = lambda path: OSError(f"{path.name} couldn't be opened. Another program may be using it. Try again in a moment.")
@@ -400,16 +402,25 @@ def read_kept(path: Path, join, save) -> dict:
 
 
 def settle(path: Path, save=False):
-    """Before saving a file kept in memory: what was in it is there too. OSError while it can't be read."""
+    """Before saving a file kept in memory: what was in it is there too. OSError while it can't be read.
+    save=True (every now and then, see people_files_loop): save it as well, if it was held."""
+    if save:
+        saver = WAITING[path][1] if path in WAITING else JOINED.get(path)
+        return saver() if saver else None                  # (it takes its own lock first, then comes here)
     with _settling:
         if path not in WAITING:
             return
         join, saver = WAITING[path]
+        try:
+            path.read_text(encoding="utf-8", errors="replace")      # (one look: this can be the thread that answers everyone)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise held(path) from e
         with changing():
             join(read_saved(path))
+        JOINED[path] = saver
         del WAITING[path]
-    if save:
-        saver()
 
 
 def read_saved(path: Path) -> dict:
@@ -1482,11 +1493,14 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
             rest = archived - {f"{kind}:{key}"} - dead
             if rest != archived and not json_unreadable(archive_path(), "keys"):       # (a damaged list is left for a person to replace, not emptied here)
                 save_archived(rest)
+    except OSError as e:
+        print(f"Deleted, but the list of archived calls couldn't be saved: {e}", flush=True)
+    try:
         prune_merges(before)              # (first: once its calls are gone, their ids could be taken for another channel's)
         if kind == "call" and not json_unreadable(merges_path(), "groups"):
             unmerge_call(key)
     except OSError as e:
-        print(f"Deleted, but the lists of archived and merged calls couldn't be saved: {e}", flush=True)
+        print(f"Deleted, but the list of merged calls couldn't be saved: {e}", flush=True)
     return {"calls": n_calls, "lines": n_lines}
 
 
@@ -2358,7 +2372,11 @@ class Updater:
                 needs = {"rebuild": any(f.startswith(("app/mac/", "app/desktop/package")) for f in files),
                          "app": any(f.startswith("app/desktop/package") for f in files),   # new Electron / npm packages
                          "deps": any(f in ("server/pyproject.toml", "server/uv.lock") for f in files)}
-                old = read_saved(PARTS_FILE)                # (an earlier update's, still to do)
+                try:
+                    with changing():
+                        old = read_saved(PARTS_FILE)        # (an earlier update's, still to do)
+                except OSError as e:
+                    return {"ok": False, "error": str(e)}
                 if any(needs.values()):
                     try:
                         self.note_parts({k: bool(v or old.get(k)) for k, v in needs.items()})
@@ -2886,6 +2904,10 @@ def current_settings() -> dict:
     return out
 
 
+def not_saved(e: OSError) -> dict:
+    return {"error": f"Couldn't save that. {e if not e.errno else 'Is the disk full?'}"}
+
+
 def set_setting(key: str, raw: str) -> dict:
     if key not in SETTING_DEFAULTS:
         return {"error": "unknown setting"}
@@ -2897,7 +2919,10 @@ def set_setting(key: str, raw: str) -> dict:
         val = raw if raw in SETTING_CHOICES.get(key, []) else None
         if val is None:
             return {"error": "not one of " + ", ".join(SETTING_CHOICES.get(key, []))}
-    save_settings(**{key: val})
+    try:
+        save_settings(**{key: val})
+    except OSError as e:
+        return not_saved(e)
     return {"ok": True, key: val}
 
 
@@ -4170,7 +4195,7 @@ class PersonaBook:
                         here["reads"][:0] = [r for r in b["reads"] if r.get("at") not in ats]
                 except (TypeError, ValueError, AttributeError, KeyError):
                     pass
-        self.data.update({u: b for u, b in read_kept(self.file, join, self._save).items() if isinstance(b, dict)})
+        self.data.update({u: b for u, b in read_kept(self.file, join, self._save_held).items() if isinstance(b, dict)})
         if self._rescore():
             self._save()
         self.queue: list[str] = []            # asked for now (opened with no read yet, or Read again)
@@ -4199,6 +4224,10 @@ class PersonaBook:
         if n_done:
             print(f"Personality reads: {n_done} scored again with the {READ_METHOD} rules", flush=True)
         return n_done
+
+    def _save_held(self):
+        with self.lock:
+            self._save()
 
     def _save(self):
         settle(self.file)
@@ -4322,7 +4351,8 @@ class PersonaBook:
                 time.sleep(5)
 
     def _work(self):
-        settle(self.file)                                  # (nobody seems to have a read while it can't be opened)
+        with self.lock:
+            settle(self.file)                              # (nobody seems to have a read while it can't be opened)
         while current_settings()["personality"]:
             uid = self.queue.pop(0) if self.queue else self._due()
             if not uid:
@@ -6610,23 +6640,28 @@ async def main():
     except Exception as e:                  # (only the readable copy: never a reason not to start)
         print("md:", type(e).__name__, e, flush=True)
     updater = Updater(hub)
+    def settle_quietly(f):
+        try:
+            settle(f, save=True)
+        except Exception:                                      # (tried again in half a minute)
+            pass
     def people_files_loop():
         """Keep people/<username>.md current for everyone who spoke. Each one is that
         person's whole history written again, so every 5 minutes (and at each start, and when lines are deleted)."""
         dirty = set(hub.people_dir)                            # everyone known, once at start
         while True:
-            for f in list(WAITING):
-                try:
-                    settle(f, save=True)
-                except Exception:
-                    pass
+            for f in {*WAITING, *JOINED}:
+                if f in (hub.people_file, hub.names_file):
+                    loop.call_soon_threadsafe(settle_quietly, f)       # (people are learned there)
+                else:
+                    settle_quietly(f)
             try:
                 if dirty:
                     write_people_files(hub, dirty)
             except Exception as e:                             # one bad moment must not end this for good
                 print("people files:", type(e).__name__, e, flush=True)
                 hub.people_dirty |= dirty
-            PEOPLE_FILES_NOW.wait(30 if hub.people_dirty & dirty or WAITING else 300)      # (one the disk refused is tried again sooner)
+            PEOPLE_FILES_NOW.wait(30 if hub.people_dirty & dirty or WAITING or JOINED else 300)      # (one the disk refused is tried again sooner)
             PEOPLE_FILES_NOW.clear()
             dirty, hub.people_dirty = hub.people_dirty, set()
     threading.Thread(target=people_files_loop, daemon=True).start()
@@ -6762,7 +6797,10 @@ async def main():
             avail = {m["id"]: m for m in await asyncio.to_thread(models_here) if m["available"] and m["id"] in GRANITE}
             if not ids or any(x not in avail for x in ids):
                 return respond({"error": "Choose Granite 470M, 2B or both (at least one)."}, status=400)
-            save_settings(models=[g for g in GRANITE if g in ids])
+            try:
+                save_settings(models=[g for g in GRANITE if g in ids])
+            except OSError as e:
+                return respond(not_saved(e), status=500)
             plan = await asyncio.to_thread(model_plan)
             hub.want = (plan["live"]["id"], plan["live"]["engine"], plan["live"]["repo"])
             r = plan["refine"]
@@ -6776,8 +6814,12 @@ async def main():
             pid, on = params.get("id", ""), params.get("on") == "1"
             if pid not in {p["id"] for p in list_plugins()}:
                 return respond({"error": "no such plugin"}, status=404)
-            cur = [x for x in (load_settings().get("plugins") or []) if x != pid] + ([pid] if on else [])
-            save_settings(plugins=cur)
+            try:
+                with changing():
+                    cur = [x for x in (load_settings().get("plugins") or []) if x != pid] + ([pid] if on else [])
+                    save_settings(plugins=cur)
+            except OSError as e:
+                return respond(not_saved(e), status=500)
             return respond({"ok": True, "enabled": cur})
         if path.startswith("/plugins/"):
             from urllib.parse import unquote

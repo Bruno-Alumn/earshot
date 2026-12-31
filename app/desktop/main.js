@@ -304,17 +304,25 @@ let channelFlags = {};
 const channelsFile = () => path.join(app.getPath('userData'), 'channels.json');
 function loadChannelFlags() {
   channelFlags = {};
-  for (const [id, f] of Object.entries(readJson(channelsFile(), isObject).data || {})) if (f && (f.auto || f.fav)) channelFlags[String(id)] = { auto: !!f.auto, fav: !!f.fav };
+  const got = readJson(channelsFile(), isObject);
+  takeFlags(got.data || {});
+  if (got.locked && !got.data) keepTrying(saveChannelFlags, false);          // read again until it opens
+}
+const flagsSet = new Set();        // channels you flagged or unflagged since the start: that counts, not the file
+function takeFlags(saved) {
+  for (const [id, f] of Object.entries(saved)) if (f && (f.auto || f.fav) && !flagsSet.has(id)) channelFlags[id] = { auto: !!f.auto, fav: !!f.fav };
+  return channelFlags;
 }
 function saveChannelFlags() {
-  keepTrying(saveChannelFlags, writeJson(channelsFile(), channelFlags));
+  const join = (saved) => { takeFlags(saved); for (const a of accounts) sendWatchList(a); setTimeout(broadcast, 0); return channelFlags; };
+  keepTrying(saveChannelFlags, writeJson(channelsFile(), channelFlags, { join }));
 }
 function setChannelFlag(id, key, on) {
   if (key !== 'auto' && key !== 'fav') return channelFlags;
   if (id.startsWith('guild:') && key !== 'auto') return channelFlags;   // a whole server: auto-join only
   if (!/^(guild:)?\d{15,22}$/.test(id)) return channelFlags;
   const f = channelFlags[id] || { auto: false, fav: false };
-  f[key] = !!on;
+  f[key] = !!on; flagsSet.add(id);
   if (!f.auto && !f.fav) delete channelFlags[id]; else channelFlags[id] = f;
   saveChannelFlags();
   for (const a of accounts) sendWatchList(a);   // the hook only reports occupancy for flagged channels
@@ -326,20 +334,30 @@ function setChannelFlag(id, key, on) {
 // or an update doesn't send an account back in; only turning Auto off and on clears it.
 const autoStopsFile = () => path.join(app.getPath('userData'), 'autojoin-stops.json');
 function loadAutoStops() {
-  const got = readJson(autoStopsFile(), isObject), saved = got.data || {};
-  for (const a of accounts) {
-    const s = isObject(saved[a.id]) ? saved[a.id] : {};
-    R(a.id).autoStop = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, isObject(v) ? v : { guildName: '', channelName: '' }]));   // (a stop with its details lost is still a stop)
-  }
-  if (got.state === 'damaged' && appSettings().autoJoin) {
+  const got = readJson(autoStopsFile(), isObject);
+  for (const a of accounts) R(a.id).autoStop = {};
+  takeStops(got.data || {});
+  if (got.state === 'damaged') {               // (also when Auto looks off: the settings may be held too, and come back with it on)
     console.log("auto-join: the list of where it stopped can't be read, so Auto is turned off");
     setAppSetting('autoJoin', false);          // else accounts could go back where they were taken out
   }
 }
-function saveAutoStops() {
-  const out = {};
+let stopsElsewhere = {};           // of accounts missing from the list because it couldn't be read: they are back at the next start
+function takeStops(saved) {
+  for (const [id, s] of Object.entries(saved)) {
+    if (!isObject(s)) continue;
+    const stops = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, isObject(v) ? v : { guildName: '', channelName: '' }]));   // (a stop with its details lost is still a stop)
+    if (accounts.some((a) => a.id === id)) R(id).autoStop = { ...stops, ...R(id).autoStop };
+    else if (accountsLost) stopsElsewhere[id] = stops;
+  }
+}
+function allStops() {
+  const out = { ...stopsElsewhere };
   for (const a of accounts) { const s = rt.get(a.id)?.autoStop; if (s && Object.keys(s).length) out[a.id] = s; }
-  keepTrying(saveAutoStops, writeJson(autoStopsFile(), out));
+  return out;
+}
+function saveAutoStops() {
+  keepTrying(saveAutoStops, writeJson(autoStopsFile(), allStops(), { join: (saved) => { takeStops(saved); setTimeout(broadcast, 0); return allStops(); } }));
 }
 const R = (id) => { if (!rt.has(id)) rt.set(id, { win: null, ws: null, wsOpen: false, capturing: true, status: null, statusAt: 0 }); return rt.get(id); };
 const winOf = (id) => { const w = rt.get(id)?.win; return w && !w.isDestroyed() ? w : null; };
@@ -420,7 +438,8 @@ const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 let settingsWaiting = null;            // changed, but the disk refused them: used as they are, and saved again later
 function loadSettings() { return settingsWaiting || readJson(settingsFile(), isObject).data || {}; }
 function saveSettings() {
-  const s = loadSettings(), ok = writeJson(settingsFile(), s);
+  let s = loadSettings();
+  const ok = writeJson(settingsFile(), s, { join: (saved) => (s = { ...saved, ...s }) });
   settingsWaiting = ok ? null : s;
   return keepTrying(saveSettings, ok);
 }

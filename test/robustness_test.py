@@ -791,6 +791,24 @@ h31 = S.Hub("m"); b31 = S.PersonaBook(h31, None); b31.data[ME] = {"reads": [{"at
 [S.settle(f, save=True) for f in list(S.WAITING)]; S.sync_deletions = real_del
 check(not names("personas").get(O1, {}).get("reads") and {r["at"] for r in names("personas")[ME]["reads"]} == {9, 11}, f"a read whose lines were deleted meanwhile stays gone; the others are put together ({names('personas')})")
 check(set(names("people")) == {O2, ME} or set(names("people")) == {O1, O2, ME}, f"an odd entry doesn't cost the others ({set(names('people'))})")
+# one look, without a wait, on the thread that answers everyone; a save the disk refuses is made later; one at a time with a read
+for f in ("names", "personas"): held.add(r28 / f"{f}.json")
+h32 = S.Hub("m"); b32 = S.PersonaBook(h32, None); naps.clear(); h32.learn_name("555555555555555555", "Five")
+check(not naps, f"a file that is still held is not waited for on every change ({len(naps)})")
+held.clear(); real_put = S.os.replace
+def full(*a): raise OSError(28, "No space left")
+S.os.replace = full; h32.save_names(); S.os.replace = real_put
+check("555555555555555555" not in names("names") and r28 / "names.json" not in S.WAITING, "read again, but the disk is full")
+S.settle(r28 / "names.json", save=True); check({"555555555555555555", O1} <= set(names("names")) and r28 / "names.json" not in S.JOINED, "saved once there is room")
+b32.lock.acquire(); t32 = S.threading.Thread(target=lambda: S.settle(r28 / "personas.json", save=True), daemon=True); t32.start(); t32.join(.3)
+check(t32.is_alive() and r28 / "personas.json" in S.WAITING, "the reads are put together only when nothing else changes them"); b32.lock.release(); t32.join(5)
+check(not t32.is_alive() and not S.WAITING, "and then they are")
+# deleting a call while the archive list is held: the merges are still tidied
+real_un, S.unmerge_call = S.unmerge_call, lambda k: tidied.append(k); real_pr, S.prune_merges = S.prune_merges, lambda b: tidied.append("pruned"); tidied = []
+d28 = "2026-11-03"; (S.TRANSCRIPTS / f"{d28}.jsonl").write_text(json.dumps(rec(9001, int(S.dt.datetime(2026, 11, 3, 20).timestamp() * 1000), "bye")) + "\n", encoding="utf-8"); S._day_cache.clear()
+k28 = S.day_data(d28)[1][0]["id"]; (r28 / "archive.json").write_text(json.dumps({"keys": [f"call:{k28}"]}), encoding="utf-8"); held.add(r28 / "archive.json")
+gone28 = S.delete_group("call", k28); S.unmerge_call, S.prune_merges = real_un, real_pr
+check(gone28["lines"] == 1 and tidied == ["pruned", k28], f"deleting a call while the archive list is held still tidies the merges ({tidied})")
 held.clear(); S.PersonaBook._loop = loop28; Path.read_text, S.time = real_open, time
 
 # ---- one person, two of your accounts; the clock is set back

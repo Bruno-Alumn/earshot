@@ -51,6 +51,16 @@ ok('and read again later, with the pairing', !y.rename('Mac 2').error && y.view(
 const renameReal = fs.renameSync; fs.renameSync = (a, b) => { if (b.endsWith('.bak')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return renameReal(a, b); };
 y.unpair('b'.repeat(16)); fs.renameSync = renameReal; y.stop();
 const y3 = holding(99, () => mk()); ok('an unpaired computer doesn\'t come back', !y3.view().peers.length && !JSON.parse(text(g)).peers.length); y3.stop();
+// the copy can be neither replaced nor removed: that is said, and the copy isn't believed later
+fs.writeFileSync(g, saved0); fs.writeFileSync(g + '.bak', saved0); const y4 = mk(), unlinkReal = fs.unlinkSync, stuck = (f) => { if (String(f).endsWith('.bak')) throw Object.assign(new Error('busy'), { code: 'EPERM' }); };
+fs.renameSync = (a, b) => { stuck(b); return renameReal(a, b); }; fs.unlinkSync = (f) => { stuck(f); return unlinkReal(f); };
+ok('an old copy that can\'t be replaced or removed: it says it wasn\'t saved', !!y4.unpair(peer.id).error && writeJson(g, JSON.parse(text(g))) === false);
+fs.renameSync = renameReal; fs.unlinkSync = unlinkReal;
+ok('and then it can be done', y4.unpair(peer.id).ok && !text(g + '.bak').includes(peer.id)); y4.stop();
+fs.writeFileSync(g + '.bak', saved0); const y5 = holding(99, () => mk());
+ok('a computer only in the copy isn\'t taken for paired while the settings are held', !y5.view().peers.length && !!y5.view().unread); y5.stop();
+fs.writeFileSync(g, '{"a":1}'); fs.rmSync(g + '.bak', { force: true }); holding(99, () => readJson(g));
+ok('held, then free: what is saved is put together with what was there', writeJson(g, { b: 2 }, { join: (d) => ({ ...d, b: 2 }) }) && text(g) === '{"a":1,"b":2}');
 fs.writeFileSync(g, saved0); mk().rename('Mac 2');
 fs.writeFileSync(g, text(g).slice(0, 40)); const y2 = mk();
 ok('a cut-off one: the copy keeps the pairing', y2.view().peers.length === 1 && y2.installId === 'a'.repeat(16)); y2.stop();

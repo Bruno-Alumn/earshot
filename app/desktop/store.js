@@ -10,14 +10,21 @@ function put(file, text, mode) {
   fs.renameSync(tmp, file);
 }
 const held = new Set();             // files that couldn't be opened, see readJson
-// Returns whether it was saved. The copy (.bak) holds the same as the file, never older
-// data (a removed account's saved sign-in must not live on in it).
-function writeJson(file, data, { mode, indent } = {}) {
-  if (held.has(file)) return false;
+// Returns whether it was saved, copy included. The copy (.bak) holds the same as the file, never
+// older data (a removed account's saved sign-in must not live on in it, nor a call you left).
+// A file that couldn't be opened is read again first: join(what is in it) returns what to save.
+// Without a join it stays as it is.
+function writeJson(file, data, { mode, indent, join } = {}) {
+  if (held.has(file)) {
+    if (!join) return false;
+    const got = readJson(file, isObject, 1);
+    if (held.has(file)) return false;
+    if (got.data) data = join(got.data);
+  }
   try {
     const text = JSON.stringify(data, null, indent);
     put(file, text, mode);
-    try { put(file + '.bak', text, mode); } catch { try { fs.unlinkSync(file + '.bak'); } catch {} }      // (better none than an old one)
+    try { put(file + '.bak', text, mode); } catch { try { fs.unlinkSync(file + '.bak'); } catch (e) { if (e.code !== 'ENOENT') return false; } }      // (better none than an old one)
     return true;
   } catch { return false; }
 }
@@ -26,16 +33,16 @@ function writeJson(file, data, { mode, indent } = {}) {
 // `locked`: the file itself may be fine, but another program (a virus scanner, a backup) didn't
 // let go of it. With no copy to go by, nothing is saved over it until it has been read.
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-function readJson(file, valid = (d) => !!d && typeof d === 'object') {
+function readJson(file, valid = (d) => !!d && typeof d === 'object', tries = 5) {
   const read = (f) => { const d = JSON.parse(fs.readFileSync(f, 'utf8')); if (!valid(d)) throw new Error('not what was saved'); return d; };
   let locked = false;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < tries; i++) {
     try { const data = read(file); held.delete(file); return { data, state: 'ok' }; }
     catch (e) {
       if (e.code === 'ENOENT') { held.delete(file); return { data: null, state: 'missing' }; }
       locked = !!e.code;                               // (bad JSON has no code: asking again won't help)
       if (!locked) { held.delete(file); break; }
-      if (i < 4) pause(60);
+      if (i < tries - 1) pause(60);
     }
   }
   try { if (!fs.existsSync(file + '.damaged')) fs.copyFileSync(file, file + '.damaged'); } catch {}

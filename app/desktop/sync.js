@@ -149,6 +149,8 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     const got = readJson(stateFile, isObject);
     unread = !!got.locked;
     state = { installId: null, name, peers: [], last: {}, ...got.data };
+    keys.clear();
+    if (unread) state.peers = [];                      // (the copy can be older than an unpairing)
     // (only what reads as a paired computer: one odd entry must not stop sync from starting)
     state.peers = (Array.isArray(state.peers) ? state.peers : []).filter((p) => p && ID_RE.test(p.id || '') && Array.isArray(p.addrs));
     state.last = Object.fromEntries(Object.entries(Object(state.last)).filter(([, v]) => v && typeof v === 'object'));
@@ -284,7 +286,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     state.peers.push({ ...p, addrs: [...new Set(p.addrs)].slice(0, 8), pairedAt: Date.now(), keyStore: sealKey(b64(key)) });
     keys.set(p.id, key);
     const ok = save();
-    if (!ok) { state.peers = was[0]; if (was[1]) keys.set(p.id, was[1]); else keys.delete(p.id); }      // it would be gone after a restart, on this computer only
+    if (!ok) { state.peers = was[0]; if (was[1]) keys.set(p.id, was[1]); else keys.delete(p.id); save(); }      // it would be gone after a restart, on this computer only
     onChange();
     return ok;
   }
@@ -496,7 +498,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       if (!ready()) return { error: UNREAD };
       const was = state.peers;
       state.peers = was.filter((p) => p.id !== id);
-      if (!save()) { state.peers = was; return { error: 'Couldn\'t save that. Is the disk full? Try again.' }; }      // it would be back after a restart
+      if (!save()) { state.peers = was; save(); return { error: 'Couldn\'t save that. Is the disk full? Try again.' }; }      // it would be back after a restart
       delete state.last[id]; keys.delete(id); save(); closeIfIdle(); onChange(); return { ok: true };
     },
     rename(n) { if (!ready()) return { error: UNREAD }; state.name = String(n || '').trim().slice(0, 60) || os.hostname(); save(); onChange(); return { ok: true }; },
