@@ -1190,12 +1190,16 @@ def delete_group(kind: str, key: str) -> dict:
         lines_went(touched)
 
 
+PEOPLE_FILES_NOW = threading.Event()
+
+
 def lines_went(touched: dict):
     """Lines of these people were deleted ({uid: earliest lost line}): what was made from them goes too."""
     if not touched:
         return
     if HUB:
-        HUB.people_dirty |= set(touched)          # their people/ files still have the lines
+        HUB.people_dirty |= set(touched)          # their people/ files still have the lines: written again now
+        PEOPLE_FILES_NOW.set()
     if PERSONA_BOOK:
         try:
             PERSONA_BOOK.forget(touched)
@@ -6385,7 +6389,7 @@ async def main():
     updater = Updater(hub)
     def people_files_loop():
         """Keep people/<username>.md current for everyone who spoke. Each one is that
-        person's whole history written again, so every 5 minutes (and at each start)."""
+        person's whole history written again, so every 5 minutes (and at each start, and when lines are deleted)."""
         dirty = set(hub.people_dir)                            # everyone known, once at start
         while True:
             try:
@@ -6394,7 +6398,8 @@ async def main():
             except Exception as e:                             # one bad moment must not end this for good
                 print("people files:", type(e).__name__, e, flush=True)
                 hub.people_dirty |= dirty
-            time.sleep(300)
+            PEOPLE_FILES_NOW.wait(30 if hub.people_dirty & dirty else 300)      # (one the disk refused is tried again sooner)
+            PEOPLE_FILES_NOW.clear()
             dirty, hub.people_dirty = hub.people_dirty, set()
     threading.Thread(target=people_files_loop, daemon=True).start()
     persona = PersonalityReader()

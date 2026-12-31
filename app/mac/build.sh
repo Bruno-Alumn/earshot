@@ -58,4 +58,9 @@ DEST="${CT_INSTALL_DIR:-$HOME/Applications}"     # (tests install elsewhere)
 mkdir -p "$DEST"
 rm -rf "$DEST/Earshot.app" "$DEST/Call Transcriber.app"      # (the app's name before Earshot)
 cp -R "$APP" "$DEST/"
+# "Update now" notes what is still to be installed: this was the app's part of it (the server's Python packages may be left)
+NOTE="$REPO/update-parts.json"
+if [ -f "$NOTE" ] && [ -z "${CT_INSTALL_DIR:-}" ]; then
+  if grep -q '"deps": true' "$NOTE"; then echo '{"rebuild": false, "app": false, "deps": true}' > "$NOTE"; else rm -f "$NOTE"; fi
+fi
 echo "Installed: $DEST/Earshot.app"

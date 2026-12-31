@@ -174,6 +174,8 @@ async function updating() {
   ok('quit without "Restart now": the next start asks too, and installs it', await c.finish() && (await settle(), asked === 2) && did.includes('install') && did.includes('exit') && !c.left && !c.parts, [asked, did, c.left, c.parts]);
   c.updating = c.quitting = false; did.length = 0; c.parts = { rebuild: true, app: false, deps: false };
   ok('nothing to ask when only the Mac app changed and this isn\'t a Mac', !(await c.finish()) && asked === 2 && !c.parts, [asked, c.parts]);
+  c.quitting = c.updating = false; c.parts = { deps: true }; let answer; c.dialog = { showMessageBox: () => { asked++; return new Promise((r) => { answer = r; }); } };
+  const one = c.finish(), two = c.finish(); ok('asked once at a time', !(await two) && asked === 3, asked); answer({ response: 1 }); await one; asked--;
   c.quitting = c.updating = false; c.parts = { app: true, deps: false }; c.dialog = { showMessageBox: async () => { asked++; return { response: 1 }; } };
   ok('"Later" keeps the note for the next start', !(await c.finish()) && asked === 3 && !!c.parts, [asked, c.parts]); c.parts = null;
   c.quitting = false;
@@ -336,11 +338,11 @@ async function restart() {
 async function crashed() {
   const make = () => {
     const x = { said: [], told: [], waits: [], n: 0, copied: 0 };
-    const c = { console: { log() {} }, setTimeout: (f, ms) => { x.waits.push(ms); return quick(f, ms); }, process: { env: {}, pid: 1 }, fs: { openSync: () => 1, closeSync() {}, existsSync: () => true, copyFileSync() { x.copied++; } }, path, LOG: 'x.log', CRASH_LOG: 'x-crash.log', SERVER_DIR: '/s', PORT: 1,
-      TEST: false, HIDDEN: false, IS_WIN: false, quitting: false, stoppedByUser: false, stopping: null, updating: false, server: null, splash: (t, o = {}) => x.said.push([t, o]), showDashboard() {}, showMain() {}, updateTray() {}, killTree: async () => {},
+    const c = { console: { log() {} }, setTimeout: (f, ms) => { x.waits.push(ms); return quick(f, ms); }, process: { env: {}, pid: 1 }, fs: { openSync: () => 1, closeSync() {}, existsSync: () => true, renameSync() { if (x.locked) throw new Error('in use'); x.copied++; }, copyFileSync() { x.copied++; } }, path, LOG: 'x.log', CRASH_LOG: 'x-crash.log', SERVER_DIR: '/s', PORT: 1,
+      TEST: false, HIDDEN: false, IS_WIN: false, quitting: false, stoppedByUser: false, stopping: null, updating: false, server: null, splash: (t, o = {}) => x.said.push([t, o]), showDashboard() {}, showMain() {}, updateTray() {}, killTree: async () => {}, tray: null, finishUpdate: async () => { x.asked = (x.asked || 0) + 1; },
       Notification: Object.assign(function (o) { x.told.push(o.title); return { on() {}, show() {} }; }, { isSupported: () => true }),
       sleep: (ms) => new Promise((f) => quick(f, ms)), serverUp: async () => !!x.up, listeningPids: async () => [], request: async () => {},
-      spawn: () => { x.n++; x.up = true; x.p = Object.assign(new EventEmitter(), { pid: x.n, exitCode: null }); return x.p; } };
+      spawn: () => { if (x.refuse === 'throws') throw new Error('no'); if (x.refuse) { const p = new EventEmitter(); quick(() => p.emit('error', new Error('no')), 100); return p; } x.n++; x.up = true; x.p = Object.assign(new EventEmitter(), { pid: x.n, exitCode: null }); return x.p; } };
     vm.createContext(c); vm.runInContext(cut('function serverPython', '// ----------------------------------------------------------------- accounts') + '\nthis.start = startServer; this.stop = stopServer; this.set = (k, v) => { if (k === "quitting") quitting = v; else updating = v; };', c);
     x.die = (code, sig = null) => { x.up = false; x.p.exitCode = code; x.p.emit('exit', code, sig); };
     return Object.assign(x, { c });
@@ -357,6 +359,9 @@ async function crashed() {
   x = make(); await x.c.start(); x.die(1); x.c.stop(); await later(3500); ok('Stop pressed while it waits: it stays stopped', x.n === 1, x.n);
   x = make(); await x.c.start(); x.die(1); await x.c.start(); await later(3500); ok('Start pressed while it waits: one server, not two', x.n === 2, x.n);
   for (const k of ['quitting', 'updating']) { x = make(); await x.c.start(); x.die(1); x.c.set(k, true); await later(3500); ok(`${k} while it waits: none is started`, x.n === 1, x.n); }
+  for (const how of ['throws', 'error']) { x = make(); await x.c.start(); x.refuse = how; x.locked = true; x.die(1); await later(12000); const tries = x.waits.filter((m) => m === 3000 || m === 6000).join(); x.refuse = null; await later(15000);
+    ok(`a start that can't even launch (${how}) is tried again too`, /^3000,6000/.test(tries) && x.n === 2, [tries, x.n]); }
+  ok('new code that still misses its parts: it offers to install them, once', x.asked === 1, x.asked);
   x = make(); await x.c.start(); x.die(0); await later(3500); ok('a server that was asked to stop (not a crash) stays stopped', x.n === 1 && !x.told.length && /is stopped/.test(x.said.at(-1)[0]), [x.n, x.told, x.said.at(-1)]);
   // taken out of the call while the server was down
   const w = world(), now = Date.now(); w.r.wsOpen = false; w.r.lastIn = { channelId: CH, guildId: G, at: now - 21000, outAt: now - 20000 }; w.c.tick(); await settle();

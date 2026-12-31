@@ -98,6 +98,8 @@ if ($have -eq $want -and (Test-Path $Exe)) {
     } finally { Pop-Location }
 }
 
+Remove-Item (Join-Path $Root 'update-parts.json') -ErrorAction SilentlyContinue   # ("Update now" notes what is still to be installed: all of it is now)
+
 # 6. Shortcuts -------------------------------------------------------------
 Step 'Creating Start menu and desktop shortcuts'
 $shell = New-Object -ComObject WScript.Shell

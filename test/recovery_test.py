@@ -146,7 +146,7 @@ h = types.SimpleNamespace(want=("granite-470m", "onnx", "small"), want_refine=("
                           refine_id=None, refine_loading=None, refined=0, busy_t0=None, audio_s=0.0, proc_s=0.0, model_id=None, engine=None, model=None)
 threading.Thread(target=S.transcriber, args=(q, wl, h, "en"), daemon=True).start()
 for i in range(40): say(i, FOREIGN)
-until(lambda: len(h.waiting.items) == 40)
+until(lambda: hasattr(h, "waiting") and len(h.waiting.items) == 40)
 real_write = wl.write
 def write(*a, **k):
     if len(wl.lines) == 2: [say(1000 + i, S.SR + 1) for i in range(5)]                      # five live lines come in while it catches up

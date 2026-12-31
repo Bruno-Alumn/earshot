@@ -151,21 +151,24 @@ async function startServer() {
   if (gen !== startGen || (server && server.exitCode === null)) return;   // started again, or stopped, meanwhile
   const py = serverPython();
   if (!fs.existsSync(py) || !fs.existsSync(path.join(SERVER_DIR, 'server.py'))) {
-    splash(IS_WIN ? "Couldn't find the server. Run install.cmd again." : "Couldn't find the server. See README.md (Setup).", { error: true }); return;
+    splash(IS_WIN ? "Couldn't find the server. Run install.cmd again." : "Couldn't find the server. See README.md (Setup).", { error: true, offerStart: true });
+    if (serverCrashes.length) notify('Transcription could not start again', 'Nothing is being transcribed. Open Earshot to see why.');
+    return;
   }
-  const log = fs.openSync(LOG, 'w');
   const extra = TEST && process.env.CT_SERVER_ARGS ? process.env.CT_SERVER_ARGS.split(' ').filter(Boolean) : [];
-  const p = spawn(py, ['-u', 'server.py', '--port', String(PORT), '--parent-pid', String(process.pid), ...extra], {
+  let log = null, p;
+  const failed = (e) => { console.log('server: could not start:', e && e.message); try { fs.closeSync(log); } catch {} if (!quitting && !updating) serverCrashed('it could not start'); updateTray(); };
+  try {
+  log = fs.openSync(LOG, 'w');
+  p = spawn(py, ['-u', 'server.py', '--port', String(PORT), '--parent-pid', String(process.pid), ...extra], {
     cwd: SERVER_DIR, stdio: ['ignore', log, log], windowsHide: true,
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
   });
+  } catch (e) { return failed(e); }      // (the log is in use by something else, say)
   server = p;
-  p.on('error', (e) => {                 // it couldn't start at all (no 'exit' follows): say so, don't crash the app
-    console.log('server: could not start:', e && e.message);
+  p.on('error', (e) => {                 // it couldn't start at all (no 'exit' follows)
     if (server !== p) return;
-    server = null;
-    try { fs.closeSync(log); } catch {}
-    if (!quitting) splash("The transcription server couldn't start. See the server log.", { error: true, offerStart: true });
+    server = null; failed(e);
   });
   p.on('exit', (code, sig) => {
     try { fs.closeSync(log); } catch {}
@@ -188,21 +191,26 @@ async function startServer() {
 // again after 3 s, 6 s, 12 s… The sixth time in 10 minutes it stays down until you press Start.
 let serverCrashes = [];
 function serverCrashed(why) {
-  try { fs.copyFileSync(LOG, CRASH_LOG); } catch {}
+  // (moved, which needs no room on a full disk; until the next start openLog finds it there)
+  try { fs.renameSync(LOG, CRASH_LOG); } catch { try { fs.copyFileSync(LOG, CRASH_LOG); } catch {} }
   const t = Date.now(); serverCrashes = serverCrashes.filter((x) => t - x < 600000).concat(t);
   const n = serverCrashes.length, again = n < 6, wait = 3000 * 2 ** (n - 1), gen = startGen;
   console.log(`server: crashed (${why})${again ? `; starting it again in ${wait / 1000} s` : '; it keeps crashing, so it stays stopped'}`);
   splash(again ? `Transcription stopped because of an error. Starting it again in ${wait / 1000} seconds.`
     : 'Transcription keeps stopping because of an error, so Earshot has stopped trying. Nothing is being transcribed.', { error: true, offerStart: true, offerLog: true });
+  if (n === 1) finishUpdate().catch(() => {});       // (new code that is still missing its parts: offer to install them)
   if (n === 1) notify('Transcription stopped', 'Earshot is starting it again. What is said until then won\'t be in the transcript.');
   if (!again) return notify('Transcription keeps stopping', 'Nothing is being transcribed. Open Earshot to start it again or see the log.');
   setTimeout(() => {      // (you pressed Start or Stop meanwhile, or quit: that goes first)
     if (gen === startGen && !server && !stoppedByUser && !quitting && !updating) startServer();
   }, wait);
 }
+const openLog = () => shell.openPath(fs.existsSync(LOG) ? LOG : CRASH_LOG);
 let notice = null;                 // (kept, or a click on it could be lost)
 function notify(title, body) {
-  if (HIDDEN || !Notification.isSupported()) return;
+  if (HIDDEN) return;
+  if (tray) return tray.displayBalloon({ title, content: body, iconType: 'warning' });       // Windows
+  if (!Notification.isSupported()) return;
   notice = new Notification({ title, body });
   notice.on('click', showMain);
   notice.show();
@@ -563,7 +571,7 @@ setInterval(autoJoinTick, AUTOJOIN_TICK);
 // ----------------------------------------------------------------- dashboard bridge
 ipcMain.on('ct:server', (e, action) => {
   if (!fromDash(e)) return;
-  ({ start: startServer, stop: stopServer, restart: restartServer, log: () => shell.openPath(fs.existsSync(CRASH_LOG) ? CRASH_LOG : LOG) })[action]?.();
+  ({ start: startServer, stop: stopServer, restart: restartServer, log: openLog })[action]?.();
 });
 ipcMain.handle('ct:save', async (e, name, content) => {
   if (!fromDash(e)) return false;
@@ -619,7 +627,7 @@ const SPLASH = ({ text, spin, error, offerStart, offerLog }) => `<!doctype html>
 html,body{margin:0;height:100%;overflow:hidden}
 body{display:grid;place-items:center;font:14px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;background:${BG.light};color:#52514e}
 @media (prefers-color-scheme:dark){body{background:${BG.dark};color:#c3c2b7}}
-.t{max-width:52ch;padding:0 24px;text-wrap:pretty}
+.t{max-width:52ch;padding:0 24px;text-wrap:balance}
 .s{width:22px;height:22px;border-radius:50%;border:2px solid #3987e544;border-top-color:#3987e5;animation:r 1s linear infinite;margin:0 auto 16px}
 @keyframes r{to{transform:rotate(360deg)}} .e{color:#c93534} @media (prefers-color-scheme:dark){.e{color:#e66767}} @media (prefers-reduced-motion:reduce){.s{animation-duration:4s}}
 button{margin:16px 4px 0;font:inherit;font-size:12.5px;min-height:30px;padding:5px 12px;border-radius:5px;border:1px solid #8886;background:none;color:inherit;cursor:pointer}
@@ -1463,12 +1471,16 @@ function updateLeft() {
   return null;
 }
 // An update that broke off (no internet, or the app was quit during it): the new code would run with old parts.
+let askingUpdate = false;           // (asked at the start and again when the server crashes: one question at a time)
 async function finishUpdate() {
   const left = updateLeft();
   if (!left) return false;
   if (left.app && !left.deps && !left.untouched && process.versions.electron === require('./package.json').devDependencies.electron) { noteUpdate({}); return false; }
+  if (askingUpdate) return false;
+  askingUpdate = true;
   const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Finish the update', 'Later'], defaultId: 0, cancelId: 1,
-    message: "The last update didn't finish", detail: 'Some of its parts still have to be downloaded. Until then Earshot may not work properly.' });
+    message: "The last update didn't finish", detail: 'Some of its parts still have to be installed. Until then Earshot may not work properly.' })
+    .finally(() => { askingUpdate = false; });
   if (response !== 0 || quitting || updating) return false;
   relaunchAfterUpdate({ rebuild: !!left.rebuild, deps: !!left.deps, app: !!left.app });
   return true;
@@ -1551,7 +1563,7 @@ function buildMenu() {
     { label: 'Restart Server', accelerator: 'CmdOrCtrl+Shift+R', click: restartServer },
     { label: 'Stop Server', click: () => stopServer() },
     { type: 'separator' },
-    { label: 'Show Server Log', accelerator: 'CmdOrCtrl+L', click: () => shell.openPath(LOG) },
+    { label: 'Show Server Log', accelerator: 'CmdOrCtrl+L', click: openLog },
   ] });
   // (not behind an open question in the dashboard)
   const js = (code) => () => dash && !dash.isDestroyed() && dash.webContents.executeJavaScript(`if (!window.dialogOpen?.()) { ${code} }`).catch(() => {});
@@ -1680,6 +1692,7 @@ app.whenReady().then(async () => {
   if (IS_WIN && fs.existsSync(ICON_PNG)) {
     tray = new Tray(nativeImage.createFromPath(ICON_PNG).resize({ width: 16, height: 16 }));
     tray.on('click', showMain);
+    tray.on('balloon-click', showMain);
     updateTray();
   }
   createDashboard(); opened = true;

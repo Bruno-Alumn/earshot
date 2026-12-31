@@ -1368,7 +1368,7 @@ function renderFeed(onlyAppend = false, around = null) {
   const vis = visibleLines();
   const missed = missedOf(currentCall());
   const nb = bgMode() === 'show' ? 0 : vis.filter((r) => r.bg).length;   // background lines are left out of the stats, so name them apart
-  $('#feedmeta').textContent = $('#feedmeta').title = (filter ? nameFor(filter) + ' · ' : '') + (vis.length - nb).toLocaleString() + (vis.length - nb === 1 ? ' line' : ' lines') + (nb ? ` + ${nb.toLocaleString()} background` : '') + (query ? ' matching' : '') + (missed && lines.length ? ` · ${missed === 1 ? '1 day' : missed + ' days'} not read yet` : '');
+  $('#feedmeta').textContent = $('#feedmeta').title = missed && !lines.length ? '' : (filter ? nameFor(filter) + ' · ' : '') + (vis.length - nb).toLocaleString() + (vis.length - nb === 1 ? ' line' : ' lines') + (nb ? ` + ${nb.toLocaleString()} background` : '') + (query ? ' matching' : '') + (missed && lines.length ? ` · ${missed === 1 ? '1 day' : missed + ' days'} not read yet` : '');
   if (!onlyAppend) feedStale = feedCut = false;
   if (!vis.length) { feed.innerHTML = `<div class="empty">${lines.length ? 'Nothing matches.' : missed ? 'Could not read these lines. Trying again…' : 'Waiting for someone to speak…'}</div>`; lastRenderedCount = 0; return; }
   if (onlyAppend && feed.querySelector(':scope > .empty')) onlyAppend = false;   // the placeholder goes: draw it all
@@ -1685,6 +1685,10 @@ function stats() {
   return { per: [...per.values()].sort((a, b) => b.talk - a.talk), words, talk, cross, n: sorted.length };
 }
 function renderKPIs(s) {
+  if (!lines.length && missedOf(currentCall())) {      // not read yet: that isn't 0 words
+    for (const k of ['talk', 'words', 'people', 'lines', 'cross']) { $(`#k-${k}`).textContent = '–'; $(`#k-${k}-s`).textContent = ' '; }
+    return;
+  }
   const span = lines.length ? (lines[lines.length - 1].end - lines[0].t) / 1000 : 0;
   $('#k-talk').textContent = lines.length ? fmtDur(s.talk) : '–';
   // a channel's log: the calls' own lengths added up (not first line to last, which spans the quiet hours between)
@@ -1741,7 +1745,7 @@ function renderBars(s) {
       <span class="track"><span class="fill" style="display:block;width:${(100 * p.talk / max).toFixed(1)}%;background:${colorFor(p.k)}"></span></span>
       <span class="num"><span class="dur">${fmtDur(p.talk)} · </span>${Math.round(100 * p.talk / total)}%</span>
       <button class="read" data-fk="r:${esc(p.k)}" data-read="${esc(p.k)}" aria-label="Personality read of ${esc(nameFor(p.k))}" title="${isUid(p.k) ? 'Open their personality read (all their calls)' : 'Read them from this call, by the local model'}"><span class="rl-long">Personality read</span><span class="rl-short" aria-hidden="true">Read</span></button>
-    </div>`).join('') || '<div class="empty" style="padding:8px">No one has spoken yet</div>');
+    </div>`).join('') || `<div class="empty" style="padding:8px">${missedOf(currentCall()) ? 'Not read yet' : 'No one has spoken yet'}</div>`);
   const tm = $('#talkmeta'), tmText = filter ? `Showing ${nameFor(filter)} · Show everyone` : 'click a name to filter';
   if (tm.textContent !== tmText) {   // rewritten only when it changes, so a focused "Show everyone" keeps focus through live updates
     if (filter) { tm.innerHTML = `<button class="linkbtn" id="talk-clear" title="Show every speaker's lines again">${esc(tmText)}</button>`; $('#talk-clear').onclick = () => { const k = filter; if (!k) return; setFilter(k); $(`#bars .bar-row[data-k="${CSS.escape(k)}"] .read`)?.focus({ preventScroll: true }); }; }   // focus stays in Talk time, not lost to the page
@@ -2296,7 +2300,7 @@ function modelsHtml(where) {
       <input type="radio" name="mlive-${where}" data-mlive="${esc(m.id)}" ${on ? 'checked' : ''} ${busy ? 'disabled' : ''}></label>`;
   }).join('');
   const status = busy ? `Loading ${esc(busy)}… new lines wait and are transcribed once it's ready.`
-    : !st.modelReady ? (st.modelError ? 'New lines wait, and are transcribed once it works.' : `Loading ${esc(liveName)}…`)
+    : !st.modelReady ? (st.modelError ? `New lines wait until ${esc(liveName)} works.` : `Loading ${esc(liveName)}…`)
     : `Running ${esc(liveName)}${rewrite ? ', and 2B rewrites each line' : ''} · ${st.res?.speed ? 'now ' + Math.round(st.res.speed) + '× real time' : 'idle'}`;
   const rw = canRewrite ? `<label class="srow mrw"><span><b>Rewrite each line with 2B a few seconds later</b>
       <small>${live === M2B ? '2B already writes the lines live. Pick 470M as the live model to use this.' : 'More accurate. Needs about 9 GB of memory.' + (rewrite && st.refined ? ` ${st.refined.toLocaleString()} lines rewritten so far.` : '')}</small></span>
@@ -4976,6 +4980,7 @@ async function showCall(fresh = false) {
   allLines = callRecs(c);
   lines = linesOf(c, allLines);
   renderWhere(); renderCalls(); renderAll();
+  if (landAt && (landAt.id !== c.id || goToLine(landAt.t))) landAt = null;
   fetchQA();
   if (panelShown('persona') && persCallId !== c.id) setTimeout(refreshPers, 300);   // the cards fill now, not at the next 30 s refresh
   emit('call', c);
@@ -4990,14 +4995,20 @@ async function openCall(id, scrollToT) {
   reveal(ch);
   filter = null; query = ''; $('#q').value = '';
   chartView.act = chartView.tl = null;
+  landAt = null;
   await showCall();
-  if (scrollToT) {
-    const find = () => [...document.querySelectorAll('#feed .line')].find((x) => +x.dataset.t === scrollToT);
-    let el = find();
-    if (!el) { const r = visibleLines().find((x) => x.t === scrollToT); if (r) { renderFeed(false, r); el = find(); } }   // older than the lines on screen
-    if (el) { el.scrollIntoView({ block: 'center', behavior: 'instant' });   // (a redraw part-way through a smooth scroll would strand it)
-      el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); }
+  if (scrollToT && !goToLine(scrollToT) && missedOf(ch)) landAt = { id: ch.id, t: scrollToT };       // (its day couldn't be read yet)
+}
+let landAt = null;
+function goToLine(scrollToT) {
+  const find = () => [...document.querySelectorAll('#feed .line')].find((x) => +x.dataset.t === scrollToT);
+  let el = find();
+  if (!el) { const r = visibleLines().find((x) => x.t === scrollToT); if (r) { renderFeed(false, r); el = find(); } }   // older than the lines on screen
+  if (el) {
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });   // (a redraw part-way through a smooth scroll would strand it)
+    el.classList.remove('new'); void el.offsetWidth; el.classList.add('new');
   }
+  return !!el;
 }
 let callsAgain = 0, callsAsk = 0, callsGot = 0;
 // the call a line belongs to: the open call in its channel (several can run at once), and which part of it
