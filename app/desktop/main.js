@@ -367,7 +367,8 @@ function allStops() {
   return out;
 }
 function saveAutoStops() {
-  if (stopsGone && settingsWaiting) { keepTrying(saveAutoStops, false); return; }
+  // ("Auto is off" first: with the old stops gone and Auto still on in the file, the next start would go back in)
+  if (settingsWaiting && (stopsGone || settingsWaiting.autoJoin === false)) { keepTrying(saveAutoStops, false); return; }
   let read = false, bad = false;
   const ok = writeJson(autoStopsFile(), allStops(), { join: (saved) => {
     if (saved) { takeStops(saved); read = true; } else if (!stopsGone) { bad = true; return null; }
@@ -489,7 +490,8 @@ function setAppSetting(key, value) {
 function inVoiceWhileWaiting() {
   if (!stopsUnread && !settingsUnread || settingsWaiting?.autoJoin === false) return;
   const on = loadSettings().autoJoin;
-  if (settingsUnread || (stopsUnread && on)) { console.log('auto-join: an account is in a call while Earshot\'s files are held, so Auto is turned off'); setAppSetting('autoJoin', false); }
+  // (on while the settings are held: you just turned it on yourself)
+  if ((settingsUnread && !on) || (stopsUnread && on)) { console.log('auto-join: an account is in a call while Earshot\'s files are held, so Auto is turned off'); setAppSetting('autoJoin', false); }
 }
 
 // Sound on/off for you, per account. The hook reads each person's audio before

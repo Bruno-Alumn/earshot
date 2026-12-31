@@ -355,6 +355,12 @@ function heldFiles() {
     all(); busy.add(at('autojoin-stops')); x = start(); x.c.inVoice(); busy.clear(); x.again();
     ok('in a call while Auto waits: it doesn\'t go on by itself (a kick may have been missed)', !x.c.get().autoJoin && get('settings').autoJoin === false && !!get('autojoin-stops').l1[G]);
     all(); busy.add(at('settings')); x = start(); x.c.inVoice(); busy.clear(); x.again(); ok('the same while the settings are held', !x.c.get().autoJoin && get('settings').autoJoin === false);
+    for (const [how, off] of [['a call during the wait', () => x.c.inVoice()], ['you', () => x.c.set('autoJoin', false)]]) {
+      all(); busy.add(at('settings')); x = start(); off(); x.again();
+      ok(`Auto turned off by ${how}, but that can't be saved yet: the stops stay on disk`, !!get('autojoin-stops').l1?.[G], get('autojoin-stops'));
+      busy.clear(); x = start(); ok('so the next start still knows them', !!x.rt.get('l1').autoStop[G]);
+    }
+    all(); busy.add(at('settings')); x = start(); x.c.set('autoJoin', true); x.c.inVoice(); ok('Auto you turned on yourself while the settings are held stays on', x.c.get().autoJoin);
     all(); x = start(); x.c.inVoice(); ok('otherwise a call changes nothing', x.c.get().autoJoin);
     all(); fs.writeFileSync(at('autojoin-stops'), '{"l1'); busy.add(at('settings')); x = start(); x.again();
     ok('a damaged list is not replaced before "Auto is off" is saved', real(at('autojoin-stops'), 'utf8') === '{"l1'); busy.clear(); x.again(); x.again();
