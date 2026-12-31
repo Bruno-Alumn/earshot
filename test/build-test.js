@@ -16,7 +16,8 @@ const tool = (name, script) => { put(path.join(bin, name), '#!/bin/sh\n' + scrip
   for (const f of ['build.sh', 'icon-1024.png']) { fs.mkdirSync(path.join(repo, 'app', 'mac'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'app', 'mac', f), path.join(repo, 'app', 'mac', f)); }
   put(path.join(repo, 'app', 'desktop', 'package.json'), JSON.stringify({ devDependencies: { electron: '9.9.9' } })); electron(); version('1.0.0');
   tool('npm', `echo npm >> "${tmp}/npm"; exit 1\n`);
-  let r = await build(); ok('it builds and installs the app', r.code === 0 && installed() === '1.0.0', r);
+  tool('mv', 'exit 1\n'); let r = await build(); ok('a first install that fails doesn\'t speak of an app you had, and leaves nothing', r.code !== 0 && /Couldn't put/.test(r.out) && !/you had/.test(r.out) && !fs.readdirSync(dest).length && !fs.existsSync(path.join(repo, 'app', 'mac', 'build')), r); fs.unlinkSync(path.join(bin, 'mv'));
+  r = await build(); ok('it builds and installs the app', r.code === 0 && installed() === '1.0.0', r);
   const only = () => fs.readdirSync(dest).join(); ok('and leaves nothing else there', only() === 'Earshot.app', only());
   // The disk fills up while the new app is copied in.
   version('1.0.1'); tool('cp', `for a; do last="$a"; done\ncase "$last" in "${dest}"*) mkdir -p "$last/half"; exit 1;; esac\nexec /bin/cp "$@"\n`);
@@ -36,6 +37,8 @@ const tool = (name, script) => { put(path.join(bin, name), '#!/bin/sh\n' + scrip
   tool('mv', `case "$1" in *.Earshot.new) exit 1;; esac\nexec /bin/mv "$@"\n`); r = await build(); ok('only the second move fails: the old one is put back', r.code !== 0 && installed() === '1.0.2' && only() === 'Earshot.app', [r, installed(), only()]);
   fs.unlinkSync(path.join(bin, 'mv')); r = await build(); ok('and with two moves it works too', r.code === 0 && installed() === '1.0.3' && only() === 'Earshot.app', [r, installed(), only()]);
   fs.writeFileSync(sh, whole); ok('the 250 MB it was built from are gone', !fs.existsSync(path.join(repo, 'app', 'mac', 'build')));
+  version('1.0.35'); fs.symlinkSync(dest, path.join(repo, 'app', 'mac', '-happs')); r = await build({ CT_INSTALL_DIR: '-happs' });
+  ok('a folder whose name starts with a dash: installed there too', r.code === 0 && installed() === '1.0.35' && only() === 'Earshot.app', [r, installed(), only()]);
   version('1.0.4'); const two = await Promise.all([build(), build()]);
   ok('two at once: one waits for the other', two.every((x) => x.code === 0) && installed() === '1.0.4' && only() === 'Earshot.app', [two, only()]);
   ok('nothing is downloaded when the right Electron is there', !fs.existsSync(path.join(tmp, 'npm')));

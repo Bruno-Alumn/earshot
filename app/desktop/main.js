@@ -136,6 +136,7 @@ async function stopStrays() {
 
 let startGen = 0;                  // the latest start or stop asked for: an older start still waiting gives way
 const noServer = () => (updating ? splash('Installing the update…') : splash('The server is stopped. Nothing is being transcribed.', { offerStart: true }));
+let starting = null;               // the server that hasn't answered yet
 async function startServer() {
   if (updating) return noServer();   // the update starts it again itself
   const gen = ++startGen;
@@ -145,7 +146,7 @@ async function startServer() {
     if (gen !== startGen || updating) return;
   }
   stoppedByUser = false;
-  if (server && server.exitCode === null) { showDashboard(); return; }
+  if (server && server.exitCode === null) { if (starting !== server) showDashboard(); return; }      // (still starting: the dashboard opens by itself)
   splash('Starting the transcription server…');
   await stopStrays();
   if (gen !== startGen || (server && server.exitCode === null)) return;   // started again, or stopped, meanwhile
@@ -165,7 +166,7 @@ async function startServer() {
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
   });
   } catch (e) { return failed(e); }      // (the log is in use by something else, say)
-  server = p;
+  server = starting = p;
   p.on('error', (e) => {                 // it couldn't start at all (no 'exit' follows)
     if (server !== p) return;
     server = null; failed(e);
@@ -180,9 +181,11 @@ async function startServer() {
     updateTray();
   });
   for (let i = 0; ; i++) {                                // a busy computer can take minutes: it is asked until it answers or ends
-    if (server !== p || stopping === p || p.exitCode !== null) return;
-    if (await serverUp()) { showDashboard(); updateTray(); return; }
-    if (i === 480 && server === p && stopping !== p) splash('The server is taking longer than usual to start. The dashboard opens as soon as it is ready.', { offerLog: true });
+    const up = await serverUp();
+    // (asked after the answer: it can have been stopped, or an update or quitting begun, while it was on its way)
+    if (server !== p || stopping === p || p.exitCode !== null || updating || quitting) return;
+    if (up) { starting = null; showDashboard(); updateTray(); return; }
+    if (i === 480) splash('The server is taking longer than usual to start. The dashboard opens as soon as it is ready.', { offerLog: true });
     await sleep(i < 480 ? 500 : 2000);
   }
 }

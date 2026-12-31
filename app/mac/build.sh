@@ -61,15 +61,21 @@ node -e "require('fs').writeFileSync(process.argv[1], 'require(' + JSON.stringif
 
 codesign --force --deep -s - "$APP" 2>/dev/null
 DEST="${CT_INSTALL_DIR:-$HOME/Applications}"     # (tests install elsewhere)
+DEST="${DEST:a}"                                 # (whole, so a name that starts with a dash isn't taken for an option)
 mkdir -p "$DEST"
 # The old app stays until the new one is there whole (the disk can be full, or the build be broken off).
 NEW="$DEST/.Earshot.new" OLD="$DEST/.Earshot.old"
 if [[ -d "$OLD" && ! -d "$DEST/Earshot.app" ]]; then mv "$OLD" "$DEST/Earshot.app"; fi      # (broken off between two moves)
 rm -rf "$NEW" "$OLD"
-failed() { rm -rf "$NEW"; echo "Couldn't put the new app in $DEST. The one you had is still there."; exit 1; }
+failed() {
+  rm -rf "$NEW" build
+  echo "Couldn't put the new app in $DEST."
+  if [[ -d "$DEST/Earshot.app" ]]; then echo "The one you had is still there."; fi
+  exit 1
+}
 cp -R "$APP" "$NEW" || failed
 # Old and new change places in one step (macOS's renameatx_np with RENAME_SWAP), so Earshot.app is never missing.
-swap() { /usr/bin/perl -e 'exit(syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) == 0 ? 0 : 1)' "$1" "$2" 2>/dev/null; }
+swap() { /usr/bin/perl -e 'exit(syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) == 0 ? 0 : 1)' -- "$1" "$2" 2>/dev/null; }
 if [[ ! -d "$DEST/Earshot.app" ]]; then mv "$NEW" "$DEST/Earshot.app" || failed
 elif ! swap "$NEW" "$DEST/Earshot.app"; then      # (a disk that can't do that: two moves, not to be interrupted)
   trap '' INT TERM HUP
