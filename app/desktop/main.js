@@ -142,6 +142,7 @@ const startingSplash = () => (slowStart ? splash('The server is taking longer th
 async function startServer() {
   if (quitting) return;
   if (updating) return noServer();   // the update starts it again itself
+  retry = null;                      // (you go on without the update that failed)
   const gen = ++startGen;
   if (server && stopping === server) {      // Start pressed while it is still stopping: wait for it to go
     launching = gen; slowStart = false; splash('Starting the transcription server…');
@@ -1561,16 +1562,17 @@ async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps
   if (leave) { agreed = true; quit(); return; }                     // you quit while it asked: the update is finished at the next start
   updating = true; retry = null;
   noServer();
-  try { await installUpdate({ rebuild, deps, appDeps }); }
+  const todo = { rebuild, deps, app: appDeps };                     // (each part is taken off once it is in)
+  try { await installUpdate(todo); }
   catch (e) {
     console.log('update: failed:', e && e.message);
     updating = false;
     if (quitting) return;
-    retry = { rebuild, deps, app: appDeps };
-    splash(`The update didn't finish: ${escaped(String(e && e.message).replace(/[.\s]+$/, ''))}${/\?$/.test(e && e.message) ? '' : '.'} ${updateLeft() ? 'You can also start the server and finish the update later: Earshot asks the next time you open it.' : 'You can also start the server and go on without it.'}`, { error: true, offerStart: true, offerUpdate: true });
+    retry = todo; const why = String(e && e.message).replace(/[.\s]+$/, '');
+    splash(`The update didn't finish: ${escaped(why)}${why.endsWith('?') ? '' : '.'} ${updateLeft() ? 'You can also start the server and finish the update later: Earshot asks the next time you open it.' : 'You can also start the server and go on without it.'}`, { error: true, offerStart: true, offerUpdate: true });
   }
 }
-let retry = null;                  // what the update that failed was to install, for its "Try the update again" button
+let retry = null;                  // what the update that failed still has to install, for its "Try the update again" button
 function retryUpdate() { if (retry) return relaunchAfterUpdate(retry); }
 const escaped = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const buildLog = () => path.join(ROOT, 'app-build.log');
@@ -1627,22 +1629,22 @@ function buildSaid(file) {
     return i < 0 ? '' : [...l.slice(i).join(' ')].slice(0, 2000).join('');
   } catch { return ''; }
 }
-async function installUpdate({ rebuild, deps, appDeps }) {
+async function installUpdate(todo) {
   // The new code is in place already. Until the rest has worked too, it is noted here, and the next start goes on with it.
   const left = updateLeft() || {};        // (also what an earlier update left undone)
-  rebuild ||= !!left.rebuild; deps ||= !!left.deps; appDeps ||= !!left.app;
-  noteUpdate({ rebuild, deps, app: appDeps });
+  for (const k of ['rebuild', 'deps', 'app']) todo[k] ||= !!left[k];
+  noteUpdate(todo);
   await stopServer({ quiet: true });
   if (quitting) return;                 // you quit meanwhile: it isn't opened again, and the next start goes on from the note
-  if (deps) {
+  if (todo.deps) {
     const uv = IS_WIN ? 'uv' : '/bin/zsh';
     const args = IS_WIN ? ['sync', '--inexact'] : ['-lc', 'uv sync --inexact'];
     if (await run(uv, args, { cwd: SERVER_DIR, shell: IS_WIN }) !== 0) throw new Error("the server's new parts couldn't be installed. Is the internet connection working?");
-    noteUpdate({ rebuild, app: appDeps });
+    todo.deps = false; noteUpdate(todo);
     if (quitting) return;
   }
   const desktopDir = __dirname;
-  if (IS_MAC && (rebuild || appDeps)) {
+  if (IS_MAC && (todo.rebuild || todo.app)) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
     // (what it says goes to a file, not to this app: the build goes on when Earshot quits)
     const said = buildLog(); let out = 'ignore'; try { out = fs.openSync(said, 'w'); } catch {}
@@ -1651,15 +1653,15 @@ async function installUpdate({ rebuild, deps, appDeps }) {
     if (code !== 0) {
       updating = false; if (quitting) return;
       const kept = out !== 'ignore', why = kept ? escaped(buildSaid(said)) : '';
-      retry = { rebuild, deps, app: appDeps };
+      retry = todo;
       splash(`The app rebuild failed. ${why ? `${why} The log has the details.` : kept ? 'The log says why.' : 'Run app/mac/build.sh in a terminal to see why.'}`, { error: true, offerStart: true, offerUpdate: true, offerLog: kept && 'build' }); return;
     }
-    noteUpdate({});
+    todo.rebuild = todo.app = false; noteUpdate(todo);
     if (quitting) return;
     const bundle = path.join(process.env.CT_INSTALL_DIR || path.join(app.getPath('home'), 'Applications'), 'Earshot.app');
     const envArgs = TEST ? Object.entries(process.env).filter(([k]) => k.startsWith('CT_')).flatMap(([k, v]) => ['--env', `${k}=${v}`]) : [];
     spawn('/usr/bin/open', ['-n', ...envArgs, bundle], { detached: true, stdio: 'ignore' }).unref();
-  } else if (IS_WIN && appDeps) {
+  } else if (IS_WIN && todo.app) {
     // electron.exe can't be replaced while it runs: refresh it after we exit, then start again.
     const exe = path.join(desktopDir, 'node_modules', 'electron', 'dist', 'electron.exe');
     const script = path.join(app.getPath('temp'), 'ct-update.cmd');
