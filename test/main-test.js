@@ -186,8 +186,24 @@ async function updating() {
   did.splice(0, 9, ...threw[1]); c.said = threw[2];
   ok('an update that fails says so, and Start works again', !did.includes('exit') && c.state() === false && /didn't finish/.test(c.said?.[0]) && c.said[1].offerStart, [did, c.said]);
 }
+// Changes the disk refuses: the dashboard names them, and quitting asks first.
+async function unsavedQuit() {
+  const go = async (answers, freeAt = 99, hidden = false) => {
+    const asked = [], did = []; let full = true;
+    const c = { HIDDEN: hidden, quitting: false, setInterval() {}, setTimeout: (f) => { try { f(); } catch {} }, broadcast: () => did.push('told'), console, AbortSignal, noteKicksNow() {}, syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit'), exit() {} },
+      dialog: { showMessageBox: async (o) => { asked.push(o); if (asked.length >= freeAt) full = false; const a = answers.shift(); if (a === undefined) throw new Error('aborted'); return { response: a }; } } };
+    vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('async function mayQuit()', '// ----------------------------------------------------------------- lifecycle')
+      + '\nfunction saveChannelFlags() { keepTrying(saveChannelFlags, this.fits()); } function saveSettings() { keepTrying(saveSettings, this.fits()); }\nthis.go = quit; this.names = unsavedNames; this.start = () => { saveChannelFlags(); saveSettings(); };', c);
+    c.fits = () => !full; c.start(); const names = [...c.names()]; await c.go(); return { asked, did, names, quitting: c.quitting };
+  };
+  let x = await go([2]); ok('what can\'t be saved is named for the dashboard', x.names.join() === 'the channels you flagged,the app settings' && x.did[0] === 'told', x.names);
+  ok('quitting asks first, and Keep Earshot open keeps it running', x.asked.length === 1 && /the channels you flagged and the app settings\./.test(x.asked[0].detail) && !x.did.includes('stop') && !x.quitting, x);
+  x = await go([0, 0], 1); ok('Try again quits once it is saved', x.asked.length === 1 && x.did.slice(-2).join() === 'stop,quit', x.did);
+  x = await go([0, 1]); ok('Quit anyway quits', x.asked.length === 2 && x.did.slice(-2).join() === 'stop,quit', x.did);
+  x = await go([]); ok('no answer (the computer shuts down): it quits', x.asked.length === 1 && x.did.slice(-2).join() === 'stop,quit', x.did);
+}
 async function closing() {
-  const did = [], c = { quitting: false, setTimeout() {}, console, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
+  const did = [], c = { quitting: false, setTimeout() {}, console, mayQuit: async () => true, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
   vm.createContext(c); vm.runInContext(cut('async function quit()', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c); await c.go();
   ok('quitting saves kicks before the server stops, and ones from while it did, and then what is still unsaved', did.join() === 'kicks,stop,kicks,saved,quit', did);
 }
@@ -376,7 +392,7 @@ function heldAccounts() {
   fs.readFileSync = (f, ...a) => { if (busy && f === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real(f, ...a); };
   const start = (copy) => {
     busy = true; fs.writeFileSync(file, JSON.stringify(list)); fs.rmSync(file + '.bak', { force: true }); if (copy) fs.writeFileSync(file + '.bak', JSON.stringify(copy));
-    const c = { ...require('../app/desktop/store'), path, console: { log() {} }, app: { getPath: () => dir }, safeStorage: { isEncryptionAvailable: () => false, decryptString: () => { throw new Error('no'); } }, loadSettings: () => ({}), setInterval() {}, Buffer };
+    const c = { ...require('../app/desktop/store'), path, console: { log() {} }, app: { getPath: () => dir }, safeStorage: { isEncryptionAvailable: () => false, decryptString: () => { throw new Error('no'); } }, loadSettings: () => ({}), setInterval() {}, setTimeout() {}, broadcast() {}, Buffer };
     vm.createContext(c); vm.runInContext(cut('const unsaved = ', '// Per-channel flags') + '\naccounts = loadAccounts(); this.list = () => accounts; this.save = saveAccounts; this.why = () => notSaved("No."); this.add = (a) => accounts.push(a);', c); return c;
   };
   try {
@@ -599,7 +615,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, closing, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

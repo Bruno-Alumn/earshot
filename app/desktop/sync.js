@@ -33,6 +33,7 @@ const { writeJson, readJson, isObject } = require('./store');
 const PROTO = 1;
 const PAIR_MS = 10 * 60 * 1000;                 // a pairing code works for 10 minutes
 const SKEW_MS = 3 * 60 * 1000;                  // requests older (or newer) than this are refused
+const LISTEN_MS = 30 * 1000;                     // its port was taken: tried again this often
 const ROUND_MS = 3 * 60 * 1000;                 // automatic sync every 3 minutes
 const MAX_BODY = 256 * 1024 * 1024;            // from a paired computer
 const PAIR_BODY = 16 * 1024;                    // anyone else: a pairing request at most
@@ -142,7 +143,7 @@ function postJson(url, obj, timeoutMs, headers = {}) {
 }
 
 function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unsealKey = (o) => o.key, port = 8767,
-                      log = () => {}, onChange = () => {}, name = os.hostname(), hooks = {}, chunk = PUSH_CHUNK } = {}) {
+                      log = () => {}, onChange = () => {}, name = os.hostname(), hooks = {}, chunk = PUSH_CHUNK, listenMs = LISTEN_MS } = {}) {
   let state, unread = false;                           // unread: the file is there but can't be opened now; read again later, never saved over
   const keys = new Map();                              // peer id -> key Buffer
   const load = () => {
@@ -291,7 +292,12 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     return ok;
   }
 
-  let listening$ = null;
+  let listening$ = null, listenTimer = null, stopped = false;
+  // Another program had the port (often this app's last run, still closing): try again until it is free.
+  function listenAgain() {
+    clearTimeout(listenTimer);
+    listenTimer = setTimeout(() => { if (!stopped && !listening && state.peers.length) listen(); }, listenMs);
+  }
   function listen() {
     if (server && listening) return Promise.resolve(true);
     if (listening$) return listening$;                // already starting: wait for that one
@@ -302,12 +308,18 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       server.keepAliveTimeout = 1000;
       server.requestTimeout = 5 * 60 * 1000;
       server.headersTimeout = 20 * 1000;
-      server.on('error', (e) => { listening = false; listenError = e.code === 'EADDRINUSE' ? `Port ${port} is in use by another program.` : String(e.message); log('sync: ' + listenError); onChange(); listening$ = null; resolve(false); });
+      server.on('error', (e) => {
+        const was = listenError; listening = false; listening$ = null;
+        listenError = e.code === 'EADDRINUSE' ? `Port ${port} is in use by another program.` : String(e.message);
+        if (listenError !== was) { log('sync: ' + listenError); onChange(); }          // (said once, not at every try)
+        if (!stopped) listenAgain();
+        resolve(false);
+      });
       server.listen(port, '0.0.0.0', () => { listening = true; listenError = null; onChange(); listening$ = null; resolve(true); });
     }));
   }
   function closeIfIdle() {                             // nothing to answer: no paired computer, no code showing
-    if (server && !state.peers.length && !(pairing && Date.now() < pairing.until)) { server.close(); server = null; listening = false; onChange(); }
+    if (server && !state.peers.length && !(pairing && Date.now() < pairing.until)) { server.close(); server = null; listening = false; listenError = null; onChange(); }
   }
 
   // ---------------------------------------------------------------- talking to the other computer
@@ -434,6 +446,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
   }
 
   function start() {
+    stopped = false;
     if (state.peers.length) listen();             // nothing to answer until paired (pairing opens it too)
     clearTimeout(timer); clearTimeout(startTimer);
     startTimer = setTimeout(() => syncNow().catch(() => {}), 20000);
@@ -443,7 +456,8 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     next();
   }
   function stop() {
-    clearTimeout(timer); clearTimeout(startTimer);
+    stopped = true;
+    clearTimeout(timer); clearTimeout(startTimer); clearTimeout(listenTimer);
     if (server) { server.close(); server = null; listening = false; }
   }
 

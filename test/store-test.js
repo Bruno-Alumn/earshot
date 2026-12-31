@@ -64,6 +64,20 @@ ok('held, then free: what is saved is put together with what was there', writeJs
 fs.writeFileSync(g, saved0); mk().rename('Mac 2');
 fs.writeFileSync(g, text(g).slice(0, 40)); const y2 = mk();
 ok('a cut-off one: the copy keeps the pairing', y2.view().peers.length === 1 && y2.installId === 'a'.repeat(16)); y2.stop();
+(async () => {
+// The sync port is taken when Earshot starts, and free a little later.
+const net = require('net'), until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); return f(); };
+const other = net.createServer(); await new Promise((r) => other.listen(0, '0.0.0.0', r)); const port = other.address().port, said = []; let changes = 0;
+fs.writeFileSync(g, saved0); const y6 = createSync({ stateFile: g, serverBase: 'http://127.0.0.1:9', port, listenMs: 60, log: (t) => said.push(t), onChange: () => changes++ }); y6.start();
+await until(() => y6.view().listenError); await new Promise((r) => setTimeout(r, 400));
+ok('sync: its port is taken: said once, not at every try', /in use/.test(y6.view().listenError || '') && said.length === 1 && changes === 1);
+await new Promise((r) => other.close(r));
+ok('and it listens once the port is free', await until(() => y6.view().listening) && !y6.view().listenError);
+y6.unpair(peer.id); ok('nothing to listen for without a paired computer', !y6.view().listening); y6.stop();
+const busy = net.createServer(); await new Promise((r) => busy.listen(0, '0.0.0.0', r)); fs.writeFileSync(g, saved0);
+const p7 = busy.address().port, y7 = createSync({ stateFile: g, serverBase: 'http://127.0.0.1:9', port: p7, listenMs: 60 }); y7.start(); await until(() => y7.view().listenError);
+y7.stop(); await new Promise((r) => busy.close(r)); await new Promise((r) => setTimeout(r, 300)); ok('stopped: it doesn\'t start listening again', !y7.view().listening);
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? `\n${failed} FAILED` : '\nPASS');
 process.exit(failed ? 1 : 0);
+})();

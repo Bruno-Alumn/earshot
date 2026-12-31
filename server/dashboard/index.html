@@ -518,6 +518,7 @@ body.compact #feedmeta { display: none; }
 .settings-page .srow { padding: 11px 0; }
 /* how reads work */
 .notice { background: color-mix(in srgb, var(--warn) 12%, var(--surface-1)); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: 10px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px; }
+#sync-box .notice, .modal .notice { margin: 12px 0; }
 .ftable td.fz { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 .ftable td.fz.flag { color: var(--text-primary); font-weight: 650; background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .tag-old { font-size: 10.5px; color: var(--text-muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
@@ -1015,7 +1016,7 @@ h2.sh2, h4.sh2 { display: block; }
 .settings-page .sec h2:focus:not(:focus-visible) { outline: none; }
 .settings-page .sh { font-size: 12px; font-weight: 650; color: var(--text-muted); margin: 20px 0 0; }
 .settings-page .smsg { margin: 0; padding: 0 0 10px; color: var(--text-secondary); font-size: 12.5px; border-bottom: 1px solid var(--grid); }
-.settings-page .srow:has(+ .smsg), .settings-page .mblock:has(+ .smsg) { border-bottom: 0; }
+.settings-page .srow:has(+ :is(.smsg, #sync-msg)), .settings-page .mblock:has(+ .smsg) { border-bottom: 0; }
 .settings-page .smsg:empty { display: none; }
 .settings-page .hint { color: var(--text-secondary); font-size: 12px; line-height: 1.4; margin-top: 8px; }
 .settings-page .mblock { padding: 11px 0; border-bottom: 1px solid var(--grid); }
@@ -1069,7 +1070,7 @@ body.compact .lcol { overflow-x: hidden; overflow-y: auto; overscroll-behavior: 
 .pop .st-fix { margin-top: 0; }
 .pop .st-fix.bad { color: var(--bad); }
 .pop .st-fix.warn { color: var(--text-primary); }
-.pop dl + dl, .pop dl + .btns { margin-top: 10px; }
+.pop dl + dl, .pop dl + .btns, .pop .st-none + dl { margin-top: 10px; }
 /* personality read dialog: the summary is shown whole; a body that scrolls fades at the bottom */
 .modal .pbody .psum { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .modal.persona .pbody.more { -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent); mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
@@ -1106,6 +1107,12 @@ body.compact .bar-row .read .rl-long { display: none; } body.compact .bar-row .r
   .pline { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .c-feed .head { flex-wrap: wrap; }
   .c-feed .head #export { margin-left: auto; }
+  .srow:has(> .keyin) { flex-wrap: wrap; }              /* the same for two buttons side by side */
+  .srow:has(> .keyin) > span:first-child { flex: 1 1 100%; }
+  .srow > .keyin:not(:has(input)) { justify-content: flex-start; }
+  .tr .tc:has(em) { flex-wrap: wrap; row-gap: 2px; }    /* which account is in it: under the channel's name, which stays whole */
+  .tr .tc:has(em) > span { flex: 1; }
+  .tr .tc em { flex: 1 1 100%; margin-left: 22px; }
   .srow:has(> select) { flex-wrap: wrap; }              /* a menu goes under its text instead of squeezing it */
   .srow:has(> select) > span { flex: 1 1 100%; }
   .srow:has(> select) > select { max-width: 100%; }
@@ -2099,6 +2106,8 @@ function liveCalls(st) {
   if (!m.size && e.inCall) m.set('ext', { ch: e.channel, n: (e.present?.length ?? e.streams ?? 0) + 1, capturing: true });   // older hook: no account list
   return [...m.values()];
 }
+const unsavedText = () => { const l = appState.unsaved || [];
+  return l.length ? `Earshot can't save ${l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0]}. The disk may be full, or another program may be using the files. It tries again every 30 seconds. Quitting before that loses your last changes.` : ''; };
 // The status button: the worst problem if there is one, else what Earshot is listening to.
 // Returns [level, label, what to do about it].
 function statusSummary(st) {
@@ -2113,6 +2122,7 @@ function statusSummary(st) {
   if (appState.paused || e.paused) return ['warn', 'Paused', 'Nothing is being transcribed until you resume.'];
   if (!st.modelReady || st.modelLoading) return ['warn', 'Loading speech model', 'New lines wait and are transcribed once it\'s ready.'];
   if (!e.discordTab) return ['warn', 'Discord loading', 'Sign in once in the Discord window.'];
+  if (appState.unsaved?.length) return ['warn', 'Changes not saved', unsavedText()];
   const calls = liveCalls(st);
   if (!calls.length) return ['', 'Not in a call', 'Join a voice channel in the Discord window and transcription starts on its own.'];
   return ['ok', 'Listening · ' + calls.length + (calls.length === 1 ? ' call' : ' calls'), ''];
@@ -3733,13 +3743,13 @@ async function renderSync(v) {
     <div class="srow"><span><b>${esc(S.name)}</b><small>This computer. Transcripts, people, names, reads, merged and archived calls, and voice history sync straight between your computers over Tailscale or your home network, every 3 minutes. Accounts, Discord sign-ins, keys and settings stay on each computer. Deleting a call deletes it on both.</small></span></div>
     ${S.peers.map((p) => `<div class="srow"><span><b>${esc(p.name)}</b><small>${esc(status(p))}</small></span>
       <span class="keyin"><button data-s="now"${S.busy ? ' disabled' : ''}>${S.busy ? 'Syncing…' : 'Sync now'}</button><button data-s="unpair" data-id="${esc(p.id)}">Unpair</button></span></div>`).join('')}
+    ${S.unread ? `<div class="notice">${esc(S.unread)}</div>` : ''}
+    ${S.listenError && S.peers.length ? `<div class="notice">The other computer can't reach this one: ${esc(S.listenError)} Earshot tries again every 30 seconds. This computer can still sync with the other one.</div>` : ''}
     ${S.pairing && S.pairing.until > Date.now() ? `<div class="srow"><span><b>Pairing code</b><small>On the other computer, open Settings → Sync and type this under Enter a code. It works once, for 10 minutes.</small></span>
         <span class="keyin"><code class="pcode">${esc(S.pairing.code)}</code><button data-s="cancel">Cancel</button></span></div>`
       : `<div class="srow"><span><b>Pair a computer</b><small>Shows a code to type on the other computer.</small></span><button data-s="pair">Show a pairing code</button></div>`}
     <div class="srow key"><span><b>Enter a code</b><small>The code the other computer shows under Pair a computer.</small></span>
       <span class="keyin"><input data-s="code" aria-label="Pairing code" placeholder="100.64.1.2 ABCD-EFGH-JKLM-NPQR" autocomplete="off" spellcheck="false"><button data-s="join" class="primary">Pair</button></span></div>
-    ${S.unread ? `<div class="srow"><span><small>${esc(S.unread)}</small></span></div>` : ''}
-    ${S.listenError ? `<div class="srow"><span><small>The other computer can't reach this one: ${esc(S.listenError)} This one can still sync with it.</small></span></div>` : ''}
     <p class="pnote" id="sync-msg" role="status">${esc(syncMsg)}</p>`;
   const say = (t) => { syncMsg = t; const n = root.querySelector('#sync-msg'); if (n) n.textContent = t; };
   const on = (a, f) => root.querySelectorAll(`[data-s="${a}"]`).forEach((b) => { if (b.tagName === 'BUTTON') b.onclick = f; });
@@ -3840,9 +3850,9 @@ addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === '
 
 // ------------------------------------------------------------ accounts (desktop app)
 function accountLine(a) {
-  const st = !a.open ? 'not open' : !a.signedIn ? 'sign in to Discord in its window'
-    : a.deafened ? 'deafened, nothing is being heard' : a.inCall ? `${esc(a.channel?.name || 'in a call')}${a.channel?.guildName ? ' · ' + esc(a.channel.guildName) : ''} · ${a.capturing ? 'transcribing' : 'standing by (another account transcribes it)'}`
-    : a.hint ? 'click Join Voice in its window' : 'free';
+  const st = !a.open ? 'Not open' : !a.signedIn ? 'Sign in to Discord in its window'
+    : a.deafened ? 'Deafened, nothing is being heard' : a.inCall ? `${esc(a.channel?.name || 'In a call')}${a.channel?.guildName ? ' · ' + esc(a.channel.guildName) : ''} · ${a.capturing ? 'transcribing' : 'standing by (another account transcribes it)'}`
+    : a.hint ? 'Click Join Voice in its window' : 'Free';
   const px = a.proxyMode === 'invalid' ? '<div class="ap bad">Proxy setting needs attention</div>'
     : a.proxy ? `<div class="ap">Proxy ${esc(a.proxy)}</div>` : '';
   return `<div class="acct${a.deafened ? ' bad' : ''}"><div class="an">${esc(a.label)}<span class="ar">${a.role === 'main' ? 'main' : 'listener'}</span></div>
@@ -4129,7 +4139,7 @@ async function openTranscribe() {
           <button class="flag fav${f.fav ? ' on' : ''}" data-c="${esc(c.id)}" data-key="fav" aria-pressed="${!!f.fav}" title="Favourite: sort ${esc(c.name)} to the top and try it first" aria-label="Favourite ${esc(c.name)}">${STAR_ICON}</button>
         </div>`;
       }).join('')}`; }).join('') || `<p>${(info.guilds || []).length ? 'No matches.' : 'No servers yet. Each account lists its servers a few seconds after it signs in.'}</p>`}</div>
-      <div class="pnote" id="tmsg"></div>
+      ${unsavedText() ? `<div class="notice" role="status">${esc(unsavedText())}</div>` : ''}<div class="pnote" id="tmsg" role="status"></div>
       <div class="btns"><button data-a="add">Add account</button><button data-a="close">Close</button></div>`;
     const inp = box.querySelector('#tq'); inp.oninput = () => { const v = inp.value; render(v); const i2 = box.querySelector('#tq'); i2.focus(); i2.setSelectionRange(v.length, v.length); };
     box.querySelector('[data-a="close"]').onclick = close;

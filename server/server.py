@@ -3079,6 +3079,7 @@ class PersonalityReader:
 
     _engine_lock = threading.Lock()
     _engine_ok: tuple | None = None
+    _engine_bad: tuple | None = None         # why it didn't load, the last time that was tried
 
     @classmethod
     def engine_here(cls) -> tuple[str | None, str]:
@@ -3092,7 +3093,17 @@ class PersonalityReader:
             res = cls._find_engine()
             if res[0]:
                 cls._engine_ok = res
+            cls._engine_bad = None if res[0] else res
             return res
+
+    @classmethod
+    def engine_installed(cls) -> tuple[str | None, str]:
+        """engine_here for a page that only asks: on the Mac, whether the library is there, without loading
+        it (2 to 12 s and about 90 MB). One that turned out not to load says so."""
+        import importlib.util, platform
+        if cls._engine_ok or cls._engine_bad or not (sys.platform == "darwin" and platform.machine() == "arm64"):
+            return cls._engine_ok or cls._engine_bad or cls.engine_here()
+        return ("mlx", "") if importlib.util.find_spec("mlx_vlm") else cls._find_engine()
 
     @staticmethod
     def _find_engine() -> tuple[str | None, str]:
@@ -3112,7 +3123,7 @@ class PersonalityReader:
         return None, "Needs an Apple Silicon Mac or an NVIDIA graphics card."
 
     def info(self) -> dict:
-        eng, why = self.engine_here()
+        eng, why = self.engine_installed()
         online = persona_engine() == "claude"
         return {"available": online or bool(eng), "engine": "claude" if online else eng, "model": CLAUDE_NAME if online else LLM_NAME,
                 "online": online, "claudeKey": bool(claude_key()),
@@ -4450,7 +4461,7 @@ class QAJudge:
         threading.Thread(target=self._worker, daemon=True).start()
 
     def available(self) -> bool:
-        return (current_settings().get("qaLinks", True) and self.reader.engine_here()[0] is not None
+        return (current_settings().get("qaLinks", True) and self.reader.engine_installed()[0] is not None
                 and time.time() >= self.off_until)
 
     def _path(self, day: str) -> Path:
@@ -6847,7 +6858,7 @@ async def main():
                 return respond({"error": "bad request"}, status=400)
             return respond(await asyncio.to_thread(qa_judge.request, days, t0, t1, unquote_plus(params.get("ch", "")), parse_parts(params.get("parts", ""))))
         if path == "/api/persona/info":
-            return respond(await asyncio.to_thread(persona.info))      # (the first time it loads a large library: calls go on meanwhile)
+            return respond(await asyncio.to_thread(persona.info))      # (on Windows it loads a large library the first time: calls go on meanwhile)
         if path == "/api/persona/start":
             if request.headers.get("X-CT") != "1":
                 return respond({"error": "forbidden"}, status=403)
@@ -6899,7 +6910,7 @@ async def main():
                 if why:
                     return respond({"error": why}, status=400)
             save_secret("anthropicKey", key or None)
-            return respond(await asyncio.to_thread(persona.info))      # (the first time it loads a large library: calls go on meanwhile)
+            return respond(await asyncio.to_thread(persona.info))      # (on Windows it loads a large library the first time: calls go on meanwhile)
         if path == "/api/persona":
             job = persona.jobs.get(params.get("id", ""))
             return respond(job or {"error": "unknown job"}, status=200 if job else 404)

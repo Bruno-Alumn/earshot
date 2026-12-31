@@ -243,7 +243,13 @@ async function restartServer() {
 // A small file that couldn't be written (a full disk) is tried again every 30 seconds: a
 // stop or a channel you unflagged must not be forgotten at the next start.
 const unsaved = new Set();
-const keepTrying = (save, ok) => { if (ok) unsaved.delete(save); else unsaved.add(save); return ok; };
+const keepTrying = (save, ok) => {
+  const n = unsaved.size; if (ok) unsaved.delete(save); else unsaved.add(save);
+  if (unsaved.size !== n) setTimeout(broadcast, 0);            // (the dashboard says so)
+  return ok;
+};
+const UNSAVED = { saveAccounts: 'your accounts', saveChannelFlags: 'the channels you flagged', saveAutoStops: 'where auto-join stopped', saveSettings: 'the app settings' };
+const unsavedNames = () => [...unsaved].map((save) => UNSAVED[save.name]);
 const saveAgain = () => { for (const save of [...unsaved]) try { save(); } catch {} };
 setInterval(saveAgain, 30000);
 const accountsFile = () => path.join(app.getPath('userData'), 'accounts.json');
@@ -451,7 +457,7 @@ function accountSummary(a) {
 const appState = () => {
   const m = mainAccount();
   return { discordOpen: !!winOf(m.id)?.isVisible(), paused, muted: !!m.muted, autoJoin: appSettings().autoJoin,
-    connected: accounts.some((a) => rt.get(a.id)?.wsOpen), accounts: accounts.map(accountSummary) };
+    connected: accounts.some((a) => rt.get(a.id)?.wsOpen), accounts: accounts.map(accountSummary), unsaved: unsavedNames() };
 };
 
 // App settings that persist (userData/settings.json).
@@ -1665,10 +1671,26 @@ function updateTray() {
   ]));
 }
 
+// Something the disk still refuses is lost on quitting (a channel you unflagged would be flagged again). Asks
+// until it is saved. No answer in a minute counts as yes: the computer may be shutting down.
+async function mayQuit() {
+  saveAgain();
+  while (unsaved.size && !HIDDEN) {
+    const { response } = await dialog.showMessageBox({ type: 'warning', buttons: ['Try again', 'Quit anyway', 'Keep Earshot open'], defaultId: 0, cancelId: 2, signal: AbortSignal.timeout(60000),
+      message: 'Your last changes aren\'t saved', detail: `Earshot can't save ${listed(unsavedNames())}. The disk may be full, or another program may be using the files. If you quit now, those changes are lost.` })
+      .catch(() => ({ response: 1 }));
+    if (response === 2) return false;
+    if (response === 1) break;
+    saveAgain();
+  }
+  return true;
+}
+const listed = (l) => (l.length < 2 ? l.join() : `${l.slice(0, -1).join(', ')} and ${l.at(-1)}`);
 async function quit() {
   if (quitting) return;
   quitting = true;
   try { noteKicksNow(); } catch {}
+  if (!(await mayQuit())) { quitting = false; return; }
   try { syncer?.stop(); } catch {}
   await stopServer({ quiet: true });
   try { noteKicksNow(); } catch {}      // (the calls go on until the windows close)

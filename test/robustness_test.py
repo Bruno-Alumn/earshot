@@ -817,6 +817,18 @@ clock = {"time": 5000.0, "monotonic": 100.0}; S.time = type("T", (), {k: staticm
 one = h29.takes(ME, w1), h29.takes(ME, w2); clock.update(time=4000.0, monotonic=103.0); two = h29.takes(ME, w2); S.time = time
 check(one == (True, False) and two, f"heard through one account at a time, and through the other 3 s later whatever the clock says ({one}, {two})")
 
+# ---- the dashboard only asks whether reads can be made here: the library isn't loaded for that
+import importlib.util
+R33 = S.PersonalityReader; keep33 = R33._engine_ok, R33._engine_bad, R33._find_engine, importlib.util.find_spec, sys.platform
+R33._engine_ok = R33._engine_bad = None; loads = []
+R33._find_engine = staticmethod(lambda: loads.append(1) or (None, "broken")); sys.platform = "darwin"; machine33, S_plat = __import__("platform").machine, __import__("platform"); S_plat.machine = lambda: "arm64"
+importlib.util.find_spec = lambda n: object()
+check(R33.engine_installed()[0] == "mlx" and not loads, "asking doesn't load it")
+check(R33.engine_here() == (None, "broken") and R33.engine_installed() == (None, "broken") and len(loads) == 1, "one that turned out not to load is said to be missing")
+R33._engine_bad = None; importlib.util.find_spec = lambda n: None
+check(R33.engine_installed()[0] is None, "not installed: the same answer as before")
+R33._engine_ok, R33._engine_bad, R33._find_engine, importlib.util.find_spec, sys.platform = keep33; S_plat.machine = machine33
+
 # ---- people/<name>.md: one pass over the days for everyone, and a file that is right isn't written again
 r30 = fresh({f"2026-10-{d:02d}": [{**rec(d * 100 + i, int(S.dt.datetime(2026, 10, d, 20, 0, i).timestamp() * 1000), f"line {i}"), "user": str(500000000000000000 + i % 40)} for i in range(40)] for d in range(1, 6)})
 h30 = S.Hub("m"); ids = [str(500000000000000000 + i) for i in range(40)]

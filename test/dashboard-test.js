@@ -19,11 +19,14 @@ function callsOf(recs, split = 0) {
     return { ...c, parts: [{ id, day: c.day, start: c.start, end: c.end, ch: c.ch }], lines: r.length, words: r.length * 2, total: r.length, people: ['Alice'] }; }).sort((a, b) => b.end - a.end);
 }
 let browser;
-async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/', plugins = [], layout = null }, fn) {
+async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/', plugins = [], layout = null, app = null }, fn) {
   const st = { recs, callsFail: false, refuse: false, dayDelay: 0, dayFail: false, searchFail: false, asked: [], reads: [], split, settings };
   const p = await browser.newPage({ viewport: { width: 1500, height: 900 } });
   const errors = []; p.on('pageerror', (e) => errors.push(e.message));
   if (layout) await p.addInitScript((l) => localStorage.setItem('ct-layout-share', l), JSON.stringify(layout));
+  // (as inside the app: what its window may ask for)
+  if (app) await p.addInitScript((a) => { const api = { onState: (f) => { window.__state = f; setTimeout(() => f(a.state), 30); } }; for (const k of Object.keys(a)) if (k !== 'state') api[k] = async () => a[k];
+    window.ctApp = new Proxy(api, { get: (t, k) => (k in t ? t[k] : async () => null) }); }, app);
   await p.addInitScript((at) => {
     const R = Date, off = at - R.now();
     window.Date = class extends R { constructor(...a) { a.length ? super(...a) : super(R.now() + off); } static now() { return R.now() + off; } };
@@ -489,6 +492,20 @@ const tests = [
     ok('then shows them', await h.until(() => document.querySelector('#view-settings .subnav') && !/Loading settings/.test(document.querySelector('#view-settings').textContent)));
     const cuts = (...r) => h.p.evaluate((r) => insFindings({ people: r.map((o, i) => ({ id: 'p' + i, name: 'P' + i, lines: 300, share: 30, overRate: o })), totals: {}, pairs: [], hours: Array(24).fill(0), rising: [] }).filter((x) => /cuts in most/.test(x)).length, r);
     ok('nobody "cuts in most" when all do it equally', await cuts(0, 0, 0) === 0 && await cuts(9, 4, 0) === 1);
+  }),
+  () => page('inside the app', { recs: base(), app: { state: { autoJoin: true, accounts: [], unsaved: ['the channels you flagged', 'the app settings'] }, channelFlags: {}, appSettings: { autoJoin: true },
+    accounts: { accounts: [{ id: 'main', label: 'harbor', signedIn: true, inCall: true, capturing: true, channel: { id: '1' } }], guilds: [{ id: '9', name: 'Stone Harbor', channels: [{ id: '1', name: 'General voice' }] }] },
+    sync: { name: 'Mac', port: 8767, listenError: 'Port 8767 is in use by another program.', peers: [{ id: 'b', name: 'PC', addrs: [], last: { okAt: noon - 90000, tryAt: noon - 90000, got: 12, sent: 3 } }] } } }, async (h) => {
+    await h.shows(2); await h.until(() => appState.unsaved);
+    const s = await h.p.evaluate(() => { const st = { ext: { connected: true, discordTab: true }, accounts: [], modelReady: true }, a = statusSummary(st); window.__state({ unsaved: [] }); const b = statusSummary(st); window.__state({ unsaved: ['the channels you flagged'] }); return [a, b, statusSummary(st)]; });
+    ok('changes the disk refused are said, by name', s[0][1] === 'Changes not saved' && /save the channels you flagged and the app settings\./.test(s[0][2]) && s[1][1] === 'Not in a call' && /save the channels you flagged\./.test(s[2][2]), s);
+    await h.p.setViewportSize({ width: 390, height: 800 }); await h.p.evaluate(() => openTranscribe()); await h.until(() => document.querySelector('.tr .tc em'));
+    const c = await h.p.evaluate(() => { const n = document.querySelector('.tr .tc:has(em) > span'); return [n.scrollWidth <= n.clientWidth, document.querySelector('.modal .notice')?.textContent || '']; });
+    ok('on a phone a channel in use keeps its whole name, and the dialog says the flags aren\'t saved', c[0] && /can't save the channels you flagged/.test(c[1]), c);
+    await h.p.keyboard.press('Escape'); await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('#sync-box [data-s="now"]'));
+    const y = await h.p.evaluate(() => { const row = document.querySelector('#sync-box .srow:has([data-s="now"])'), t = document.createRange(); t.selectNodeContents(row.querySelector('small')); const a = t.getBoundingClientRect(), b = row.querySelector('.keyin').getBoundingClientRect();
+      return [a.bottom <= b.top || a.right <= b.left, document.querySelector('#sync-box .notice')?.textContent || '']; });
+    ok('the sync status isn\'t under its buttons, and a taken port is said', y[0] && /tries again every 30 seconds/.test(y[1]), y);
   }),
   () => page('a plugin that never finishes starting', { recs: base(), plugins: [{ id: 'stuck', name: 'Stuck', enabled: true, main: 'main.js', js: 'export default () => new Promise(() => {});' }, { id: 'fine', name: 'Fine', enabled: true, main: 'main.js', js: 'export default () => { window.__fine = true; };' }] }, async (h) => {
     ok('doesn\'t hold up the next one', await h.p.waitForFunction(() => window.__fine, null, { timeout: 14000 }).then(() => true, () => false));
