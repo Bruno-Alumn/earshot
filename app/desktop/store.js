@@ -13,13 +13,14 @@ const held = new Set();             // files that couldn't be opened, see readJs
 // Returns whether it was saved, copy included. The copy (.bak) holds the same as the file, never
 // older data (a removed account's saved sign-in must not live on in it, nor a call you left).
 // A file that couldn't be opened is read again first: join(what is in it) returns what to save.
-// Without a join, or when that returns nothing, it stays as it is.
+// Without a join, or when that returns nothing, it stays as it is. join(null): it opened, but makes no sense
+// (the copy isn't used then: it can be older).
 function writeJson(file, data, { mode, indent, join, valid = isObject } = {}) {
   if (held.has(file)) {
     if (!join) return false;
     const got = readJson(file, valid);
     if (held.has(file)) return false;
-    if (got.data) data = join(got.data);
+    if (got.state !== 'missing') data = join(got.state === 'ok' ? got.data : null);
     if (!data) { held.add(file); return false; }
   }
   try {

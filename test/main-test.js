@@ -81,7 +81,7 @@ function ipc({ here = CH } = {}) {
   const r = { capturing: true, status: null, lastIn: null };
   const c = { ...require('../app/desktop/autojoin'), ...require('../app/desktop/store'), ipcMain: { on: (n, f) => { on[n] = f; } }, accountOfSender: () => a, R: () => r, winOf: () => null, paused: false,
     writeJson: (_f, d) => { saved.push(d); return true; }, namesFile: () => 'names.json', loadNames: () => ({}), saveAccounts: () => true, sendTo: (_a, m) => sent.push(m), inCallOf: (s) => !!s?.channel,
-    broadcast() {}, buildMenu() {}, hello() {}, clearJoinHint() {}, nameOf: () => 'L', setTimeout: () => 0, Date, Buffer, ArrayBuffer, console: { log() {} }, noteKick: () => { kicks.push(r.lastIn.channelId); } };
+    broadcast() {}, buildMenu() {}, hello() {}, clearJoinHint() {}, nameOf: () => 'L', setTimeout: () => 0, Date, Buffer, ArrayBuffer, console: { log() {} }, inVoiceWhileWaiting() {}, noteKick: () => { kicks.push(r.lastIn.channelId); } };
   vm.createContext(c); vm.runInContext(cut("ipcMain.on('ct:hello'", 'setInterval(() => { for (const a of accounts) winOf'), c);
   return { on, sent, saved, a, r, kicks };
 }
@@ -157,7 +157,7 @@ function windowsUpdate() {
   fs.rmSync(root, { recursive: true, force: true });
 }
 async function updating() {
-  const noted = [], did = [], c = { updating: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
+  const noted = [], did = [], c = { updating: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
   vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.state = () => updating;', c);
   await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
   // no internet: the server's new parts can't be downloaded
@@ -187,9 +187,9 @@ async function updating() {
   ok('an update that fails says so, and Start works again', !did.includes('exit') && c.state() === false && /didn't finish/.test(c.said?.[0]) && c.said[1].offerStart, [did, c.said]);
 }
 async function closing() {
-  const did = [], c = { quitting: false, setTimeout() {}, console, noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
+  const did = [], c = { quitting: false, setTimeout() {}, console, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
   vm.createContext(c); vm.runInContext(cut('async function quit()', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c); await c.go();
-  ok('quitting saves kicks before the server stops, and ones from while it did', did.join() === 'kicks,stop,kicks,quit', did);
+  ok('quitting saves kicks before the server stops, and ones from while it did, and then what is still unsaved', did.join() === 'kicks,stop,kicks,saved,quit', did);
 }
 // A proxy that refuses the login: not asked again with the same one, and the page waits longer each time.
 function refusedLogin() {
@@ -219,7 +219,7 @@ async function fullDisk() {
     writeJson: (f, d) => { if (full) return false; files[path.basename(f)] = JSON.parse(JSON.stringify(d)); return true; }, readJson: (f) => ({ data: files[path.basename(f)] || null }),
     rt: new Map([['l1', { autoStop: { [G]: {} } }]]), accounts: [{ id: 'l1' }], broadcast() {}, safeStorage: { isEncryptionAvailable: () => false }, accountsFile: () => 'accounts.json' };
   files['settings.json'] = { autoJoin: true };
-  vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('let stopsUnread', 'const R = ') .replace(/^/, "const accountsLost = false, autoStopsFile = () => 'stops.json';\n") + cut('const APP_DEFAULTS', '// Sound on/off for you') + '\nthis.set = setAppSetting; this.get = appSettings;', c);
+  vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('let stopsUnread', 'const R = ') .replace(/^/, "const accountsLost = false, accountsCopy = null, autoStopsFile = () => 'stops.json';\n") + cut('const APP_DEFAULTS', '// Sound on/off for you') + '\nthis.set = setAppSetting; this.get = appSettings;', c);
   c.set('autoJoin', false);
   ok('turning Auto off works with a full disk', c.get().autoJoin === false && files['settings.json'].autoJoin === true, c.get());
   full = false; later();
@@ -302,7 +302,7 @@ function stops() {
     const rt = new Map(), settings = { autoJoin: true };
     const c = { ...require('../app/desktop/store'), fs, path, console: { log() {} }, app: { getPath: () => dir }, accounts: [{ id: 'l1' }], rt, R: (id) => rt.get(id) || rt.set(id, {}).get(id),
       appSettings: () => settings, setAppSetting: (k, v) => { settings[k] = v; } };
-    vm.createContext(c); vm.runInContext('const accountsLost = false, keepTrying = () => {}, saveAutoStops = () => {};' + cut('const autoStopsFile', 'function allStops') + '\nloadAutoStops();', c);
+    vm.createContext(c); vm.runInContext('const accountsLost = false, keepTrying = () => {}, saveAutoStops = () => {}, accountsCopy = null;' + cut('const autoStopsFile', 'function allStops') + '\nloadAutoStops();', c);
     return { settings, stop: rt.get('l1')?.autoStop };
   };
   ok('a stop is remembered', !!load(JSON.stringify({ l1: { [G]: { guildId: G } } })).stop[G]);
@@ -316,11 +316,11 @@ function heldFiles() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'held-')), at = (n) => path.join(dir, n + '.json'), put = (n, d) => fs.writeFileSync(at(n), JSON.stringify(d)), get = (n) => JSON.parse(real(at(n), 'utf8'));
   let ok20; const real = fs.readFileSync, busy = new Set(), stop = (g) => ({ [g]: { guildId: g, guildName: '', channelName: '' } }), G2 = '900000000000000002', G3 = '900000000000000003';
   fs.readFileSync = (f, ...a) => { if (busy.has(f)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real(f, ...a); };
-  const start = (lost = false) => {
-    let again; const rt = new Map(), watched = [], c = { ...require('../app/desktop/store'), path, console: { log() {} }, app: { getPath: () => dir, setLoginItemSettings() {} }, accounts: [{ id: 'main' }, ...(lost ? [] : [{ id: 'l1' }])], accountsLost: lost, rt,
+  const start = (lost = false, copy = null) => {
+    let again; const rt = new Map(), watched = [], c = { ...require('../app/desktop/store'), path, console: { log() {} }, app: { getPath: () => dir, setLoginItemSettings() {} }, accounts: [{ id: 'main' }, ...(lost || copy ? [] : [{ id: 'l1' }])], accountsLost: lost, accountsCopy: copy, rt,
       R: (id) => rt.get(id) || rt.set(id, {}).get(id), setInterval: (f) => { again = f; }, setTimeout() {}, broadcast() {}, sendWatchList: (a) => watched.push(a.id), TEST: true, IS_WIN: false, process };
     vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('let channelFlags = {}', 'const R = ') + cut('const APP_DEFAULTS', '// Sound on/off for you')
-      + '\nloadChannelFlags(); loadAutoStops(); this.flags = () => channelFlags; this.flag = setChannelFlag; this.saveStops = saveAutoStops; this.get = appSettings; this.set = setAppSetting;', c);
+      + '\nloadChannelFlags(); loadAutoStops(); this.flags = () => channelFlags; this.flag = setChannelFlag; this.saveStops = saveAutoStops; this.get = appSettings; this.set = setAppSetting; this.inVoice = inVoiceWhileWaiting;', c);
     return { c, rt, watched, again: () => again() };
   };
   try {
@@ -348,6 +348,19 @@ function heldFiles() {
     x = start(); ok('and the next start knows all of it', !!x.rt.get('l1').autoStop[G3] && !!x.rt.get('main').autoStop[G] && !x.c.flags()[OTHER]);
     x = start(true); x.rt.get('main').autoStop = stop(G3); x.c.saveStops();
     ok('the accounts couldn\'t be read: their stops are not forgotten', !!get('autojoin-stops').l1[G3] && !!get('autojoin-stops').main[G3], get('autojoin-stops'));
+    const all = () => { busy.clear(); for (const [n, d] of [['settings', { autoJoin: true }], ['channels', { [CH]: { auto: true, fav: false } }], ['autojoin-stops', { l1: stop(G) }]]) { put(n, d); fs.rmSync(at(n) + '.bak', { force: true }); } };
+    all(); x = start(); x.c.set('autoJoin', false); busy.add(at('settings'));
+    ok('Auto turned off, and the file is held right after it was saved: it stays off', !x.c.get().autoJoin);
+    all(); busy.add(at('autojoin-stops')); x = start(); x.c.inVoice(); busy.clear(); x.again();
+    ok('in a call while Auto waits: it doesn\'t go on by itself (a kick may have been missed)', !x.c.get().autoJoin && get('settings').autoJoin === false && !!get('autojoin-stops').l1[G]);
+    all(); busy.add(at('settings')); x = start(); x.c.inVoice(); busy.clear(); x.again(); ok('the same while the settings are held', !x.c.get().autoJoin && get('settings').autoJoin === false);
+    all(); x = start(); x.c.inVoice(); ok('otherwise a call changes nothing', x.c.get().autoJoin);
+    all(); fs.writeFileSync(at('autojoin-stops'), '{"l1'); busy.add(at('settings')); x = start(); x.again();
+    ok('a damaged list is not replaced before "Auto is off" is saved', real(at('autojoin-stops'), 'utf8') === '{"l1'); busy.clear(); x.again(); x.again();
+    ok('and is after that', get('settings').autoJoin === false && JSON.stringify(get('autojoin-stops')) === '{}');
+    all(); x = start(false, '[]'); x.c.saveStops(); ok('an account missing from an older copy of the list keeps its stop', !!get('autojoin-stops').l1[G]);
+    all(); fs.writeFileSync(at('channels') + '.bak', JSON.stringify({ [OTHER]: { auto: true, fav: false } })); busy.add(at('channels')); x = start(); busy.clear(); fs.writeFileSync(at('channels'), '{"70'); x.again();
+    ok('held, then cut off: no channel is flagged from the older copy', !Object.keys(x.c.flags()).length, x.c.flags());
   } finally { fs.readFileSync = real; fs.rmSync(dir, { recursive: true, force: true }); }
 }
 function heldAccounts() {

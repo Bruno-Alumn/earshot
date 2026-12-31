@@ -244,7 +244,8 @@ async function restartServer() {
 // stop or a channel you unflagged must not be forgotten at the next start.
 const unsaved = new Set();
 const keepTrying = (save, ok) => { if (ok) unsaved.delete(save); else unsaved.add(save); return ok; };
-setInterval(() => { for (const save of [...unsaved]) save(); }, 30000);
+const saveAgain = () => { for (const save of [...unsaved]) try { save(); } catch {} };
+setInterval(saveAgain, 30000);
 const accountsFile = () => path.join(app.getPath('userData'), 'accounts.json');
 let accountsLost = false;          // accounts.json couldn't be read at start (a copy is kept as accounts.json.damaged)
 let accountsHeld = false;          // it couldn't be opened at start, and what is in it is needed: nothing is saved until the next start
@@ -314,7 +315,7 @@ function loadChannelFlags() {
 }
 const flagsSet = new Set();        // channels you flagged or unflagged since the start: that counts, not the file
 function takeFlags(saved) {
-  for (const [id, f] of Object.entries(saved)) if (f && (f.auto || f.fav) && !flagsSet.has(id)) channelFlags[id] = { auto: !!f.auto, fav: !!f.fav };
+  for (const [id, f] of Object.entries(saved || {})) if (f && (f.auto || f.fav) && !flagsSet.has(id)) channelFlags[id] = { auto: !!f.auto, fav: !!f.fav };
   return channelFlags;
 }
 function saveChannelFlags() {
@@ -345,7 +346,9 @@ function loadAutoStops() {
   if (got.state === 'damaged') stopsLost();
 }
 let stopsUnread = false;           // another program holds the list (its copy could miss a kick): Auto is off until it opens
+let stopsGone = false;             // nothing in the list makes sense: it is replaced once "Auto is off" is saved, not before
 function stopsLost() {
+  stopsGone = true;
   console.log("auto-join: the list of where it stopped can't be read, so Auto is turned off");
   setAppSetting('autoJoin', false);            // else accounts could go back where they were taken out
 }
@@ -355,7 +358,7 @@ function takeStops(saved) {
     if (!isObject(s)) continue;
     const stops = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, isObject(v) ? v : { guildName: '', channelName: '' }]));   // (a stop with its details lost is still a stop)
     if (accounts.some((a) => a.id === id)) R(id).autoStop = { ...stops, ...R(id).autoStop };
-    else if (accountsLost) stopsElsewhere[id] = stops;
+    else if (accountsLost || accountsCopy) stopsElsewhere[id] = stops;
   }
 }
 function allStops() {
@@ -364,10 +367,15 @@ function allStops() {
   return out;
 }
 function saveAutoStops() {
-  let read = false;
-  const ok = writeJson(autoStopsFile(), allStops(), { join: (saved) => { takeStops(saved); read = true; return allStops(); } });
+  if (stopsGone && settingsWaiting) { keepTrying(saveAutoStops, false); return; }
+  let read = false, bad = false;
+  const ok = writeJson(autoStopsFile(), allStops(), { join: (saved) => {
+    if (saved) { takeStops(saved); read = true; } else if (!stopsGone) { bad = true; return null; }
+    return allStops();
+  } });
   keepTrying(saveAutoStops, ok);
-  if (!stopsUnread || !(ok || read)) return;
+  if (ok) stopsGone = false;
+  if (!stopsUnread || !(ok || read || bad)) return;
   stopsUnread = false; setTimeout(broadcast, 0);
   if (!read) stopsLost();                      // (it opened, but there was nothing in it to read)
 
@@ -450,15 +458,18 @@ const APP_DEFAULTS = { openAtLogin: false, showCallWindowOnStart: true, autoJoin
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 let settingsWaiting = null;            // what you changed, but the disk refused: used as it is, and saved again later
 let settingsSeen = null;               // as last read: used while another program holds the file
+let settingsUnread = true;             // not read at all yet: whether Auto is on isn't known
 function loadSettings() {
   const got = readJson(settingsFile(), isObject);
   if (!got.locked) settingsSeen = got.data || {};
+  settingsUnread = !settingsSeen;
   // (at the start there is only the copy, and that can be from before you turned Auto off)
   return { ...(got.locked ? settingsSeen || { ...got.data, autoJoin: false } : settingsSeen), ...settingsWaiting };
 }
 function saveSettings() {
-  const ok = writeJson(settingsFile(), loadSettings(), { join: (saved) => ({ ...saved, ...settingsWaiting }) });
-  if (ok) settingsWaiting = null;
+  let s = loadSettings();
+  const ok = writeJson(settingsFile(), s, { join: (saved) => (s = { ...(saved || settingsSeen), ...settingsWaiting }) });
+  if (ok) { settingsSeen = s; settingsWaiting = null; settingsUnread = false; }
   return keepTrying(saveSettings, ok);
 }
 function appSettings() { const s = loadSettings(); return Object.fromEntries(Object.entries(APP_DEFAULTS).map(([k, v]) => [k, k === 'autoJoin' && stopsUnread ? false : k in s ? !!s[k] : v])); }
@@ -471,6 +482,14 @@ function setAppSetting(key, value) {
     app.setLoginItemSettings(IS_WIN ? { openAtLogin: !!value, path: process.execPath, args: [__dirname] } : { openAtLogin: !!value });
   }
   return appSettings();
+}
+
+// An account is in a call while Auto waits for a file that is held: a kick now couldn't be told from
+// before, so Auto doesn't go on by itself afterwards. You turn it on again.
+function inVoiceWhileWaiting() {
+  if (!stopsUnread && !settingsUnread || settingsWaiting?.autoJoin === false) return;
+  const on = loadSettings().autoJoin;
+  if (settingsUnread || (stopsUnread && on)) { console.log('auto-join: an account is in a call while Earshot\'s files are held, so Auto is turned off'); setAppSetting('autoJoin', false); }
 }
 
 // Sound on/off for you, per account. The hook reads each person's audio before
@@ -566,6 +585,7 @@ ipcMain.on('ct:hook-status', (e, s) => {
   // often, and not while paused): a kick right after joining must still read as one.
   const here = s.me ? connectedChannelId(s) : null;
   if (here) {
+    inVoiceWhileWaiting();
     const gid = guildOf(a.directory || [], here)?.guildId || (s.channel?.id === here ? s.channel.guild : null) || (r.lastIn?.channelId === here ? r.lastIn.guildId : null) || null;
     // Taken out of one channel and in another before auto-join's next check: the first still counts.
     if (r.lastIn?.outAt && r.lastIn.channelId !== here) noteKick(a);
@@ -1568,6 +1588,7 @@ async function installUpdate({ rebuild, deps, appDeps }) {
     app.relaunch();
   }
   try { noteKicksNow(); } catch {}      // (no checks ran while the server was stopped)
+  saveAgain();
   quitting = true;
   app.exit(0);
 }
@@ -1649,6 +1670,7 @@ async function quit() {
   try { syncer?.stop(); } catch {}
   await stopServer({ quiet: true });
   try { noteKicksNow(); } catch {}      // (the calls go on until the windows close)
+  saveAgain();                          // (there may be room on the disk by now)
   app.quit();
   setTimeout(() => { console.log('quit: something kept a window open; ending anyway'); app.exit(0); }, 10000);      // (everything is saved by now)
 }
