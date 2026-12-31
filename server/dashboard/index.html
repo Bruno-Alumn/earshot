@@ -723,6 +723,7 @@ body.editing .card.dragging { opacity: .4; }
 body.editing .card.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
 .pctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px dashed var(--border); background: color-mix(in srgb, var(--accent) 7%, var(--surface-1)); font-size: 11.5px; }
 .pctl .grip { flex: 1 0 auto; max-width: 100%; font-weight: 600; color: var(--text-secondary); margin-right: auto; cursor: grab; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pctl .tools { display: flex; align-items: center; gap: 6px; }          /* together under the name where they don't fit beside it */
 .pctl .moves { display: flex; gap: 2px; }
 .pctl button:disabled { opacity: .35; cursor: default; }
 .pctl select, .pctl button { font: inherit; font-size: 11.5px; height: 22px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); cursor: pointer; }
@@ -3434,9 +3435,9 @@ function decorateLayout() {
     const can = { up: at > 0, down: at < near.length - 1, left: ci > 0, right: ci < curLayout.cols.length - 1 };
     const ctl = document.createElement('div'); ctl.className = 'pctl';
     ctl.innerHTML = `<span class="grip" title="Drag to move">⠿ ${esc(pn.title || id)}</span>
-      <span class="moves">${[['up', '↑', 'up'], ['down', '↓', 'down'], ['left', '←', 'to the column on the left'], ['right', '→', 'to the column on the right']].map(([to, t, where]) => `<button data-p="${to}" title="Move ${where}" aria-label="Move ${name} ${where}" ${can[to] ? '' : 'disabled'}>${t}</button>`).join('')}</span>
+      <span class="tools"><span class="moves">${[['up', '↑', 'up'], ['down', '↓', 'down'], ['left', '←', 'to the column on the left'], ['right', '→', 'to the column on the right']].map(([to, t, where]) => `<button data-p="${to}" title="Move ${where}" aria-label="Move ${name} ${where}" ${can[to] ? '' : 'disabled'}>${t}</button>`).join('')}</span>
       <select data-p="height" title="Height" aria-label="Height of ${esc(pn.title || id)}">${[[0, 'Fit content'], [1, 'Fill: small'], [2, 'Fill: medium'], [3, 'Fill: large']].map(([v, t]) => `<option value="${v}" ${v === (pp.grow || 0) ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      <button data-p="hide" title="Hide this panel" aria-label="Hide ${esc(pn.title || id)}">Hide</button>`;
+      <button data-p="hide" title="Hide this panel" aria-label="Hide ${esc(pn.title || id)}">Hide</button></span>`;
     for (const b of ctl.querySelectorAll('.moves button')) b.onclick = () => changeLayout((L) => movePanel(L, id, b.dataset.p));
     ctl.querySelector('[data-p="height"]').onchange = (e) => changeLayout((L) => { L.cols.flatMap((c) => c.panels).find((p) => p.id === id).grow = +e.target.value; });
     ctl.querySelector('[data-p="hide"]').onclick = () => changeLayout(() => removePanel(id));

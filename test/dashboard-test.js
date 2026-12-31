@@ -128,6 +128,7 @@ const tests = [
     ok('Compact: the counters\' names are whole', !(await cut('.kpi .label')).length && await h.p.evaluate(() => document.querySelector('.kpi .label').offsetWidth > 40), await cut('.kpi .label'));
     await h.p.evaluate(() => setCompact(false)); await h.p.click('#customize'); await h.w(200);
     ok('Edit layout: so are the panels\' names and what to do', !(await cut('.pctl .grip, .lb-hint')).length && await h.p.isVisible('.lb-hint'), await cut('.pctl .grip, .lb-hint'));
+    ok('and a panel\'s buttons stay in one row', await h.p.evaluate(() => [...document.querySelectorAll('.pctl .tools')].every((x) => x.offsetHeight < 32)));
     await h.p.click('#layout-bar [data-l="done"]'); await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('#view-settings .mstat'));
     await h.send({ type: 'state', now: noon, people: [], accounts: [], ext: {}, res: {}, model: 'm', modelReady: true, voiceDetection: 'ready' }); await h.w(300);
     ok('nothing about voice detection while it works', !/Voice detection/.test(await h.p.textContent('#set-models')));
