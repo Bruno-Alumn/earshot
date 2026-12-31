@@ -2074,9 +2074,10 @@ let inApp = !!desk || !!window.webkit?.messageHandlers?.app || !!window.pywebvie
 addEventListener('pywebviewready', () => { inApp = true; refreshPop?.(); });
 const appCmd = (action) => desk ? desk.server(action) : window.pywebview?.api ? window.pywebview.api.server(action) : window.webkit.messageHandlers.app.postMessage({ action });
 let appState = {};
+let restarting = null;     // "Restart now" was pressed: how many restarts hadn't happened by then (the app counts them)
 desk?.onState((s) => { appState = s || {}; renderState?.(); refreshPop?.(); renderMute?.(); renderAuto?.();
   const n = $('#tunsaved'), t = unsavedText(); if (n && n.textContent !== t) { n.textContent = t; n.hidden = !t; }       // (the Channels dialog, if it is open)
-  if ($('#b-restart')?.textContent === 'Restarting…') renderBanner();          // (you kept Earshot open instead)
+  if (restarting !== null && appState.stayed !== restarting) { restarting = null; renderBanner(); }       // (you kept Earshot open instead)
 });
 // Save a file: native Save dialog in the apps, a download in a browser.
 function saveFile(name, content, mime = 'text/plain') {
@@ -2110,7 +2111,7 @@ function liveCalls(st) {
   return [...m.values()];
 }
 const unsavedText = () => { const l = appState.unsaved || [];
-  return l.length ? `Earshot can't save ${l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0]}. The disk may be full, or another program may be using the files. It tries again every 30 seconds. If you quit before that, changes you made to them are lost.` : ''; };
+  return l.length ? `Earshot can't save ${l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0]}. The disk may be full, or another program may be blocking it. It tries again every 30 seconds. If you quit before that, the unsaved changes are lost.` : ''; };
 // The status button: the worst problem if there is one, else what Earshot is listening to.
 // Returns [level, label, what to do about it].
 function statusSummary(st) {
@@ -2477,12 +2478,15 @@ function renderBanner() {
   const applied = upd?.applied;
   if (applied?.ok) {
     b.innerHTML = `<span>✓ Updated to <b>v${esc(applied.version)}</b>.</span><span class="notes">${inApp ? 'Restart the app to finish.' : 'Restart the app (or the server) to finish.'}</span>
-      ${inApp ? '<button id="b-restart">Restart now</button>' : ''}`;
+      ${inApp ? `<button id="b-restart">${restarting === null ? 'Restart now' : 'Restarting…'}</button>` : ''}`;
     b.style.display = 'flex';
     $('#b-restart') && ($('#b-restart').onclick = async () => {
+      if (restarting !== null) return;
       const n = (liveState?.accounts || []).filter((a) => a.inCall).length || (liveState?.ext?.inCall ? 1 : 0);
       if (n && !(await confirmBox('Restart now?', `Restarting reloads Discord, which drops ${n === 1 ? 'the call you are in' : 'all ' + n + ' calls you are in'}.`, 'You can also restart later, after the call.', 'Restart now'))) return;
-      $('#b-restart').textContent = 'Restarting…'; appRelaunch(applied);
+      if (desk) restarting = appState.stayed ?? -1;           // (an app from before the count: until it next says anything)
+      if ($('#b-restart')) $('#b-restart').textContent = 'Restarting…';
+      appRelaunch(applied);
     });
     return;
   }

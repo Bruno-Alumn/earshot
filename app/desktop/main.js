@@ -251,7 +251,8 @@ const keepTrying = (save, ok) => {
 const UNSAVED = { saveAccounts: 'your accounts', saveChannelFlags: 'the channels you flagged', saveAutoStops: 'where auto-join stopped', saveSettings: 'the app settings' };
 const accountsWait = () => accountsHeld && unsaved.has(saveAccounts);      // only opening Earshot again helps, so it isn't one of these
 const unsavedNames = () => [...unsaved].filter((save) => save !== saveAccounts || !accountsHeld).map((save) => UNSAVED[save.name]);
-const saveAgain = () => { for (const save of [...unsaved]) try { save(); } catch {} };
+// (the settings first: where auto-join stopped waits for "Auto is off" to be saved)
+const saveAgain = () => { for (const save of [...unsaved].sort((a, b) => (b === saveSettings) - (a === saveSettings))) try { save(); } catch {} };
 setInterval(saveAgain, 30000);
 const accountsFile = () => path.join(app.getPath('userData'), 'accounts.json');
 let accountsLost = false;          // accounts.json couldn't be read at start (a copy is kept as accounts.json.damaged)
@@ -458,7 +459,7 @@ function accountSummary(a) {
 const appState = () => {
   const m = mainAccount();
   return { discordOpen: !!winOf(m.id)?.isVisible(), paused, muted: !!m.muted, autoJoin: appSettings().autoJoin,
-    connected: accounts.some((a) => rt.get(a.id)?.wsOpen), accounts: accounts.map(accountSummary), unsaved: unsavedNames(), reopen: accountsWait() };
+    connected: accounts.some((a) => rt.get(a.id)?.wsOpen), accounts: accounts.map(accountSummary), unsaved: unsavedNames(), reopen: accountsWait(), stayed };
 };
 
 // App settings that persist (userData/settings.json).
@@ -1512,9 +1513,11 @@ function showMain() { if (!opened || quitting) return; if (!dash || dash.isDestr
 // ----------------------------------------------------------------- update relaunch
 async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps = false }) {
   if (updating) return;
+  const stay = () => { stayed++; broadcast(); };                    // (the button can be pressed again)
+  if (asking) return stay();                                        // (the open question counts, and so does a quit since)
   quitAsked = false;
   const yes = await mayQuit('Restart'), leave = quitAsked;
-  if (!yes || updating || quitting) { broadcast(); return; }        // (the button can be pressed again)
+  if (!yes || updating || quitting) return stay();
   if (leave) { agreed = true; quit(); return; }                     // you quit while it asked: the update is finished at the next start
   updating = true;
   noServer();
@@ -1680,6 +1683,7 @@ function updateTray() {
 // until it is saved. No answer in a minute counts as yes: the computer may be shutting down. Everything goes on
 // while it asks (`quitting` isn't set yet), so Keep Earshot open leaves nothing undone.
 let asking = false;
+let stayed = 0;                     // restarts asked for that didn't happen: the dashboard's button waits for this
 async function mayQuit(word = 'Quit') {
   saveAgain();
   if (HIDDEN) return true;
@@ -1692,7 +1696,7 @@ async function mayQuit(word = 'Quit') {
       if (dash.isMinimized()) dash.restore();
       let late = false; const end = new AbortController(), timer = setTimeout(() => { late = true; end.abort(); }, 60000);
       const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Try again', `${word} anyway`, 'Keep Earshot open'], defaultId: 0, cancelId: 2, signal: end.signal,
-        message: 'Your last changes aren\'t saved', detail: `Earshot can't save ${listed(unsavedNames())}. The disk may be full, or another program may be using the files. If you ${word.toLowerCase()} now, changes you made to them are lost.` })
+        message: 'Your last changes aren\'t saved', detail: `Earshot can't save ${listed(unsavedNames())}. The disk may be full, or another program may be blocking it. If you ${word.toLowerCase()} now, the unsaved changes are lost.` })
         .catch(() => ({ response: 1 })).finally(() => clearTimeout(timer));
       if (late || response === 1) return true;       // (an ended question reads as cancelled)
       if (response === 2) return false;

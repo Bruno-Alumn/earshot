@@ -504,6 +504,14 @@ const tests = [
     ok('on a phone a channel in use keeps its whole name, and the dialog says the flags aren\'t saved', c[0] && /can't save the channels you flagged/.test(c[1]), c);
     ok('and that goes away once they are', await h.p.evaluate(() => { window.__state({ unsaved: [] }); return document.querySelector('.modal .notice').hidden; }));
     ok('accounts that can\'t be saved until a restart: it says to open Earshot again', /Quit Earshot and open it again/.test(await h.p.evaluate(() => { window.__state({ unsaved: [], reopen: true }); return statusSummary({ ext: { connected: true, discordTab: true }, accounts: [], modelReady: true })[2]; })));
+    // "Restart now" while the app asks about unsaved changes
+    const b = await h.p.evaluate(async () => { const t = () => document.querySelector('#b-restart').textContent, out = [], calls = []; desk.relaunch = () => calls.push(1);
+      liveState = null; upd = { applied: { ok: true, version: '9.9.9' } }; window.__state({ unsaved: [], stayed: 0 }); renderBanner(); out.push(t());
+      const press = async () => { document.querySelector('#b-restart').click(); await new Promise((r) => setTimeout(r, 20)); };
+      await press(); window.__state({ unsaved: ['the app settings'], stayed: 0 }); renderBanner(); out.push(t()); await press(); out.push(calls.length);
+      window.__state({ unsaved: [], stayed: 1 }); out.push(t()); await press(); out.push(t(), calls.length);
+      window.__state({ unsaved: [] }); await press(); window.__state({ unsaved: [] }); out.push(t()); upd = null; renderBanner(); return out; });
+    ok('"Restarting…" stays until the app says it didn\'t restart, and is pressed once', b.join() === 'Restart now,Restarting…,1,Restart now,Restarting…,2,Restart now', b);
     await h.p.keyboard.press('Escape'); await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('#sync-box [data-s="now"]'));
     const y = await h.p.evaluate(() => { const row = document.querySelector('#sync-box .srow:has([data-s="now"])'), t = document.createRange(); t.selectNodeContents(row.querySelector('small')); const a = t.getBoundingClientRect(), b = row.querySelector('.keyin').getBoundingClientRect();
       return [a.bottom <= b.top || a.right <= b.left, document.querySelector('#sync-box .notice')?.textContent || '']; });

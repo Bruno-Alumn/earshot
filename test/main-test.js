@@ -157,7 +157,7 @@ function windowsUpdate() {
   fs.rmSync(root, { recursive: true, force: true });
 }
 async function updating() {
-  const noted = [], did = [], c = { updating: false, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
+  const noted = [], did = [], c = { updating: false, mayQuit: async () => true, asking: false, stayed: 0, agreed: false, quitAsked: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
   vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.state = () => updating;', c);
   await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
   // no internet: the server's new parts can't be downloaded
@@ -198,8 +198,8 @@ async function unsavedQuit() {
         return a === 'wait' ? new Promise((r) => o.signal.addEventListener('abort', () => r({ response: o.cancelId }))) : Promise.resolve({ response: a }); } } };
     vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('let asking = false', '// ----------------------------------------------------------------- lifecycle') + cut("app.on('before-quit'", "app.on('web-contents-created'") + cut('async function relaunchAfterUpdate', 'const updateFile')
       + '\nfunction saveChannelFlags() { keepTrying(saveChannelFlags, this.fits()); } function saveSettings() { keepTrying(saveSettings, this.fits()); } function saveAccounts() { keepTrying(saveAccounts, false); }'
-      + '\nthis.go = quit; this.update = () => relaunchAfterUpdate({}); this.names = unsavedNames; this.wait = accountsWait; this.start = () => { saveChannelFlags(); saveSettings(); }; this.accts = saveAccounts;', c);
-    c.fits = () => !full; if (held) c.accts(); else c.start(); await sleep(5); const names = [...c.names()], reopen = c.wait(); await c[then](); return { asked, did, names, reopen, quitting: c.quitting, on, update: () => c.update() };
+      + '\nthis.go = quit; this.update = () => relaunchAfterUpdate({}); this.names = unsavedNames; this.wait = accountsWait; this.stayed = () => stayed; this.start = () => { saveChannelFlags(); saveSettings(); }; this.accts = saveAccounts;', c);
+    c.fits = () => !full; if (held) c.accts(); else c.start(); await sleep(5); const names = [...c.names()], reopen = c.wait(); await c[then](); return { asked, did, names, reopen, quitting: c.quitting, on, update: () => c.update(), stayed: c.stayed() };
   };
   const ended = (x) => x.did.slice(-2).join() === 'stop,quit';
   let x = await go([2]); ok('what can\'t be saved is named for the dashboard', x.names.join() === 'the channels you flagged,the app settings' && x.did[0] === 'told', x.names);
@@ -217,6 +217,12 @@ async function unsavedQuit() {
   x = await go(['wait'], { then: 'update', during: again }); await sleep(20); ok('quitting while the update asks, and nobody answers: it quits, once, and doesn\'t update', !x.did.includes('install') && x.asked.length === 1 && ended(x), x.did);
   x = await go([2, 2], { then: 'update', during: again }); await sleep(20); ok('Keep Earshot open keeps it open then too', !x.did.includes('stop') && x.asked.length === 1, x.did);
   x = await go([2, 1], { during: (c, on, did) => { if (!did.includes('twice')) { did.push('twice'); again(c, on); } } }); await x.update(); ok('a second quit you then took back doesn\'t end a later update', x.did.includes('install') && !x.did.includes('quit'), x.did);
+  const twice = (c, on) => { again(c, on); c.update(); };
+  x = await go([1], { then: 'update', during: twice }); await sleep(20); ok('quit and then Restart again while it asks: it still quits, and doesn\'t update', !x.did.includes('install') && x.asked.length === 1 && ended(x), x.did);
+  x = await go([2], { then: 'update' }); ok('a restart that didn\'t happen is counted, for its button', x.stayed === 1, x.stayed);
+  x = await go([2], { during: (c) => c.update() }); ok('so is one asked for while quitting asks', x.stayed === 1 && x.asked.length === 1 && !x.did.includes('install'), [x.stayed, x.did]);
+  x = await go([1], { then: 'update' }); ok('one that happens isn\'t', x.stayed === 0, x.stayed);
+  const c1 = await go([2]); ok('the question fits one thing as well as several', !/\bthem\b|\bthe files\b/.test(c1.asked[0].detail) && /the unsaved changes are lost\.$/.test(c1.asked[0].detail), c1.asked[0].detail);
   x = await go([1], { then: 'update' }); ok('Restart anyway goes on with it', x.did.includes('install'), x.did);
 }
 async function closing() {
@@ -351,9 +357,9 @@ function heldFiles() {
   fs.readFileSync = (f, ...a) => { if (busy.has(f)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real(f, ...a); };
   const start = (lost = false, copy = null) => {
     let again; const rt = new Map(), watched = [], c = { ...require('../app/desktop/store'), path, console: { log() {} }, app: { getPath: () => dir, setLoginItemSettings() {} }, accounts: [{ id: 'main' }, ...(lost || copy ? [] : [{ id: 'l1' }])], accountsLost: lost, accountsCopy: copy, rt,
-      R: (id) => rt.get(id) || rt.set(id, {}).get(id), setInterval: (f) => { again = f; }, setTimeout() {}, broadcast() {}, sendWatchList: (a) => watched.push(a.id), TEST: true, IS_WIN: false, process };
+      R: (id) => rt.get(id) || rt.set(id, {}).get(id), setInterval: (f) => { again = f; }, setTimeout() {}, broadcast() {}, sendWatchList: (a) => watched.push(a.id), TEST: true, IS_WIN: false, process, saveAccounts() {} };
     vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('let channelFlags = {}', 'const R = ') + cut('const APP_DEFAULTS', '// Sound on/off for you')
-      + '\nloadChannelFlags(); loadAutoStops(); this.flags = () => channelFlags; this.flag = setChannelFlag; this.saveStops = saveAutoStops; this.get = appSettings; this.set = setAppSetting; this.inVoice = inVoiceWhileWaiting;', c);
+      + '\nloadChannelFlags(); loadAutoStops(); this.flags = () => channelFlags; this.flag = setChannelFlag; this.saveStops = saveAutoStops; this.names = unsavedNames; this.get = appSettings; this.set = setAppSetting; this.inVoice = inVoiceWhileWaiting;', c);
     return { c, rt, watched, again: () => again() };
   };
   try {
@@ -365,6 +371,11 @@ function heldFiles() {
     ok('free again: the stops from before and the new kick are both kept', !!s.main[G] && !!s.l1[G2] && !!s.l1[G3] && !!x.rt.get('main').autoStop[G], s);
     ok('a channel you unflagged meanwhile stays unflagged, the others are back', JSON.stringify(Object.keys(get('channels'))) === JSON.stringify([CH]) && Object.keys(x.c.flags()).join() === CH && x.watched.includes('l1'), get('channels'));
     ok('and Auto goes on by itself, now that it knows them', get('settings').openAtLogin === true && x.c.get().autoJoin, get('settings'));
+    // The stops were refused first, then turning Auto off as well: saving once more is enough for both (quitting does it once).
+    const mv0 = fs.renameSync; let both; fs.renameSync = () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };
+    try { x.c.saveStops(); x.c.set('autoJoin', false); both = [...x.c.names()]; } finally { fs.renameSync = mv0; }
+    x.again(); ok('room on the disk again: one go saves them both', both.length === 2 && /stopped/.test(both[0]) && !x.c.names().length && get('settings').autoJoin === false, [both, [...x.c.names()]]);
+    put('settings', { autoJoin: true, openAtLogin: true }); put('autojoin-stops', s);
     // An older copy is there, from before a kick and before you unflagged a channel and turned Auto off.
     const old = () => { for (const [n, d] of [['settings', { autoJoin: true }], ['channels', { [OTHER]: { auto: true, fav: false } }], ['autojoin-stops', {}]]) fs.writeFileSync(at(n) + '.bak', JSON.stringify(d)); };
     old(); busy.add(at('autojoin-stops')); busy.add(at('channels')); x = start();
