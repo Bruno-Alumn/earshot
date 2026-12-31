@@ -158,7 +158,7 @@ function windowsUpdate() {
 }
 async function updating() {
   const noted = [], did = [], c = { updating: false, mayQuit: async () => true, asking: false, stayed: 0, agreed: false, quitAsked: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
-  vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.state = () => updating;', c);
+  vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.retry = retryUpdate; this.state = () => updating;', c);
   await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
   // no internet: the server's new parts can't be downloaded
   c.updating = c.quitting = false; did.length = 0; c.run = async () => 1; await c.go({ deps: true });
@@ -199,16 +199,23 @@ async function updating() {
   // The rebuild fails: what the build script said is passed on, and it writes to a file (it goes on if you quit).
   { const was = c.fs; let text = 'npm noise\nCouldn\'t put the new app in /A & <B>.\nThe one you had is still there.\n', io = null; const fails = async () => { Object.assign(c, { quitting: false, updating: false, IS_MAC: true, TEST: false, said: null, run: async (_c, _a, o) => { io = o?.stdio; return 1; } }); await c.go({ rebuild: true }); return c.said; };
     c.fs = { ...was, openSync: () => 7, closeSync() {}, readFileSync: () => text }; const a = await fails(); text = 'npm error ENOTFOUND\n'; const b = await fails(), wrote = io?.join(); c.fs = { ...was, openSync() { throw new Error('full'); } }; const d = await fails();
-    ok('a failed rebuild says why, in the build\'s own words', /rebuild failed\. Couldn't put the new app in \/A &amp; &lt;B&gt;\. The one you had is still there\. The details are in app-build\.log/.test(a?.[0]) && a[1].offerStart && wrote === 'ignore,7,7', [a, wrote]);
+    ok('a failed rebuild says why, in the build\'s own words', /rebuild failed\. Couldn't put the new app in \/A &amp; &lt;B&gt;\. The one you had is still there\. The log has the details\.$/.test(a?.[0]) && a[1].offerStart && a[1].offerUpdate && a[1].offerLog === 'build' && wrote === 'ignore,7,7', [a, wrote]);
     text = "Couldn't resolve the address\nCouldn't put the new app in /" + 'a'.repeat(1968) + '😀😀😀😀.\n'; c.fs = { ...was, openSync: () => 7, closeSync() {}, readFileSync: () => text }; const e = await fails(); ok('not a tool\'s line that begins alike, and a long one is never cut through a character', /failed\. Couldn't put/.test(e?.[0]) && e[0].isWellFormed() && e[0].includes('😀'), e?.[0].slice(-120)); c.fs = was;
-    ok('or where to look when only its tools said something', /app-build\.log in Earshot's folder says why/.test(b?.[0]) && !/npm/.test(b[0]) && /in a terminal/.test(d?.[0]), [b, d]); c.fs = was; c.IS_MAC = false; c.left = null; }
+    ok('or where to look when only its tools said something', /The log says why/.test(b?.[0]) && b[1].offerLog === 'build' && !d[1].offerLog && !/npm/.test(b[0]) && /in a terminal/.test(d?.[0]), [b, d]); c.fs = was; c.IS_MAC = false; c.left = null; }
+  // "Try the update again" goes on with what the failed one was to install, without quitting first.
+  { const parts = async (code) => { did.push('install'); return code; }; Object.assign(c, { quitting: false, updating: false, left: null, parts: null, broadcast() {}, run: () => parts(1) }); did.length = 0; await c.go({ deps: true, app: true }); const f = c.said;
+    ok('an update that failed can be tried again, and says that it is asked for later too', f[1].offerUpdate && f[1].offerStart && /working\? You can also start the server and finish the update later/.test(f[0]), f);
+    did.length = 0; c.run = () => parts(1); const a = c.retry(), b = c.retry(); await a; await b; ok('pressed twice: tried once', did.filter((x) => x === 'install').length === 1 && c.said[1].offerUpdate, did);
+    c.left = null; did.length = 0; c.run = () => parts(0); await c.retry(); ok('it works this time: installed, and opened again', did.includes('install') && did.includes('exit') && !c.left, [did, c.left]);
+    Object.assign(c, { quitting: false, updating: false, run: async () => { throw new Error('no <b> & such.'); } }); await c.go({ deps: true }); ok('what went wrong is shown as text', /finish: no &lt;b&gt; &amp; such\. You can/.test(c.said[0]), c.said);
+    c.quitting = true; did.length = 0; await c.retry(); ok('not while it quits', !did.length, did); Object.assign(c, { quitting: false, left: null }); }
   c.quitting = false;
   c.updating = false; c.app.relaunch = () => { throw new Error('disk full'); }; did.length = 0; await c.go({}).catch(() => {});
   const threw = [c.state(), [...did], c.said];
   Object.assign(c, { IS_MAC: true, run: async () => 1, path, ROOT: '/x', process: { env: {} } }); c.said = null; did.length = 0; await c.go({ rebuild: true });
   ok('so does a failed rebuild', !did.includes('exit') && c.state() === false && /rebuild failed/.test(c.said?.[0]) && c.said[1].offerStart, [did, c.said]);
   did.splice(0, 9, ...threw[1]); c.said = threw[2];
-  ok('an update that fails says so, and Start works again', !did.includes('exit') && c.state() === false && /didn't finish/.test(c.said?.[0]) && c.said[1].offerStart, [did, c.said]);
+  ok('an update that fails says so, and Start works again', !did.includes('exit') && c.state() === false && /didn't finish: disk full\. You can also start the server and go on without it\.$/.test(c.said?.[0]) && c.said[1].offerStart && c.said[1].offerUpdate, [did, c.said]);
 }
 // Changes the disk refuses: the dashboard names them, and quitting asks first.
 async function unsavedQuit() {
@@ -249,6 +256,20 @@ async function unsavedQuit() {
   x = await go([1], { then: 'update' }); ok('one that happens isn\'t', x.stayed === 0, x.stayed);
   const c1 = await go([2]); ok('the question fits one thing as well as several', !/\bthem\b|\bthe files\b/.test(c1.asked[0].detail) && /the unsaved changes are lost\.$/.test(c1.asked[0].detail), c1.asked[0].detail);
   x = await go([1], { then: 'update' }); ok('Restart anyway goes on with it', x.did.includes('install'), x.did);
+}
+// While it quits, nothing new appears in the window, and no server is started.
+async function closingWindow() {
+  const loads = [], sent = {}, c = { quitting: false, stoppedByUser: true, updating: false, startGen: 0, BASE: 'http://127.0.0.1:1/', BG: {}, encodeURIComponent, dash: { isDestroyed: () => false, loadURL: async (u) => { loads.push(decodeURIComponent(u)); } } };
+  vm.createContext(c); vm.runInContext(cut('const SPLASH = ', 'function windowBg') + cut('const noServer = ', 'let starting = null') + cut('// The dashboard, or what there', '// Its page didn')
+    + '\nlet server = null, stopping = null, launching = 0, starting = null; this.set = (s) => { server = s; stopping = s; }; this.open = openDashboard; this.show = showDashboard; this.splash = splash;', c);
+  c.set({}); c.open(); ok('Reload Dashboard while the server stops: it says so', loads.length === 1 && /Stopping the server/.test(loads[0]), loads.length);
+  c.quitting = true; c.open(); c.set(null); c.open(); c.show(); ok('but not while Earshot quits: the window stays as it is', loads.length === 1, loads.length);
+  c.quitting = false; const btn = (o) => { c.splash('x', o); return [...loads.at(-1).matchAll(/<button( class="p")? onclick="ctApp\.server\('([^']*)'\)">([^<]*)/g)].map((m) => (m[1] ? '*' : '') + m[2] + ':' + m[3]).join(); };
+  const b = [btn({ offerStart: true, offerLog: true }), btn({ error: true, offerStart: true, offerUpdate: true, offerLog: 'build' })];
+  ok('the buttons after a failed update: try again first, then the server and the build\'s log', b[0] === '*start:Start server,log:Open the log' && b[1] === '*try-update:Try the update again,start:Start server,build-log:Open the log', b);
+  const on = {}, did = [], h = { ipcMain: { on: (n, f) => { on[n] = f; } }, fromDash: (e) => e === 1, startServer: () => did.push('start'), stopServer() {}, restartServer() {}, openLog: () => did.push('log'), retryUpdate: () => did.push('again'), buildLog: () => '/r/app-build.log', shell: { openPath: (f) => did.push(f) } };
+  vm.createContext(h); vm.runInContext(cut("ipcMain.on('ct:server'", "ipcMain.handle('ct:save'"), h); for (const a of ['start', 'log', 'try-update', 'build-log', 'constructor']) on['ct:server'](1, a); on['ct:server'](2, 'try-update');
+  ok('and each does what it says, for the dashboard only', did.join() === 'start,log,again,/r/app-build.log', did);
 }
 async function closing() {
   const did = [], c = { quitting: false, setTimeout() {}, console, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
@@ -462,7 +483,7 @@ async function restart() {
     sleep: (ms) => new Promise((f) => quick(f, ms)), serverUp: async () => !!owner, listeningPids: async () => [],
     request: async () => { const p = owner; quick(() => { if (owner === p) owner = null; if (p) { p.exitCode = 0; p.emit('exit', 0); } }, 700); },
     spawn: () => { const p = Object.assign(new EventEmitter(), { pid: ++n, exitCode: null }); quick(() => { if (p.exitCode !== null) return; if (owner) { p.exitCode = 1; p.emit('exit', 1); } else owner = p; }, 300); return p; } };
-  vm.createContext(c); vm.runInContext(cut('function serverPython', '// ----------------------------------------------------------------- accounts') + '\nthis.start = startServer; this.again = restartServer; this.stop = stopServer; this.open = openDashboard; this.now = () => server; this.upd = (v) => { updating = v; };', c);
+  vm.createContext(c); vm.runInContext(cut('function serverPython', '// ----------------------------------------------------------------- accounts') + '\nthis.start = startServer; this.again = restartServer; this.stop = stopServer; this.open = openDashboard; this.now = () => server; this.end = (v) => { quitting = v; }; this.upd = (v) => { updating = v; };', c);
   const settled = async (f) => { for (let i = 0; i < 300 && !f(); i++) await sleep(20); await sleep(100); };
   await c.start(); c.again(); await sleep(200 / SPEED); c.again(); await sleep(6000 / SPEED); await settled(() => owner && c.now()?.pid === owner.pid);
   ok('Restart pressed twice: one server runs, and the app knows it', !!owner && c.now()?.pid === owner.pid, [owner?.pid, c.now()?.pid]);
@@ -480,6 +501,7 @@ async function restart() {
   ok('Stop pressed while Start clears a leftover server: none is started', n === before && !owner && !c.now(), [n - before, owner?.pid]);
   owner = Object.assign(new EventEmitter(), { pid: 98, exitCode: null }); const s2 = c.start(); await sleep(100 / SPEED); said.length = 0; c.open(); ok('Reload Dashboard while it does that: still starting', said.join() === 'Starting the transcription server…', said);
   await s2; c.stop(); await sleep(200 / SPEED); c.start(); await sleep(50 / SPEED); said.length = 0; c.open(); ok('and while Start waits for the old one to stop', said.join() === 'Starting the transcription server…', said);
+  { await c.stop(); await sleep(1500 / SPEED); const k = n; c.end(true); await c.start(); await c.again(); await sleep(1000 / SPEED); ok('Start or Restart pressed while Earshot quits: no server is started', n === k && !c.now(), [n, k]); c.end(false); }
   await c.stop(); await sleep(3000 / SPEED); said.length = 0; c.open(); ok('but not after Stop', /is stopped/.test(said.join()), said);
 }
 // The server crashes: started again by itself, unless you (or the app) decided otherwise meanwhile.
@@ -700,7 +722,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

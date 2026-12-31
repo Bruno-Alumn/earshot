@@ -73,6 +73,7 @@ failed() {
   echo "Couldn't put the new app in $DEST."
   if [[ -d "$DEST/Earshot.app" ]]; then echo "The one you had is still there."
   elif [[ -d "$OLD" ]]; then echo "The one you had is in $OLD. The next build puts it back, or rename it to Earshot.app yourself."; fi
+  if [[ -d "$OLD" && -d "$DEST/Earshot.app" ]]; then echo "An older copy is in the way and couldn't be deleted: $OLD. Delete it yourself, then try again."; fi
   if [[ -n "$left" ]]; then echo "Some files of the new one couldn't be deleted either. They are in $NEW or $MAC/build."; fi
   exit 1
 }

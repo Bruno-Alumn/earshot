@@ -140,6 +140,7 @@ let starting = null, slowStart = false;      // the server that hasn't answered 
 let launching = 0;                 // the start that waits for an earlier server to go, before it has one of its own
 const startingSplash = () => (slowStart ? splash('The server is taking longer than usual to start. The dashboard opens as soon as it is ready.', { offerLog: true }) : splash('Starting the transcription server…'));
 async function startServer() {
+  if (quitting) return;
   if (updating) return noServer();   // the update starts it again itself
   const gen = ++startGen;
   if (server && stopping === server) {      // Start pressed while it is still stopping: wait for it to go
@@ -236,6 +237,7 @@ async function stopServer({ quiet = false } = {}) {
 }
 
 async function restartServer() {
+  if (quitting) return;
   if (updating) return noServer();
   const old = server;
   // (only the server this restart stopped is let go: a second press must not lose track of the new one)
@@ -673,7 +675,7 @@ setInterval(autoJoinTick, AUTOJOIN_TICK);
 // ----------------------------------------------------------------- dashboard bridge
 ipcMain.on('ct:server', (e, action) => {
   if (!fromDash(e)) return;
-  ({ start: startServer, stop: stopServer, restart: restartServer, log: openLog })[action]?.();
+  ({ start: startServer, stop: stopServer, restart: restartServer, log: openLog, 'try-update': retryUpdate, 'build-log': () => shell.openPath(buildLog()) })[action]?.();
 });
 ipcMain.handle('ct:save', async (e, name, content) => {
   if (!fromDash(e)) return false;
@@ -725,7 +727,7 @@ ipcMain.handle('ct:set-channel-flag', (e, id, key, on) => (fromDash(e) ? setChan
 function setPaused(on) { paused = on; broadcast(); buildMenu(); }
 
 // ----------------------------------------------------------------- windows
-const SPLASH = ({ text, spin, error, offerStart, offerLog }) => `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><style>
+const SPLASH = ({ text, spin, error, offerStart, offerLog, offerUpdate }) => `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><style>
 html,body{margin:0;height:100%;overflow:hidden}
 body{display:grid;place-items:center;font:14px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;background:${BG.light};color:#52514e}
 @media (prefers-color-scheme:dark){body{background:${BG.dark};color:#c3c2b7}}
@@ -735,14 +737,14 @@ body{display:grid;place-items:center;font:14px/1.5 -apple-system,"Segoe UI",syst
 button{margin:16px 4px 0;font:inherit;font-size:12.5px;min-height:30px;padding:5px 12px;border-radius:5px;border:1px solid #8886;background:none;color:inherit;cursor:pointer}
 button.p{background:#2672cf;border-color:#2672cf;color:#fff} button:focus-visible{outline:2px solid #3987e5;outline-offset:2px}
 </style></head><body><div style="text-align:center">${spin ? '<div class="s"></div>' : ''}<div class="t${error ? ' e' : ''}" role="status">${text}</div>
-${offerStart ? '<button class="p" onclick="ctApp.server(\'start\')">Start server</button>' : ''}${offerLog ? '<button onclick="ctApp.server(\'log\')">Open the log</button>' : ''}</div></body></html>`;
+${offerUpdate ? '<button class="p" onclick="ctApp.server(\'try-update\')">Try the update again</button>' : ''}${offerStart ? `<button${offerUpdate ? '' : ' class="p"'} onclick="ctApp.server('start')">Start server</button>` : ''}${offerLog ? `<button onclick="ctApp.server('${offerLog === 'build' ? 'build-log' : 'log'}')">Open the log</button>` : ''}</div></body></html>`;
 
-function splash(text, { error = false, offerStart = false, offerLog = false } = {}) {
-  if (!dash || dash.isDestroyed()) return;
-  const html = SPLASH({ text, error, offerStart, offerLog, spin: !error && !offerStart });
+function splash(text, { error = false, offerStart = false, offerLog = false, offerUpdate = false } = {}) {
+  if (quitting || !dash || dash.isDestroyed()) return;      // (nothing changes any more in a window that is closing)
+  const html = SPLASH({ text, error, offerStart, offerLog, offerUpdate, spin: !error && !offerStart });
   dash.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => {});
 }
-function showDashboard() { if (dash && !dash.isDestroyed()) dash.loadURL(BASE).catch(() => {}); }
+function showDashboard() { if (!quitting && dash && !dash.isDestroyed()) dash.loadURL(BASE).catch(() => {}); }
 
 function windowBg() { return require('electron').nativeTheme.shouldUseDarkColors ? BG.dark : BG.light; }
 const icon = () => (IS_WIN && fs.existsSync(ICON_ICO) ? ICON_ICO : fs.existsSync(ICON_PNG) ? ICON_PNG : undefined);
@@ -1557,16 +1559,21 @@ async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps
   const yes = await mayQuit('Restart'), leave = quitAsked;
   if (!yes || updating || quitting) return stay();
   if (leave) { agreed = true; quit(); return; }                     // you quit while it asked: the update is finished at the next start
-  updating = true;
+  updating = true; retry = null;
   noServer();
   try { await installUpdate({ rebuild, deps, appDeps }); }
   catch (e) {
     console.log('update: failed:', e && e.message);
     updating = false;
     if (quitting) return;
-    splash(`The update didn't finish: ${e && e.message}. Start the server to go on for now, then quit Earshot and open it again.`, { error: true, offerStart: true });
+    retry = { rebuild, deps, app: appDeps };
+    splash(`The update didn't finish: ${escaped(String(e && e.message).replace(/[.\s]+$/, ''))}${/\?$/.test(e && e.message) ? '' : '.'} ${updateLeft() ? 'You can also start the server and finish the update later: Earshot asks the next time you open it.' : 'You can also start the server and go on without it.'}`, { error: true, offerStart: true, offerUpdate: true });
   }
 }
+let retry = null;                  // what the update that failed was to install, for its "Try the update again" button
+function retryUpdate() { if (retry) return relaunchAfterUpdate(retry); }
+const escaped = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+const buildLog = () => path.join(ROOT, 'app-build.log');
 const updateFile = () => path.join(app.getPath('userData'), 'update-unfinished.json');
 const partsFile = () => path.join(ROOT, 'update-parts.json');     // the server's note, from when it put the new code in place
 function noteUpdate(left) {
@@ -1617,7 +1624,7 @@ const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${
 function buildSaid(file) {
   try {
     const l = fs.readFileSync(file, 'utf8').split('\n').map((x) => x.trim()).filter(Boolean), i = l.findLastIndex((x) => /^(Couldn't put the new app in |Another build is still running\.)/.test(x));
-    return i < 0 ? '' : [...l.slice(i).join(' ')].slice(0, 2000).join('').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+    return i < 0 ? '' : [...l.slice(i).join(' ')].slice(0, 2000).join('');
   } catch { return ''; }
 }
 async function installUpdate({ rebuild, deps, appDeps }) {
@@ -1638,13 +1645,14 @@ async function installUpdate({ rebuild, deps, appDeps }) {
   if (IS_MAC && (rebuild || appDeps)) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
     // (what it says goes to a file, not to this app: the build goes on when Earshot quits)
-    const said = path.join(ROOT, 'app-build.log'); let out = 'ignore'; try { out = fs.openSync(said, 'w'); } catch {}
+    const said = buildLog(); let out = 'ignore'; try { out = fs.openSync(said, 'w'); } catch {}
     const code = await run('/bin/zsh', ['-lc', `"${path.join(ROOT, 'app', 'mac', 'build.sh')}"`], { stdio: ['ignore', out, out] });
     if (out !== 'ignore') try { fs.closeSync(out); } catch {}
     if (code !== 0) {
       updating = false; if (quitting) return;
-      const why = out === 'ignore' ? '' : buildSaid(said);
-      splash(`The app rebuild failed. ${why ? `${why} The details are in app-build.log, in Earshot's folder.` : out === 'ignore' ? 'Run app/mac/build.sh in a terminal to see why.' : "app-build.log in Earshot's folder says why."}`, { error: true, offerStart: true }); return;
+      const kept = out !== 'ignore', why = kept ? escaped(buildSaid(said)) : '';
+      retry = { rebuild, deps, app: appDeps };
+      splash(`The app rebuild failed. ${why ? `${why} The log has the details.` : kept ? 'The log says why.' : 'Run app/mac/build.sh in a terminal to see why.'}`, { error: true, offerStart: true, offerUpdate: true, offerLog: kept && 'build' }); return;
     }
     noteUpdate({});
     if (quitting) return;
