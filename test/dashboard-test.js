@@ -51,7 +51,8 @@ async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/'
     if (u.pathname === '/api/settings') return J({ personality: false, qaLinks: false, ...st.settings });
     if (u.pathname === '/api/persona/info' && st.infoDelay) await new Promise((q) => setTimeout(q, st.infoDelay));
     if (u.pathname.startsWith('/api/persona')) return J({ reads: null, error: 'Anthropic refused the API key. Check it in Settings.', lines: 5, first: 50 });
-    if (u.pathname === '/api/people') return J([]);
+    if (u.pathname === '/api/people') return J(st.people || []);
+    if (u.pathname === '/api/insights' && st.insights) return J(st.insights);
     if (u.pathname === '/api/search') return st.searchFail ? J({ error: 'x' }, 500) : J({ hits: st.hits || [], total: (st.hits || []).length });
     if (u.pathname === '/api/models/select') return J({ error: 'Choose at least one model.' }, 400);
     if (u.pathname === '/api/names') return J({});
@@ -136,6 +137,31 @@ const tests = [
     ok('Settings says when voice detection is still missing', await h.until(() => /couldn't be loaded.*keeps trying/.test(document.querySelector('#set-models').textContent)), await h.p.textContent('#set-models'));
     ok('and on a computer that can\'t run Granite', /couldn't be loaded/.test(await h.p.evaluate(() => { modelsInfo = { fallback: true, models: [] }; return modelsHtml('set'); })));
     ok('the page is no wider than the phone', await h.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }),
+  () => page('long names and words on a phone', { recs: [...base(), L('ha', noon - 40000, 'ha'.repeat(150))] }, async (h) => {
+    const id = '100000000000000011', name = 'Bartholomew Featherstonehaugh-Cholmondeley the Third', server = 'A server with a remarkably long name that keeps going and going';
+    h.st.people = [{ id, name, username: 'barth', names: [name], lines: 40, first: noon - 60000, last: noon }];
+    const pp = { id, name, lines: 900, share: 40, wpl: 9, wpt: 9, asked: 0, answered: 0, askedAnswered: 0, signature: [], phrases: [] };
+    h.st.insights = { from: noon - 60000, to: noon, servers: [{ key: 's', name: server }], totals: { lines: 900, words: 9000, people: 1, calls: 1, channels: 1, minutes: 60, talk: 3600 }, people: [pp], pairs: [], days: [], hours: Array(24).fill(1), words: [], rising: [], phrases: [], heat: [], swearWords: [], busiest: null, longest: null,
+      channels: [{ name: 'general voice chat for everybody', server, lines: 900, people: 1, peakHour: 20, top: [{ id, name, share: 40 }, { id: '100000000000000012', name, share: 30 }] }] };
+    await h.shows(3); await h.p.setViewportSize({ width: 390, height: 800 }); await h.w(200);
+    // (inside a box that scrolls sideways is fine)
+    const off = (root) => h.p.evaluate((root) => [...document.querySelectorAll(root + ' *')].filter((x) => { const r = x.getBoundingClientRect(); return r.width && r.right > innerWidth + 1 && !x.closest('.itable-wrap, svg'); }).map((x) => x.tagName + '.' + x.className).slice(0, 5), root);
+    ok('a word longer than the screen goes on on the next line', !(await off('#feed')).length, await off('#feed'));
+    await h.p.evaluate(() => showView('study'));
+    for (const [i, what] of [[0, 'Overview'], [2, 'How people talk']]) {
+      await h.until((i) => document.querySelectorAll('#view-study .subnav button').length > i, i); await h.p.evaluate((i) => document.querySelectorAll('#view-study .subnav button')[i].click(), i);
+      ok(what + ' has its table', await h.until(() => document.querySelector('#view-study .stable')), await h.p.textContent('#view-study'));
+      ok('and stays on the screen', !(await off('#view-study')).length, await off('#view-study'));
+    }
+    ok('a long name leaves room for the numbers', await h.p.evaluate(() => document.querySelector('.itable [data-person]').offsetWidth <= 130), await h.p.evaluate(() => document.querySelector('.itable [data-person]').offsetWidth));
+  }),
+  () => page('before the first call', { recs: [] }, async (h) => {
+    await h.w(300); ok('nothing to save yet', await h.p.isDisabled('#export'));
+    await h.p.evaluate(() => showView('people')); await h.until(() => document.querySelector('#plist .empty-box'));
+    ok('People: nobody has spoken, not "Nobody matches"', /Nobody has spoken yet/.test(await h.p.textContent('#plist')), await h.p.textContent('#plist'));
+    h.st.insights = { servers: [], totals: { lines: 0, people: 0 }, people: [] }; await h.p.evaluate(() => showView('study'));
+    ok('Study says when it fills in', await h.until(() => /fills in after the first call/.test(document.querySelector('#view-study').textContent)) && !(await h.p.$('#view-study [data-i="srv"]')), await h.p.textContent('#view-study'));
   }),
   () => page('a line the read already had', { recs: base() }, async (h) => {
     await h.shows(2);

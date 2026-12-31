@@ -76,7 +76,7 @@ body {
   background: linear-gradient(135deg, #5865f2, #3987e5); }
 .srv .ic.none { background: var(--surface-2); color: var(--text-secondary); }
 .srv .nm { font-weight: 650; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.srv .ct, .chn .ct { margin-left: auto; color: var(--text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.srv .ct, .chn .ct { flex: none; white-space: nowrap; margin-left: auto; color: var(--text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .chev { width: 10px; color: var(--text-muted); transition: transform .15s; flex: none; font-size: 10px; }
 .closed > .chev, .closed .chev { transform: rotate(-90deg); }
 .chn { display: flex; align-items: center; gap: 6px; width: 100%; font: inherit; color: var(--text-secondary); background: transparent; border: 0;
@@ -193,7 +193,8 @@ button.vpn:hover { color: var(--text-primary); text-decoration-color: currentCol
 .callsep::before, .callsep::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .earlier { display: block; margin: 4px auto 10px; }
 .iconbtn { font: inherit; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-secondary); border-radius: 8px; height: 32px; padding: 0 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
-.iconbtn:hover { color: var(--text-primary); border-color: var(--text-muted); }
+.iconbtn:not(:disabled):hover { color: var(--text-primary); border-color: var(--text-muted); }
+.iconbtn:disabled { opacity: .5; cursor: default; }
 .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; gap: 14px; padding: 16px 18px 18px; min-width: 0; }
 .app > * { flex: none; }
 .app > #layout { flex: 1 1 0; min-height: 0; }
@@ -277,6 +278,7 @@ body:not(.compact) .lcol > .card.grow:not([data-panel="transcript"]) { min-heigh
 .line .who { font-weight: 650; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; }
 .swatch { width: 9px; height: 9px; border-radius: 3px; flex: none; display: inline-block; }
 .line .text { color: var(--text-primary); }
+.line .text, .pline, .hit { overflow-wrap: anywhere; }     /* a link or a long "hahaha…" goes on on the next line instead of off the edge */
 .line.cont { padding-top: 0; }
 .line.cont .time { visibility: hidden; }
 .line.new { animation: flash 1.6s ease-out; }
@@ -305,6 +307,7 @@ body:not(.compact) .lcol > .card.grow:not([data-panel="transcript"]) { min-heigh
 .srowc select, .sform select, .sform input { font: inherit; font-size: 12.5px; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
 .srowc .hint { margin: 0; flex: 1 1 240px; }
 .ins-ctl { margin-bottom: 16px; }
+.srowc select { max-width: min(100%, 260px); }             /* as wide as its longest server name otherwise */
 .sh2 { font-size: 12px; font-weight: 650; color: var(--text-muted); margin: 14px 0 6px; }
 .sh2 small { font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; margin-left: 6px; }
 .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
@@ -509,7 +512,7 @@ body.compact #feedmeta { display: none; }
 .pd-act button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
 .pd-lines-h { font-size: 12px; font-weight: 650; color: var(--text-muted); margin: 14px 0 4px; }
 .pp-detail .plines { flex: 1; min-height: 0; overflow-y: auto; }
-.pline { font: inherit; box-shadow: none; height: auto; min-height: 0; display: grid; grid-template-columns: 84px 1fr; gap: 10px; width: 100%; padding: 4px 6px; border: 0; border-radius: 4px; background: none; color: var(--text-primary); text-align: left; cursor: pointer; }
+.pline { font: inherit; box-shadow: none; height: auto; min-height: 0; display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; width: 100%; padding: 4px 6px; border: 0; border-radius: 4px; background: none; color: var(--text-primary); text-align: left; cursor: pointer; }
 .pline:hover { background: var(--surface-2); }
 /* settings page */
 .settings-page .srow { padding: 11px 0; }
@@ -934,6 +937,8 @@ body.compact .kpi .sub { display: none; }
 .itable-wrap { overflow-x: auto; }
 .itable th { white-space: nowrap; padding: 3px 4px; }
 .itable td { white-space: nowrap; }
+.linkbtn[data-person] { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; vertical-align: bottom; }
+.itable .linkbtn[data-person] { max-width: min(180px, 32vw); }   /* so one long name doesn't push the numbers out */
 .isort { font: inherit; font-size: 11.5px; font-weight: 600; color: var(--text-muted); background: none; border: 0; padding: 2px 2px; min-height: 24px; cursor: pointer; box-shadow: none; }
 .isort:hover, .isort.on { color: var(--text-primary); }
 #plist .empty-box { padding: 8px 10px; }
@@ -1098,6 +1103,7 @@ body.compact .bar-row .read .rl-long { display: none; } body.compact .bar-row .r
 @media (max-width: 640px) {
   .line { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .line.cont .time { display: none; }
+  .pline { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .c-feed .head { flex-wrap: wrap; }
   .c-feed .head #export { margin-left: auto; }
   .srow:has(> select) { flex-wrap: wrap; }              /* a menu goes under its text instead of squeezing it */
@@ -1373,6 +1379,7 @@ function renderFeed(onlyAppend = false, around = null) {
   const vis = visibleLines();
   const missed = missedOf(currentCall());
   const nb = bgMode() === 'show' ? 0 : vis.filter((r) => r.bg).length;   // background lines are left out of the stats, so name them apart
+  $('#export').disabled = !currentCall();
   $('#feedmeta').textContent = $('#feedmeta').title = missed && !lines.length ? '' : (filter ? nameFor(filter) + ' · ' : '') + (vis.length - nb).toLocaleString() + (vis.length - nb === 1 ? ' line' : ' lines') + (nb ? ` + ${nb.toLocaleString()} background` : '') + (query ? ' matching' : '') + (missed && lines.length ? ` · ${missed === 1 ? '1 day' : missed + ' days'} not read yet` : '');
   if (!onlyAppend) feedStale = feedCut = false;
   if (!vis.length) { feed.innerHTML = `<div class="empty">${lines.length ? 'Nothing matches.' : missed ? 'Could not read these lines. Trying again…' : 'Waiting for someone to speak…'}</div>`; lastRenderedCount = 0; return; }
@@ -2640,9 +2647,9 @@ const channelOf = (call) => call ? channels.find((x) => x.calls.includes(call)) 
 const currentCall = () => selected === 'live' ? channelOf(calls[0]) : channels.find((c) => c.id === selected);
 const isToday = () => isLiveCall(currentCall());    // "viewing live" for the charts
 const chTitle = (c) => c?.chName || (c ? 'Unknown channel' : '');
-function dayLabel(d) {
+function dayLabel(d, weekday = 'long') {
   const t = today(); const y = new Date(Date.now() - 864e5); const ys = y.getFullYear() + '-' + String(y.getMonth()+1).padStart(2,'0') + '-' + String(y.getDate()).padStart(2,'0');
-  return d === t ? 'Today' : d === ys ? 'Yesterday' : new Date(d + 'T12:00').toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+  return d === t ? 'Today' : d === ys ? 'Yesterday' : new Date(d + 'T12:00').toLocaleDateString([], { weekday, month: 'short', day: 'numeric' });
 }
 const initialsOf = (n) => ([...String(n).normalize('NFKC').replace(/[^\p{L}\p{N} ]/gu, '').trim()][0] || '?').toUpperCase();   // by code point, so a styled name gives a letter, not half of one
 
@@ -2688,7 +2695,7 @@ function channelRow(ch, cur, srv) {
   const ppl = [...new Set(ch.people.map(bySuffix))];
   // direct calls are all called "Private call": say whose
   const title = chTitle(ch) + (ch.srvKey === 'dm' && ppl.length ? ` · ${ppl.slice(0, 3).join(', ')}${ppl.length > 3 ? '…' : ''}` : '');
-  const when = lv ? 'Live now' : `Last call ${dayLabel(last.day).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())} ${fmtHM(last.start)}`;
+  const when = lv ? 'Live now' : `Last call ${dayLabel(last.day, 'short').replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())} ${fmtHM(last.start)}`;
   return `<button class="call${ch === cur ? ' on' : ''}"${ch === cur ? ' aria-current="true"' : ''} data-id="${esc(ch.id)}" data-kind="channel" data-key="${esc(ch.id)}" data-label="${esc(title + ' · ' + srv)}" data-arch="${esc(ch.archived || '')}" title="${esc(ppl.slice(0, 12).join(', ') + (ppl.length > 12 ? ` and ${ppl.length - 12} more` : ''))}">
           <div class="t1">${CH_ICON}<span class="ch">${esc(title)}</span>${lv ? '<span class="badge">LIVE</span>' : ''}<span class="more" role="button" tabindex="0" aria-haspopup="menu" aria-label="Channel options" title="Save as file, archive, delete…">⋯</span></div>
           <div class="t2">${esc(when)} · ${n} ${n === 1 ? 'call' : 'calls'}</div>
@@ -2877,7 +2884,7 @@ async function renderPeoplePage(focusId) {
   const drawList = (refocus = false) => {
     const ql = peopleQ.toLowerCase();
     const hits = list.filter((p) => !ql || [p.name, p.username, ...p.names].some((x) => x && x.toLowerCase().includes(ql)));
-    host.querySelector('#plist').innerHTML = hits.map(row).join('') || '<div class="empty-box">Nobody matches.</div>';
+    host.querySelector('#plist').innerHTML = hits.map(row).join('') || `<div class="empty-box">${list.length ? 'Nobody matches.' : 'Nobody has spoken yet.'}</div>`;
     host.querySelectorAll('.prow').forEach((b) => b.onclick = () => { peopleSel = b.dataset.id; drawList(true); showPerson(peopleSel); });
     const on = host.querySelector('.prow.on');
     if (on) { on.scrollIntoView({ block: 'nearest' }); if (refocus) on.focus({ preventScroll: true }); }
@@ -3037,7 +3044,7 @@ async function renderPeoplePage(focusId) {
     drawLines();
   };
   drawList();
-  if (peopleSel) showPerson(peopleSel); else host.querySelector('#pdetail').innerHTML = '<div class="empty-box">Nobody has spoken yet.</div>';
+  if (peopleSel) showPerson(peopleSel); else host.querySelector('#pdetail').innerHTML = '<div class="empty-box">Once someone has spoken in a call, every line they said is here, and how they come across.</div>';
 }
 
 // People detail, "In voice": time seen in voice channels, who they are there with, recent sessions.
@@ -4235,8 +4242,8 @@ function howHtml(S) {
       <li><b>A new read every ${S.rules?.every || 400} lines.</b> The first comes at ${S.rules?.first || 40} lines. Every read is kept, so you can see change over time on each person's page in People.</li>
     </ol>
     <div class="sh2">The codebook <small>${Object.keys(cb).length} codes · method ${esc(S.method)}</small></div>
-    <table class="stable cbt"><tr><th>Code</th><th>Counts when</th><th>Doesn't count</th><th>Feeds</th><th title="How often both coding passes agreed on this code, over all current reads">Agreed</th></tr>
-      ${Object.entries(cb).map(([k, v]) => { const a = S.agreeByCode?.[k]; return `<tr><td><code>${esc(k)}</code></td><td>${esc(v.yes)}</td><td>${esc(v.no)}</td><td>${eff(v.effects)}</td><td title="${a ? `${a[0]} of ${a[1]} tags` : 'No tags yet'}">${!a || a[1] < 10 ? '–' : Math.round(100 * a[0] / a[1]) + '%'}</td></tr>`; }).join('')}</table>
+    <div class="itable-wrap"><table class="stable cbt"><tr><th>Code</th><th>Counts when</th><th>Doesn't count</th><th>Feeds</th><th title="How often both coding passes agreed on this code, over all current reads">Agreed</th></tr>
+      ${Object.entries(cb).map(([k, v]) => { const a = S.agreeByCode?.[k]; return `<tr><td><code>${esc(k)}</code></td><td>${esc(v.yes)}</td><td>${esc(v.no)}</td><td>${eff(v.effects)}</td><td title="${a ? `${a[0]} of ${a[1]} tags` : 'No tags yet'}">${!a || a[1] < 10 ? '–' : Math.round(100 * a[0] / a[1]) + '%'}</td></tr>`; }).join('')}</table></div>
     <p class="hint">Impressions of how people talk in these calls, not diagnoses. Hollow dots in the charts are reads made before this method; they're shown but never compared.</p></div>`;
 }
 // The "How reads work" dialog. back(), when given, reopens what it was opened from.
@@ -4344,9 +4351,11 @@ function insHeat(I) {
   return `<h2 class="sh2">Day by hour <small>stronger color is busier${I.heat.length > 14 ? ' · the last 14 days' : ''}</small></h2><svg viewBox="0 0 ${W} ${H}" class="ichart" role="img" aria-label="Lines by day and hour">${g}</svg>`;
 }
 
+const insNothing = (I) => insOpts.srv || insOpts.period !== 'all' ? `${insControls(I)}<div class="empty-box">Nothing was said in this span.</div>`
+  : '<div class="empty-box">Nothing here yet. This fills in after the first call.</div>';
 function insOverview(I) {
   const T = I.totals;
-  if (!T.lines) return `${insControls(I)}<div class="empty-box">Nothing was said in this span.</div>`;
+  if (!T.lines) return `${insNothing(I)}`;
   const tile = (l, v, sub) => `<div class="stile itile"><div class="sth"><span>${l}</span></div><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
   const f = insFindings(I);
   const days = I.days.length > 1 ? `<h2 class="sh2">Lines per day</h2>${insBars(I.days.map((d) => d.lines), I.days.map((d, i) => I.days.length <= 14 || i % Math.ceil(I.days.length / 10) === 0 ? fmtDay(new Date(d.day + 'T12:00')) : ''), I.days.map((d) => `${fmtDay(new Date(d.day + 'T12:00'))}: ${iPlural(d.lines, 'line')}, ${iPlural(d.words, 'word')}, ${iPlural(d.people, 'person', 'people')}`))}` : '';
@@ -4357,11 +4366,11 @@ function insOverview(I) {
     <h2 class="sh2">Time of day <small>lines said in each hour</small></h2>${insBars(I.hours, I.hours.map((_, h) => h % 3 ? '' : hourName(h)), I.hours.map((v, h) => `${hourName(h)}: ${iPlural(v, 'line')}`))}
     ${insHeat(I)}
     <h2 class="sh2">Channels</h2>
-    <table class="stable"><tr><th>Channel</th><th>Lines</th><th>People</th><th>Busiest hour</th><th>Who talks most</th></tr>${I.channels.map((c) => `<tr><td>${esc(c.name)}<small class="un"> · ${esc(c.server || '')}</small></td><td>${nf(c.lines)}</td><td>${c.people}</td><td>${esc(hourName(c.peakHour))}</td><td>${c.top.map((t) => `${insWho(t.id, t.name)} ${t.share}%`).join(', ')}</td></tr>`).join('')}</table>`;
+    <div class="itable-wrap"><table class="stable"><tr><th>Channel</th><th>Lines</th><th>People</th><th>Busiest hour</th><th>Who talks most</th></tr>${I.channels.map((c) => `<tr><td>${esc(c.name)}<small class="un"> · ${esc(c.server || '')}</small></td><td>${nf(c.lines)}</td><td>${c.people}</td><td>${esc(hourName(c.peakHour))}</td><td>${c.top.map((t) => `${insWho(t.id, t.name)} ${t.share}%`).join(', ')}</td></tr>`).join('')}</table></div>`;
 }
 
 function insWords(I) {
-  if (!I.totals.lines) return `${insControls(I)}<div class="empty-box">Nothing was said in this span.</div>`;
+  if (!I.totals.lines) return `${insNothing(I)}`;
   const max = Math.max(1, ...I.words.map((w) => w.n));
   const wbtn = (w, n) => `<button class="iword" data-q="${esc(w)}" title="Search every transcript for “${esc(w)}”">${esc(w)}<small>${nf(n)}</small></button>`;
   const bars = I.words.slice(0, 30).map((w) => `<button class="ibrow" data-q="${esc(w.w)}" title="Search every transcript for “${esc(w.w)}”"><span>${esc(w.w)}</span><i style="width:${(100 * w.n / max).toFixed(1)}%"></i><b>${nf(w.n)}</b></button>`).join('');
@@ -4372,14 +4381,15 @@ function insWords(I) {
     <h2 class="sh2">Common phrases <small>two words</small></h2><div class="iwords">${I.phrases.map((p) => wbtn(p.w, p.n)).join('')}</div>
     <h2 class="sh2">Common phrases <small>three words</small></h2><div class="iwords">${I.phrases3.map((p) => wbtn(p.w, p.n)).join('')}</div>
     ${I.rising.length ? `<h2 class="sh2">New and rising <small>said far more in the last 24 hours than before</small></h2>
-      <table class="stable"><tr><th>Word</th><th>Last 24 hours</th><th>Before</th><th title="How much more often, allowing for how much was said in each span">More often</th></tr>${I.rising.map((r) => `<tr><td>${wbtn(r.w, r.now)}</td><td>${nf(r.now)}</td><td>${nf(r.before)}</td><td>${r.before ? r.x + '×' : 'new'}</td></tr>`).join('')}</table>`
+      <div class="itable-wrap"><table class="stable"><tr><th>Word</th><th>Last 24 hours</th><th>Before</th><th title="How much more often, allowing for how much was said in each span">More often</th></tr>${I.rising.map((r) => `<tr><td>${wbtn(r.w, r.now)}</td><td>${nf(r.now)}</td><td>${nf(r.before)}</td><td>${r.before ? r.x + '×' : 'new'}</td></tr>`).join('')}</table></div>`
       : I.period === '24h' ? '' : '<h2 class="sh2">New and rising</h2><div class="hint">Nothing stands out in the last 24 hours compared with before.</div>'}
     <h2 class="sh2">Each person's own words <small>words and phrases they use far more than everyone else</small></h2>
-    <table class="stable isig"><tr><th>Person</th><th>Their words</th><th>Their phrases</th></tr>${sig.map((p) => `<tr><td>${insWho(p.id, p.name)}</td><td>${p.signature.map((s) => `<span class="iw" title="${nf(s.n)} times">${esc(s.w)}</span>`).join(' ')}</td><td>${p.phrases.map((s) => `<span class="iw" title="${nf(s.n)} times">${esc(s.g)}</span>`).join(' ') || '<span class="un">–</span>'}</td></tr>`).join('')}</table>
+    <div class="itable-wrap"><table class="stable isig"><tr><th>Person</th><th>Their words</th><th>Their phrases</th></tr>${sig.map((p) => `<tr><td>${insWho(p.id, p.name)}</td><td>${p.signature.map((s) => `<span class="iw" title="${nf(s.n)} times">${esc(s.w)}</span>`).join(' ')}</td><td>${p.phrases.map((s) => `<span class="iw" title="${nf(s.n)} times">${esc(s.g)}</span>`).join(' ') || '<span class="un">–</span>'}</td></tr>`).join('')}</table></div>
     ${sw.length ? `<h2 class="sh2">Swearing <small>${nf(I.totals.swears)} in all, ${(100 * I.totals.swears / Math.max(1, I.totals.words)).toFixed(1)}% of words</small></h2><div class="iwords">${sw.map((w) => wbtn(w.w, w.n)).join('')}</div>` : ''}`;
 }
 
 function insTalk(I) {
+  if (!I.totals.lines) return insNothing(I);
   if (!I.people.length) return `${insControls(I)}<div class="empty-box">Nobody has said 30 lines in this span yet.</div>`;
   const cols = [
     ['name', 'Person', 'Who it is', (p) => insWho(p.id, p.name)],
@@ -4455,7 +4465,7 @@ async function renderStudyPage() {
     return `<div class="srowc">${pick}
         <span class="hint">Each dot is a person's latest read; hollow dots are older reads, shown but not compared. ${curPts.length < 10 ? `Only ${curPts.length} ${curPts.length === 1 ? 'person has' : 'people have'} a current read: too few to say whether talking more goes with ${esc(traitName(studyGroupTrait).toLowerCase())}.` : r == null ? '' : `Lines spoken and ${esc(traitName(studyGroupTrait).toLowerCase())}: r = ${r.toFixed(2)} across ${curPts.length} people.`}</span></div>
       <svg viewBox="0 0 ${W} ${H}" class="sscatter" role="img" aria-label="${esc(traitName(studyGroupTrait))} against lines spoken">${g}</svg>
-      <table class="stable"><tr><th>Person</th><th>${esc(traitName(studyGroupTrait))}</th><th>Lines</th><th>Read</th></tr>${sorted.map((q) => `<tr><td><button class="linkbtn" data-person="${esc(q.p.id)}" title="Open ${esc(studyName(q.p))} in People">${esc(studyName(q.p))}</button></td><td>${q.v}/${hi}</td><td>${q.p.lines.toLocaleString()}</td><td>${esc(fmtDay(q.r.at))}${q.r.method !== S.method ? ' <span class="tag-old">older</span>' : ''}</td></tr>`).join('')}</table>`;
+      <div class="itable-wrap"><table class="stable"><tr><th>Person</th><th>${esc(traitName(studyGroupTrait))}</th><th>Lines</th><th>Read</th></tr>${sorted.map((q) => `<tr><td><button class="linkbtn" data-person="${esc(q.p.id)}" title="Open ${esc(studyName(q.p))} in People">${esc(studyName(q.p))}</button></td><td>${q.v}/${hi}</td><td>${q.p.lines.toLocaleString()}</td><td>${esc(fmtDay(q.r.at))}${q.r.method !== S.method ? ' <span class="tag-old">older</span>' : ''}</td></tr>`).join('')}</table></div>`;
   }
 
   // Check the reads: do scores follow things that aren't behaviour (fairness), do they agree
@@ -4485,7 +4495,7 @@ async function renderStudyPage() {
       return cell(rr, zz.length, why);
     }).join('')}</tr>`).join('');
     return `<p class="hint" style="margin-top:0">Each number is how strongly a score moves with something that isn't behaviour, across the ${rows.length} people with a current read (r from −1 to +1; near 0 is what you want). ⚑ marks a strong link (0.5 or more, with at least 8 people). A link isn't proof of bias: people who talk more may really be more outgoing. But a strong link with garbled lines or line length would point at the method, not the person.</p>
-      <table class="stable ftable"><tr><th>Score</th>${factors.map(([l, , d]) => `<th title="${esc(d)}">${esc(l)}</th>`).join('')}</tr>${body}</table>
+      <div class="itable-wrap"><table class="stable ftable"><tr><th>Score</th>${factors.map(([l, , d]) => `<th title="${esc(d)}">${esc(l)}</th>`).join('')}</tr>${body}</table></div>
       <p class="hint">– means it can't be worked out yet: hover it to see why.${flagged ? ` ${flagged} strong link${flagged === 1 ? '' : 's'} right now. With few people these numbers move a lot; check again as more reads come in.` : ''}</p>`;
   }
   function testTable() {
@@ -4497,14 +4507,14 @@ async function renderStudyPage() {
       return `<tr><td>${esc(label)}</td><td>${zz.length}</td><td>${rr == null ? '–' : rr.toFixed(2)}</td></tr>`;
     }).join('');
     if (!nTests) return '<div class="empty-box">Nobody has test scores yet. To add some, open a person in People and choose Add their test scores.</div>';
-    return `<table class="stable"><tr><th>Trait</th><th>People</th><th title="r near 1 is strong agreement; with fewer than 3 people it shows –">r</th></tr>${corr}</table>
+    return `<div class="itable-wrap"><table class="stable"><tr><th>Trait</th><th>People</th><th title="r near 1 is strong agreement; with fewer than 3 people it shows –">r</th></tr>${corr}</table></div>
       <p class="hint">Only people with both a test and a read made the current way count. r near 1 means the read and the test agree; fewer than 3 people shows –.</p>`;
   }
   function codeTable() {
     const cb = S.codebook || {}, a = S.agreeByCode || {};
     const rows = Object.keys(cb).map((k) => ({ k, a: a[k] })).sort((x, y) => (y.a?.[1] || 0) - (x.a?.[1] || 0));
     if (!rows.some((z) => z.a && z.a[1])) return '<div class="empty-box">No tags yet.</div>';
-    return `<table class="stable"><tr><th>Code</th><th>Tags</th><th title="Tags both coding passes gave, out of tags either gave">Both passes agreed</th></tr>${rows.map(({ k, a: x }) => `<tr><td><code>${esc(k)}</code></td><td>${x ? x[1].toLocaleString() : 0}</td><td title="${x ? `${x[0].toLocaleString()} of ${x[1].toLocaleString()} tags` : 'No tags yet'}">${!x || x[1] < 10 ? '–' : Math.round(100 * x[0] / x[1]) + '%'}</td></tr>`).join('')}</table>
+    return `<div class="itable-wrap"><table class="stable"><tr><th>Code</th><th>Tags</th><th title="Tags both coding passes gave, out of tags either gave">Both passes agreed</th></tr>${rows.map(({ k, a: x }) => `<tr><td><code>${esc(k)}</code></td><td>${x ? x[1].toLocaleString() : 0}</td><td title="${x ? `${x[0].toLocaleString()} of ${x[1].toLocaleString()} tags` : 'No tags yet'}">${!x || x[1] < 10 ? '–' : Math.round(100 * x[0] / x[1]) + '%'}</td></tr>`).join('')}</table></div>
       <p class="hint">Over everyone's latest current read. A code with fewer than 10 tags shows –.</p>`;
   }
   function fairHow() {
