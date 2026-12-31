@@ -767,7 +767,11 @@ h28.learn_name(ME, "New"); h28.learn_account(ME, {"u": "new"}); b28.data[ME] = {
 # the file comes free halfway through a change: what it held is still not lost
 for n, f, slow in (("archive", lambda: S.set_archived("call:c", True), "_call_lookup"), ("merges", lambda: S.unmerge_call("zz"), "kept_groups"), ("settings", lambda: S.save_settings(boost="off"), None)):
     if slow:
-        real_slow = getattr(S, slow); setattr(S, slow, lambda *a, **k: (held.discard(r28 / f"{n}.json"), real_slow(*a, **k))[1])
+        real_slow = getattr(S, slow)
+        def then_free(*a, **k):
+            try: return real_slow(*a, **k)
+            finally: held.discard(r28 / f"{n}.json")
+        setattr(S, slow, then_free)
     refused(f); held.add(r28 / f"{n}.json")
     if slow: setattr(S, slow, real_slow)
 names = lambda n: json.loads(real_open(r28 / f"{n}.json", encoding="utf-8"))
