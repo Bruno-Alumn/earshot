@@ -388,5 +388,62 @@ S.sync_log_deletion("call", "k", [[T0 - 60000, T0, CH["ch"]]], [], {}); on.set()
 put(T0 + 60000, S.SR + 1); until(lambda: wl.lines); time.sleep(.3)
 check([l[0] - T0 for l in wl.lines] == [60000.0], f"words still in the queue go with it; what is said later is kept ({[l[0] - T0 for l in wl.lines]})")
 
+# ---- a full disk: the log can't be written either, and that must not end anything
+class FullDisk:
+    encoding = "utf-8"
+    def write(self, x): raise OSError(28, "No space left on device")
+    def flush(self): raise OSError(28, "No space left on device")
+def printing(stream, f):
+    real = sys.stdout, sys.stderr; sys.stdout = sys.stderr = stream
+    try: return f()
+    except OSError: return "stopped"
+    finally: sys.stdout, sys.stderr = real
+check(printing(FullDisk(), lambda: print("x", flush=True)) == "stopped", "a full disk makes print() fail")
+check(printing(S.SafeLog(FullDisk()), lambda: print("x", flush=True) or "goes on") == "goes on" and S.SafeLog(FullDisk()).encoding == "utf-8", "but not through the server's own log")
+def failing(engine, repo, language):
+    def run(a):
+        if len(a) == S.SR + 9: raise RuntimeError("bad chunk")
+        return {"text": "Hello there.", "pieces": [("Hello there.", 0.0, 0.6)]}
+    return run
+fresh(); h, q, wl = loop(failing); T0 = int(time.time() * 1000) - 5000
+def spoken():
+    put(T0, S.SR + 9); put(T0 + 1000, S.SR + 1); until(lambda: wl.lines); return len(wl.lines)
+check(printing(S.SafeLog(FullDisk()), spoken) == 1, "the transcriber goes on after an error it couldn't log")
+
+# ---- the resource meter asks for the processes once a round, not once for each of them
+import psutil
+asked, real = [], psutil.Process.children
+def children(self, recursive=False): asked.append(self.pid); return [types.SimpleNamespace(pid=p) for p in ((9e6, 9e6 + 1, 9e6 + 2) if len(asked) % 2 else (9e6 + 2, 9e6 + 3, 9e6 + 4, 9e6 + 5))]
+psutil.Process.children = children; got = threading.Event()
+hm = types.SimpleNamespace(parent_pid=os.getppid(), res={}, audio_s=0.0, proc_s=0.0, latency=deque(), queue=None, refine_q=deque(), publish=lambda m: got.set(), model_ready=False)
+threading.Thread(target=lambda: S.Hub.sample_resources(hm), daemon=True).start(); until(lambda: len(asked) >= 2, 10); time.sleep(.3)
+check(len(asked) == 2, f"the resource meter lists the processes twice a round, however many there are ({len(asked)})")
+psutil.Process.children = real
+
+# ---- an update that needs new parts leaves a note until they are installed
+def repo(*parts, clash=False):
+    base = Path(tempfile.mkdtemp()); src, here = base / "src", base / "here"
+    def g(at, *a): subprocess.run(["git", "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "core.autocrlf=false", *a], check=True, capture_output=True)
+    src.mkdir(); g(src, "init", "-q", "-b", "main")
+    def put_in(at, v, names):
+        (at / "VERSION").write_text(v)
+        for n in names: (at / n).parent.mkdir(parents=True, exist_ok=True); (at / n).write_text(v)
+        g(at, "add", "-A"); g(at, "commit", "-qm", v)
+    put_in(src, "1.0.0", ["server/uv.lock", "app/desktop/package.json", "app/mac/build.sh", "server/server.py"]); g(base, "clone", "-q", str(src), str(here))
+    put_in(src, "1.0.1", parts); g(src, "tag", "-a", "v1.0.1", "-m", "notes")
+    if clash: put_in(here, "1.0.0", ["other"])
+    return here
+def updated(here, noted=None):
+    S.ROOT, S.PARTS_FILE = here, here / "update-parts.json"
+    if noted: S.PARTS_FILE.write_text(json.dumps(noted))
+    r = S.Updater(hub()).apply(); return r, json.loads(S.PARTS_FILE.read_text()) if S.PARTS_FILE.exists() else None
+was = S.ROOT, S.PARTS_FILE
+r, left = updated(repo("server/uv.lock")); check(r["ok"] and r["deps"] and left == {"rebuild": False, "app": False, "deps": True}, f"new Python packages are noted before Restart now ({r}, {left})")
+r, left = updated(repo("server/server.py")); check(r["ok"] and left is None, f"an update of code alone leaves no note ({r}, {left})")
+r, left = updated(repo("app/desktop/package.json"), {"deps": True}); check(r["ok"] and left == {"rebuild": True, "app": True, "deps": True}, f"what an earlier update left is kept ({r}, {left})")
+r, left = updated(repo("server/uv.lock", clash=True)); check(not r["ok"] and left is None, f"an update that couldn't go in leaves none ({r}, {left})")
+r, left = updated(repo("server/uv.lock", clash=True), {"app": True}); check(not r["ok"] and left == {"app": True}, f"or the one from before ({r}, {left})")
+S.ROOT, S.PARTS_FILE = was
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

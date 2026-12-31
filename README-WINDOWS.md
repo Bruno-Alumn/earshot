@@ -17,4 +17,4 @@ Live transcripts of your voice calls, with each person transcribed from their ow
 ## Notes
 - Needs Windows 10 or 11 (64-bit). Don't deafen yourself in the call: use **Mute call audio** instead.
 - To update, click **Update now** in the dashboard, or run `git pull` and then install.cmd again. Your `transcripts` folder is kept.
-- If something goes wrong, check `server.log` in this folder.
+- If something goes wrong, check `server.log` in this folder. If transcription stopped by itself, the reason is in `server-crash.log`.

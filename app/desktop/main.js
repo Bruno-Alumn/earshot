@@ -6,7 +6,7 @@
 //  - Discord window: discord.com in a built-in Chromium. page-hook.js is
 //    injected before Discord's scripts run and each person's audio is relayed
 //    to the server here.
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, powerMonitor, powerSaveBlocker,
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, Notification, powerMonitor, powerSaveBlocker,
   session, shell, desktopCapturer, systemPreferences, safeStorage } = require('electron');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
@@ -49,6 +49,7 @@ if (HIDDEN) {
 const PORT = Number(process.env.CT_PORT || 8765);
 const BASE = `http://127.0.0.1:${PORT}/`;
 const LOG = path.join(ROOT, TEST ? `server-test-${PORT}.log` : 'server.log');
+const CRASH_LOG = LOG.replace(/\.log$/, '-crash.log');       // the log of the last server that crashed (each start begins a new server.log)
 const ICON_PNG = path.join(ROOT, 'app', 'windows', 'icon.png');
 const ICON_ICO = path.join(ROOT, 'app', 'windows', 'icon.ico');
 const BG = { dark: '#111110', light: '#f4f4f2' };
@@ -166,13 +167,13 @@ async function startServer() {
     try { fs.closeSync(log); } catch {}
     if (!quitting) splash("The transcription server couldn't start. See the server log.", { error: true, offerStart: true });
   });
-  p.on('exit', (code) => {
+  p.on('exit', (code, sig) => {
     try { fs.closeSync(log); } catch {}
     if (server !== p) return;
     server = null;
     if (quitting || updating) return;
-    if (stoppedByUser) splash('The server is stopped. Nothing is being transcribed.', { offerStart: true });
-    else splash(`The server stopped unexpectedly (exit ${code}). See the server log.`, { error: true, offerStart: true });
+    if (stoppedByUser || code === 0) splash('The server is stopped. Nothing is being transcribed.', { offerStart: true });
+    else serverCrashed(code ?? sig);
     updateTray();
   });
   for (let i = 0; i < 480; i++) {                         // model loading can take a while the first time
@@ -181,6 +182,30 @@ async function startServer() {
     await sleep(500);
   }
   splash('The server is taking too long to start. See the server log.', { error: true });
+}
+
+// The server crashed: a call may be going on, and the dashboard is often hidden. Say so, and start it
+// again after 3 s, 6 s, 12 s… The sixth time in 10 minutes it stays down until you press Start.
+let serverCrashes = [];
+function serverCrashed(why) {
+  try { fs.copyFileSync(LOG, CRASH_LOG); } catch {}
+  const t = Date.now(); serverCrashes = serverCrashes.filter((x) => t - x < 600000).concat(t);
+  const n = serverCrashes.length, again = n < 6, wait = 3000 * 2 ** (n - 1), gen = startGen;
+  console.log(`server: crashed (${why})${again ? `; starting it again in ${wait / 1000} s` : '; it keeps crashing, so it stays stopped'}`);
+  splash(again ? `Transcription stopped because of an error. Starting it again in ${wait / 1000} seconds.`
+    : 'Transcription keeps stopping because of an error, so Earshot has stopped trying. Nothing is being transcribed.', { error: true, offerStart: true, offerLog: true });
+  if (n === 1) notify('Transcription stopped', 'Earshot is starting it again. What is said until then won\'t be in the transcript.');
+  if (!again) return notify('Transcription keeps stopping', 'Nothing is being transcribed. Open Earshot to start it again or see the log.');
+  setTimeout(() => {      // (you pressed Start or Stop meanwhile, or quit: that goes first)
+    if (gen === startGen && !server && !stoppedByUser && !quitting && !updating) startServer();
+  }, wait);
+}
+let notice = null;                 // (kept, or a click on it could be lost)
+function notify(title, body) {
+  if (HIDDEN || !Notification.isSupported()) return;
+  notice = new Notification({ title, body });
+  notice.on('click', showMain);
+  notice.show();
 }
 
 async function stopServer({ quiet = false } = {}) {
@@ -538,14 +563,20 @@ setInterval(autoJoinTick, AUTOJOIN_TICK);
 // ----------------------------------------------------------------- dashboard bridge
 ipcMain.on('ct:server', (e, action) => {
   if (!fromDash(e)) return;
-  ({ start: startServer, stop: stopServer, restart: restartServer })[action]?.();
+  ({ start: startServer, stop: stopServer, restart: restartServer, log: () => shell.openPath(fs.existsSync(CRASH_LOG) ? CRASH_LOG : LOG) })[action]?.();
 });
 ipcMain.handle('ct:save', async (e, name, content) => {
   if (!fromDash(e)) return false;
   const { canceled, filePath } = await dialog.showSaveDialog(dash, { defaultPath: path.join(app.getPath('downloads'), path.basename(name)) });
   if (canceled || !filePath) return false;
-  fs.writeFileSync(filePath, content, 'utf8');
-  return true;
+  // Written next to it first: a full disk must not leave half of it, or cut short the file it replaces.
+  const part = `${filePath}.${process.pid}.part`;
+  try { fs.writeFileSync(part, content, 'utf8'); fs.renameSync(part, filePath); return true; }
+  catch (e) {
+    console.log('save: failed:', e && e.code);
+    try { fs.rmSync(part, { force: true }); } catch {}
+    return { failed: true };
+  }
 });
 ipcMain.on('ct:relaunch', (e, opts) => { if (fromDash(e)) relaunchAfterUpdate(opts || {}); });
 ipcMain.on('ct:open-discord', (e, id) => { if (fromDash(e)) showDiscord(typeof id === 'string' ? id : undefined); });
@@ -584,19 +615,21 @@ ipcMain.handle('ct:set-channel-flag', (e, id, key, on) => (fromDash(e) ? setChan
 function setPaused(on) { paused = on; broadcast(); buildMenu(); }
 
 // ----------------------------------------------------------------- windows
-const SPLASH = ({ text, spin, error, offerStart }) => `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><style>
+const SPLASH = ({ text, spin, error, offerStart, offerLog }) => `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><style>
 html,body{margin:0;height:100%;overflow:hidden}
-body{display:grid;place-items:center;font:15px -apple-system,"Segoe UI",system-ui,sans-serif;background:${BG.light};color:#52514e}
+body{display:grid;place-items:center;font:14px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;background:${BG.light};color:#52514e}
 @media (prefers-color-scheme:dark){body{background:${BG.dark};color:#c3c2b7}}
-.s{width:28px;height:28px;border-radius:50%;border:3px solid #3987e544;border-top-color:#3987e5;animation:r 1s linear infinite;margin:0 auto 16px}
-@keyframes r{to{transform:rotate(360deg)}} .e{color:#e66767}
-button{margin-top:16px;font:inherit;font-size:14px;padding:8px 18px;border-radius:10px;border:0;background:#3987e5;color:#fff;cursor:pointer}
-</style></head><body><div style="text-align:center">${spin ? '<div class="s"></div>' : ''}<div class="${error ? 'e' : ''}">${text}</div>
-${offerStart ? '<button onclick="ctApp.server(\'start\')">Start server</button>' : ''}</div></body></html>`;
+.t{max-width:52ch;padding:0 24px;text-wrap:pretty}
+.s{width:22px;height:22px;border-radius:50%;border:2px solid #3987e544;border-top-color:#3987e5;animation:r 1s linear infinite;margin:0 auto 16px}
+@keyframes r{to{transform:rotate(360deg)}} .e{color:#c93534} @media (prefers-color-scheme:dark){.e{color:#e66767}} @media (prefers-reduced-motion:reduce){.s{animation-duration:4s}}
+button{margin:16px 4px 0;font:inherit;font-size:12.5px;min-height:30px;padding:5px 12px;border-radius:5px;border:1px solid #8886;background:none;color:inherit;cursor:pointer}
+button.p{background:#2672cf;border-color:#2672cf;color:#fff} button:focus-visible{outline:2px solid #3987e5;outline-offset:2px}
+</style></head><body><div style="text-align:center">${spin ? '<div class="s"></div>' : ''}<div class="t${error ? ' e' : ''}" role="status">${text}</div>
+${offerStart ? '<button class="p" onclick="ctApp.server(\'start\')">Start server</button>' : ''}${offerLog ? '<button onclick="ctApp.server(\'log\')">Open the log</button>' : ''}</div></body></html>`;
 
-function splash(text, { error = false, offerStart = false } = {}) {
+function splash(text, { error = false, offerStart = false, offerLog = false } = {}) {
   if (!dash || dash.isDestroyed()) return;
-  const html = SPLASH({ text, error, offerStart, spin: !error && !offerStart });
+  const html = SPLASH({ text, error, offerStart, offerLog, spin: !error && !offerStart });
   dash.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => {});
 }
 function showDashboard() { if (dash && !dash.isDestroyed()) dash.loadURL(BASE).catch(() => {}); }
@@ -1137,8 +1170,9 @@ function transcribeChannel(guildId, channelId) {
 const JOIN_CSS = `button[aria-label*="Join Voice" i], button[aria-label*="Join Call" i], [class*="joinButton"], [class*="joinButton"] button, #join {
   outline: 3px solid #f0b232 !important; outline-offset: 3px !important; box-shadow: 0 0 0 7px rgba(240,178,50,.35) !important; }`;
 async function showJoinHint(a) {
-  const w = winOf(a.id); if (!w) return;
+  const w = winOf(a.id); if (!w || !R(a.id).hint) return;              // (you joined before it was shown)
   try { R(a.id).hintCss = await w.webContents.insertCSS(JOIN_CSS); } catch {}
+  if (!R(a.id).hint) return clearJoinHint(a);
   w.setTitle(`${nameOf(a)}: click Join Voice to start transcribing`);
 }
 function clearJoinHint(a) {
@@ -1414,15 +1448,25 @@ async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps
   }
 }
 const updateFile = () => path.join(app.getPath('userData'), 'update-unfinished.json');
+const partsFile = () => path.join(ROOT, 'update-parts.json');     // the server's note, from when it put the new code in place
 function noteUpdate(left) {
-  if (Object.values(left).some(Boolean)) { writeJson(updateFile(), left); return; }
-  try { fs.rmSync(updateFile(), { force: true }); } catch {}
+  if (Object.values(left).some(Boolean)) { if (!writeJson(updateFile(), left)) return; }
+  else try { fs.rmSync(updateFile(), { force: true }); } catch {}
+  try { fs.rmSync(partsFile(), { force: true }); } catch {}
+}
+// What is still to be installed. untouched: "Restart now" was never pressed, so nothing of it is in yet.
+function updateLeft() {
+  const a = readJson(updateFile(), isObject).data, b = readJson(partsFile(), isObject).data;
+  const has = (k) => !!(a?.[k] || b?.[k]), left = { rebuild: IS_MAC && has('rebuild'), deps: has('deps'), app: has('app') };
+  if (Object.values(left).some(Boolean)) return { ...left, untouched: !!b };
+  if (a || b) noteUpdate({});
+  return null;
 }
 // An update that broke off (no internet, or the app was quit during it): the new code would run with old parts.
 async function finishUpdate() {
-  const left = readJson(updateFile(), isObject).data;
+  const left = updateLeft();
   if (!left) return false;
-  if (left.app && !left.deps && process.versions.electron === require('./package.json').devDependencies.electron) { noteUpdate({}); return false; }
+  if (left.app && !left.deps && !left.untouched && process.versions.electron === require('./package.json').devDependencies.electron) { noteUpdate({}); return false; }
   const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Finish the update', 'Later'], defaultId: 0, cancelId: 1,
     message: "The last update didn't finish", detail: 'Some of its parts still have to be downloaded. Until then Earshot may not work properly.' });
   if (response !== 0 || quitting || updating) return false;
@@ -1445,7 +1489,7 @@ const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${
   ':done', 'if exist .update rmdir /s /q .update', ''].join('\r\n');
 async function installUpdate({ rebuild, deps, appDeps }) {
   // The new code is in place already. Until the rest has worked too, it is noted here, and the next start goes on with it.
-  const left = readJson(updateFile(), isObject).data || {};        // (also what an earlier update left undone)
+  const left = updateLeft() || {};        // (also what an earlier update left undone)
   rebuild ||= !!left.rebuild; deps ||= !!left.deps; appDeps ||= !!left.app;
   noteUpdate({ rebuild, deps, app: appDeps });
   await stopServer({ quiet: true });

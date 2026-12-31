@@ -153,7 +153,7 @@ available, install Node.js from [nodejs.org](https://nodejs.org) and run
 `install.cmd` again.
 </details>
 
-If none of these help, [open an issue](https://github.com/Bruno-Alumn/earshot/issues/new) with the end of `server.log`.
+If none of these help, [open an issue](https://github.com/Bruno-Alumn/earshot/issues/new) with the end of `server.log`, or of `server-crash.log` if transcription stopped by itself.
 
 ## Privacy
 

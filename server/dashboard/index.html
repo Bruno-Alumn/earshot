@@ -304,6 +304,7 @@ body:not(.compact) .lcol > .card.grow:not([data-panel="transcript"]) { min-heigh
 .srowc { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .srowc select, .sform select, .sform input { font: inherit; font-size: 12.5px; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
 .srowc .hint { margin: 0; flex: 1 1 240px; }
+.ins-ctl { margin-bottom: 16px; }
 .sh2 { font-size: 12px; font-weight: 650; color: var(--text-muted); margin: 14px 0 6px; }
 .sh2 small { font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; margin-left: 6px; }
 .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
@@ -829,7 +830,12 @@ body.compact .bars { grid-template-columns: minmax(56px, 96px) minmax(32px, 1fr)
 .bar-row .name .swatch { flex: none; }
 .bar-row .name .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-row .num { white-space: nowrap; }
-.bar-row.sel .read { opacity: 1; }
+/* with a mouse, Read shows over the end of the bar of the row you point at: no empty column kept for it */
+@media (hover: hover) {
+  .bars, body.compact .bars { grid-template-columns: minmax(64px, 130px) minmax(48px, 1fr) auto; }
+  .bar-row .name { grid-area: 1 / 1; } .bar-row .track { grid-area: 1 / 2; } .bar-row .num { grid-area: 1 / 3; }
+  .bar-row .read { grid-area: 1 / 2; justify-self: end; }
+}
 @container (max-width: 340px) { .bar-row .num .dur { display: none; } }
 /* talk time outside a fill slot: scrolls past about 60% of the window, with the same fade as the fill version */
 .c-talk:not(.grow) .bars { max-height: min(60vh, 520px); padding-bottom: 12px; -webkit-mask-image: linear-gradient(#000 calc(100% - 14px), transparent); mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
@@ -1360,10 +1366,11 @@ function renderFeed(onlyAppend = false, around = null) {
     if (el) { anchor = shownLines[+el.dataset.li] || null; anchorOff = el.offsetTop - keepTop; }   // (data-li indexes the lines as last drawn)
   }
   const vis = visibleLines();
+  const missed = missedOf(currentCall());
   const nb = bgMode() === 'show' ? 0 : vis.filter((r) => r.bg).length;   // background lines are left out of the stats, so name them apart
-  $('#feedmeta').textContent = $('#feedmeta').title = (filter ? nameFor(filter) + ' · ' : '') + (vis.length - nb).toLocaleString() + (vis.length - nb === 1 ? ' line' : ' lines') + (nb ? ` + ${nb.toLocaleString()} background` : '') + (query ? ' matching' : '');
+  $('#feedmeta').textContent = $('#feedmeta').title = (filter ? nameFor(filter) + ' · ' : '') + (vis.length - nb).toLocaleString() + (vis.length - nb === 1 ? ' line' : ' lines') + (nb ? ` + ${nb.toLocaleString()} background` : '') + (query ? ' matching' : '') + (missed && lines.length ? ` · ${missed === 1 ? '1 day' : missed + ' days'} not read yet` : '');
   if (!onlyAppend) feedStale = feedCut = false;
-  if (!vis.length) { feed.innerHTML = `<div class="empty">${lines.length ? 'Nothing matches.' : 'Waiting for someone to speak…'}</div>`; lastRenderedCount = 0; return; }
+  if (!vis.length) { feed.innerHTML = `<div class="empty">${lines.length ? 'Nothing matches.' : missed ? 'Could not read these lines. Trying again…' : 'Waiting for someone to speak…'}</div>`; lastRenderedCount = 0; return; }
   if (onlyAppend && feed.querySelector(':scope > .empty')) onlyAppend = false;   // the placeholder goes: draw it all
   if (onlyAppend && feedCut) {       // reading far back, with the newest lines not drawn: nothing to add on screen
     lineIdx = new Map(lines.map((r, i) => [r, i])); shownLines = lines;
@@ -2047,7 +2054,10 @@ let appState = {};
 desk?.onState((s) => { appState = s || {}; renderState?.(); refreshPop?.(); renderMute?.(); renderAuto?.(); });
 // Save a file: native Save dialog in the apps, a download in a browser.
 function saveFile(name, content, mime = 'text/plain') {
-  if (desk) return desk.save(name, content);
+  if (desk) {
+    const no = () => toast("Could not save the file. The disk may be full, or the file may be open in another program.");
+    return desk.save(name, content).then((r) => { if (r?.failed) no(); return r; }, no);
+  }
   if (window.pywebview?.api?.save) return window.pywebview.api.save(name, content);
   if (window.webkit?.messageHandlers?.app) return window.webkit.messageHandlers.app.postMessage({ action: 'save', name, content });
   const a = document.createElement('a');
@@ -2179,8 +2189,8 @@ function spark(vals, max) {
 const gb = (mb) => (mb == null ? '–' : mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : Math.round(mb) + ' MB');
 const pct = (v) => (v == null ? '–' : (v < 10 ? v.toFixed(1) : Math.round(v)) + '%');
 const METRICS = [
-  { id: 'cpu', name: 'CPU', on: true, has: (r) => r.cpuTotal != null, v: (r) => pct(r.cpuTotal), s: (r) => `speech ${pct(r.cpuServer)} · app and call windows ${pct(r.cpuApp)} · of all ${r.cores} cores`, h: 'cpuTotal', max: 25 },
-  { id: 'mem', name: 'Memory', on: true, has: (r) => r.memTotalMB != null, v: (r) => gb(r.memTotalMB), s: (r) => `speech ${gb(r.memServerMB)} · app and call windows ${gb(r.memAppMB)}`, h: 'memTotalMB' },
+  { id: 'cpu', name: 'CPU', on: true, has: (r) => r.cpuTotal != null, v: (r) => pct(r.cpuTotal), s: (r) => `speech ${pct(r.cpuServer)}${r.memAppMB ? ` · app and call windows ${pct(r.cpuApp)}` : ''} · of all ${r.cores} cores`, h: 'cpuTotal', max: 25 },
+  { id: 'mem', name: 'Memory', on: true, has: (r) => r.memTotalMB != null, v: (r) => gb(r.memTotalMB), s: (r) => `speech ${gb(r.memServerMB)}${r.memAppMB ? ` · app and call windows ${gb(r.memAppMB)}` : ''}`, h: 'memTotalMB' },
   { id: 'model', name: 'Models', on: true, has: (r) => r.modelMB != null, v: (r) => gb(r.modelMB), s: (r) => (r.unified ? 'in shared memory (Apple Silicon)' : 'on the graphics card'), h: 'modelMB' },
   { id: 'vram', name: 'VRAM', on: true, has: (r) => r.vramTotalMB != null, v: (r) => gb(r.vramUsedMB), s: (r) => `of ${gb(r.vramTotalMB)}${r.gpuName ? ' · ' + esc(r.gpuName) : ''} · all programs`, h: 'vramUsedMB' },
   { id: 'gpu', name: 'GPU load', on: false, has: (r) => r.gpuLoad != null, v: (r) => pct(r.gpuLoad), s: () => 'whole graphics card', h: 'gpuLoad', max: 100 },
@@ -2286,7 +2296,7 @@ function modelsHtml(where) {
       <input type="radio" name="mlive-${where}" data-mlive="${esc(m.id)}" ${on ? 'checked' : ''} ${busy ? 'disabled' : ''}></label>`;
   }).join('');
   const status = busy ? `Loading ${esc(busy)}… new lines wait and are transcribed once it's ready.`
-    : !st.modelReady ? (st.modelError ? `${esc(liveName)} isn't running. New lines wait until it is.` : `Loading ${esc(liveName)}…`)
+    : !st.modelReady ? (st.modelError ? 'New lines wait, and are transcribed once it works.' : `Loading ${esc(liveName)}…`)
     : `Running ${esc(liveName)}${rewrite ? ', and 2B rewrites each line' : ''} · ${st.res?.speed ? 'now ' + Math.round(st.res.speed) + '× real time' : 'idle'}`;
   const rw = canRewrite ? `<label class="srow mrw"><span><b>Rewrite each line with 2B a few seconds later</b>
       <small>${live === M2B ? '2B already writes the lines live. Pick 470M as the live model to use this.' : 'More accurate. Needs about 9 GB of memory.' + (rewrite && st.refined ? ` ${st.refined.toLocaleString()} lines rewritten so far.` : '')}</small></span>
@@ -2302,7 +2312,8 @@ function wireModels(root) {
   const send = async (ids) => {
     root.querySelectorAll('input[data-mlive], input[data-mrewrite]').forEach((x) => { x.disabled = true; });
     inlinePainted.delete(root);   // the inputs changed under the saved HTML: repaint next time even if it reads the same
-    await api('/api/models/select?ids=' + encodeURIComponent(ids.join(','))).catch(() => {});
+    const r = await api('/api/models/select?ids=' + encodeURIComponent(ids.join(','))).catch(() => null);
+    if (!r?.ok) toast(r?.error || 'Could not change the speech model. Try again in a moment.');
     await loadModels();
   };
   root.querySelectorAll('input[data-mlive]').forEach((b) => b.onchange = () => {
@@ -4250,13 +4261,13 @@ const nf = (n) => Number(n).toLocaleString();
 const iPct = (a, b) => b ? Math.round(100 * a / b) : 0;
 const iPlural = (n, w, ws) => `${nf(n)} ${n === 1 ? w : (ws || w + 's')}`;
 
-function insControls(I) {
+function insControls(I, tiles = false) {        // tiles: the totals are in the tiles right under it
   const per = [['all', 'All time'], ['7d', 'Last 7 days'], ['24h', 'Last 24 hours']];
   const span = I.from ? `${fmtDay(I.from)} to ${fmtDay(I.to)}` : '';
   return `<div class="srowc ins-ctl">
     <select data-i="srv" aria-label="Server"><option value="">Every server</option>${insOpts.srv && !I.servers.some((s) => s.key === insOpts.srv) ? `<option value="${esc(insOpts.srv)}" selected>The server you picked (quiet in this span)</option>` : ''}${I.servers.map((s) => `<option value="${esc(s.key)}" ${s.key === insOpts.srv ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
     <select data-i="period" aria-label="Time span">${per.map(([k, l]) => `<option value="${k}" ${k === insOpts.period ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <span class="hint">${span ? `${esc(span)} · ` : ''}${iPlural(I.totals.lines, 'line')} from ${iPlural(I.totals.people, 'person', 'people')}. Worked out from the transcripts alone.</span></div>`;
+    <span class="hint">${span ? `${esc(span)}${tiles ? '. ' : ' · '}` : ''}${tiles ? '' : `${iPlural(I.totals.lines, 'line')} from ${iPlural(I.totals.people, 'person', 'people')}. `}Worked out from the transcripts alone.</span></div>`;
 }
 
 // plain sentences about what stands out; each one names who and how much
@@ -4327,7 +4338,7 @@ function insOverview(I) {
   const tile = (l, v, sub) => `<div class="stile itile"><div class="sth"><span>${l}</span></div><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
   const f = insFindings(I);
   const days = I.days.length > 1 ? `<h2 class="sh2">Lines per day</h2>${insBars(I.days.map((d) => d.lines), I.days.map((d, i) => I.days.length <= 14 || i % Math.ceil(I.days.length / 10) === 0 ? fmtDay(new Date(d.day + 'T12:00')) : ''), I.days.map((d) => `${fmtDay(new Date(d.day + 'T12:00'))}: ${iPlural(d.lines, 'line')}, ${iPlural(d.words, 'word')}, ${iPlural(d.people, 'person', 'people')}`))}` : '';
-  return `${insControls(I)}
+  return `${insControls(I, true)}
     <div class="sgrid itiles">${tile('Talking', `${T.hours}h`, `over ${iPlural(T.calls, 'call')}`)}${tile('Lines', nf(T.lines), `${nf(T.words)} words`)}${tile('People', nf(T.people), `in ${iPlural(T.channels, 'channel')}`)}${tile('Different words', nf(T.vocab))}${T.questions ? tile('Questions', nf(T.questions), `${iPct(T.answered, T.questions)}% answered`) : ''}</div>
     ${f.length ? `<h2 class="sh2">What stands out</h2><ul class="ifind">${f.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
     ${days}
@@ -4901,6 +4912,8 @@ function noteLive(map, recs) { const at = Date.now(); for (const r of recs) if (
 const dayRead = new Map();                            // day -> when the read now in the cache was asked for
 // fresh: true reads every day again, a Set only those days
 let dayAgain = 0;
+const dayMissed = new Set();                          // days that couldn't be read at all yet
+const missedOf = (c) => c ? daysOf(c).filter((d) => dayMissed.has(d)).length : 0;
 async function dayLines(d, fresh = false) {
   if (fresh instanceof Set) fresh = fresh.has(d);
   if (!fresh && dayCache.has(d)) return dayCache.get(d);
@@ -4908,14 +4921,15 @@ async function dayLines(d, fresh = false) {
   let recs = null;
   try { const r = await fetch('/api/day?d=' + d); const j = await r.json(); if (r.ok && Array.isArray(j)) recs = j; } catch {}
   if (!recs) {                                    // a failed read isn't an empty day: keep what was there, try again later
-    if (fresh) { syncDays.add(d); clearTimeout(dayAgain); dayAgain = setTimeout(() => { if (ws?.readyState === 1) syncArrived({ days: [] }); }, 3000); }
+    if (!dayCache.has(d)) dayMissed.add(d);
+    syncDays.add(d); clearTimeout(dayAgain); dayAgain = setTimeout(() => { if (ws?.readyState === 1) syncArrived({ days: [] }); }, 3000);
     return dayCache.get(d) || [];
   }
   if ((dayRead.get(d) || 0) > asked && dayCache.has(d)) return dayCache.get(d);   // a later read answered first
   const ids = new Set(recs.map((r) => r.id).filter(Boolean));
   const late = [...liveRecs.values()].filter((v) => v.at >= asked - 1000 && !ids.has(v.r.id) && !liveGone.has(v.r.id) && dayOf(v.r.t) === d).map((v) => v.r);   // arrived while the server was reading
   recs = recs.filter((r) => !liveGone.has(r.id)).concat(late).sort((a, b) => a.t - b.t);   // (in time order: linesOf counts on it)
-  dayCache.set(d, recs); dayRead.set(d, asked);
+  dayCache.set(d, recs); dayRead.set(d, asked); dayMissed.delete(d);
   return recs;
 }
 const dayOf = (t) => { const x = new Date(t); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
@@ -5039,8 +5053,13 @@ async function loadCalls() {
 let hq = '', hqTimer;
 // a hit's channel in the list (the server says which call it is in)
 const hitChannel = (h) => h.call ? channelOf(calls.find((c) => c.id === h.call || partsOf(c).some((p) => p.id === h.call))) : null;
-let hqHits = [], hqTotal = 0, hqCh = '';
+let hqHits = [], hqTotal = 0, hqCh = '', hqFailed = false;
 function renderHits() {
+  if (hqFailed) {
+    $('#calls').innerHTML = `<div class="empty">Search didn't work.<br><button class="linkbtn" id="hq-again">Search again</button></div>`;
+    $('#hq-again').onclick = () => { $('#hq').focus(); searchAll(); };
+    return;
+  }
   const all = hqHits.filter((h) => !(h.bg && bgMode() === 'hide')).map((h) => ({ h, ch: hitChannel(h) }));
   const chs = [...new Map(all.filter((x) => x.ch).map((x) => [x.ch.id, x.ch])).values()];
   if (hqCh && !chs.some((c) => c.id === hqCh)) hqCh = '';
@@ -5058,16 +5077,18 @@ function renderHits() {
 }
 $('#hq').oninput = () => {
   clearTimeout(hqTimer);
-  hqTimer = setTimeout(async () => {
-    hq = $('#hq').value.trim();
-    if (hq.length < 2) { hqHits = []; return renderCalls(); }
-    const want = hq;
-    const r = await fetch('/api/search?q=' + encodeURIComponent(hq)).then((x) => x.json()).catch(() => []);
-    if (want !== hq) return;                       // typed on meanwhile
-    hqHits = Array.isArray(r) ? r : r.hits || []; hqTotal = Array.isArray(r) ? r.length : r.total || hqHits.length;
-    renderHits();
-  }, 200);
+  hqTimer = setTimeout(searchAll, 200);
 };
+async function searchAll() {
+  hq = $('#hq').value.trim();
+  if (hq.length < 2) { hqHits = []; hqFailed = false; return renderCalls(); }
+  const want = hq;
+  const r = await fetch('/api/search?q=' + encodeURIComponent(hq)).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (want !== hq) return;                       // typed on meanwhile
+  hqFailed = !r || !(Array.isArray(r) || Array.isArray(r.hits));
+  hqHits = hqFailed ? [] : Array.isArray(r) ? r : r.hits; hqTotal = Array.isArray(r) ? r.length : r?.total || hqHits.length;
+  renderHits();
+}
 
 function renderAll() { rebuildKeys(); const s = stats(); renderKPIs(s); renderBars(s); renderActivity(s); renderTimeline(s); renderWords(); renderFeed(); renderState(); if (panelShown('persona')) renderPers(); renderSpotlight(); }
 let qTimer; $('#q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { query = $('#q').value.trim(); feedFollow = true; renderFeed(); }, 120); };

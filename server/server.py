@@ -2096,6 +2096,11 @@ def vtuple(v: str) -> tuple:
     return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3]) or (0,)
 
 
+# What a new version still needs besides its code (Python packages, a new Electron), noted before the
+# code goes in: "Restart now" installs it, and if you quit instead, the app asks at its next start.
+PARTS_FILE = ROOT / "update-parts.json"
+
+
 class Updater:
     def __init__(self, hub: "Hub"):
         self.hub = hub
@@ -2132,6 +2137,14 @@ class Updater:
                   available=bool(latest) and vtuple(latest) > vtuple(st["current"]))
         return st
 
+    @staticmethod
+    def note_parts(needs: dict):
+        if not needs:
+            return PARTS_FILE.unlink(missing_ok=True)
+        tmp = PARTS_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(needs), encoding="utf-8")
+        swap_in(tmp, PARTS_FILE)
+
     def apply(self) -> dict:
         with self.lock:
             st = self.check()
@@ -2154,13 +2167,24 @@ class Updater:
                 if rc != 0:                      # (else the error text would be taken for file names)
                     return {"ok": False, "error": "Couldn't compare this copy with " + tag + ": " + changed[-200:]}
                 files = [f for f in changed.splitlines() if f.strip()]
+                needs = {"rebuild": any(f.startswith(("app/mac/", "app/desktop/package")) for f in files),
+                         "app": any(f.startswith("app/desktop/package") for f in files),   # new Electron / npm packages
+                         "deps": any(f in ("server/pyproject.toml", "server/uv.lock") for f in files)}
+                old = read_saved(PARTS_FILE)                # (an earlier update's, still to do)
+                if any(needs.values()):
+                    try:
+                        self.note_parts({k: bool(v or old.get(k)) for k, v in needs.items()})
+                    except OSError as e:
+                        return {"ok": False, "error": f"Couldn't write to Earshot's folder ({e.strerror or e}). Is the disk full?"}
                 rc, out = git("merge", "--ff-only", "--quiet", tag)
                 if rc != 0:
+                    try:
+                        self.note_parts(old)
+                    except OSError:
+                        pass                                 # (at worst the app offers to install what is there already)
                     return {"ok": False, "error": "Couldn't fast-forward to " + tag + ": " + out[-200:]}
                 result = {"ok": True, "from": st["current"], "version": self.current(), "files": len(files),
-                          "rebuildMac": any(f.startswith("app/mac/") or f.startswith("app/desktop/package") for f in files),
-                          "app": any(f.startswith("app/desktop/package") for f in files),   # new Electron / npm packages
-                          "deps": any(f in ("server/pyproject.toml", "server/uv.lock") for f in files),
+                          "rebuildMac": needs["rebuild"], "app": needs["app"], "deps": needs["deps"],
                           "server": any(f.startswith("server/") for f in files)}
                 st.update(applied=result, available=False, current=self.current())
                 return result
@@ -2388,11 +2412,11 @@ class Hub:
             try:
                 me = tracked(os.getpid())
                 app_pids: list[int] = []
+                server_pids = [me.pid] + [c.pid for c in me.children(recursive=True)]      # (once: it looks at every process there is)
+                own = set(server_pids)
                 if self.parent_pid and psutil.pid_exists(self.parent_pid):
                     parent = psutil.Process(self.parent_pid)
-                    app_pids = [parent.pid] + [c.pid for c in parent.children(recursive=True) if c.pid != me.pid
-                                               and c.pid not in {x.pid for x in me.children(recursive=True)}]
-                server_pids = [me.pid] + [c.pid for c in me.children(recursive=True)]
+                    app_pids = [parent.pid] + [c.pid for c in parent.children(recursive=True) if c.pid not in own]
                 live = set(server_pids + app_pids)
                 for pid in list(procs):
                     if pid not in live:
@@ -6321,7 +6345,7 @@ async def main():
     # Windows has no Ctrl-C for windowless processes).
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
-    request_stop = lambda why: (print(why, flush=True), loop.call_soon_threadsafe(stop.set))
+    request_stop = lambda why: (loop.call_soon_threadsafe(stop.set), print(why, flush=True))
 
     if args.parent_pid:
         def watch_parent():
@@ -6360,7 +6384,8 @@ async def main():
         print("md:", type(e).__name__, e, flush=True)
     updater = Updater(hub)
     def people_files_loop():
-        """Keep people/<username>.md current for everyone who spoke (every 30 s)."""
+        """Keep people/<username>.md current for everyone who spoke. Each one is that
+        person's whole history written again, so every 5 minutes (and at each start)."""
         dirty = set(hub.people_dir)                            # everyone known, once at start
         while True:
             try:
@@ -6369,7 +6394,7 @@ async def main():
             except Exception as e:                             # one bad moment must not end this for good
                 print("people files:", type(e).__name__, e, flush=True)
                 hub.people_dirty |= dirty
-            time.sleep(30)
+            time.sleep(300)
             dirty, hub.people_dirty = hub.people_dirty, set()
     threading.Thread(target=people_files_loop, daemon=True).start()
     persona = PersonalityReader()
@@ -6829,12 +6854,38 @@ async def main():
         os._exit(0)                               # all is saved: don't wait for it
 
 
+class SafeLog:
+    """The log goes to a file, and on a full disk print() itself fails. That would end the thread
+    that said something (the transcriber, for one), so a message that can't be written is dropped."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        try:
+            return self.stream.write(text)
+        except (OSError, ValueError):             # (ValueError: closed)
+            return len(text)
+
+    def flush(self):
+        try:
+            self.stream.flush()
+        except (OSError, ValueError):
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 if __name__ == "__main__":
-    for stream in (sys.stdout, sys.stderr):
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+        if stream is not None:
+            setattr(sys, name, SafeLog(stream))
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

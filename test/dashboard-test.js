@@ -20,7 +20,7 @@ function callsOf(recs, split = 0) {
 }
 let browser;
 async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/', plugins = [], layout = null }, fn) {
-  const st = { recs, callsFail: false, refuse: false, dayDelay: 0, dayFail: false, asked: [], reads: [], split, settings };
+  const st = { recs, callsFail: false, refuse: false, dayDelay: 0, dayFail: false, searchFail: false, asked: [], reads: [], split, settings };
   const p = await browser.newPage({ viewport: { width: 1500, height: 900 } });
   const errors = []; p.on('pageerror', (e) => errors.push(e.message));
   if (layout) await p.addInitScript((l) => localStorage.setItem('ct-layout-share', l), JSON.stringify(layout));
@@ -52,6 +52,8 @@ async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/'
     if (u.pathname === '/api/persona/info' && st.infoDelay) await new Promise((q) => setTimeout(q, st.infoDelay));
     if (u.pathname.startsWith('/api/persona')) return J({ reads: null, error: 'Anthropic refused the API key. Check it in Settings.', lines: 5, first: 50 });
     if (u.pathname === '/api/people') return J([]);
+    if (u.pathname === '/api/search') return st.searchFail ? J({ error: 'x' }, 500) : J({ hits: st.hits || [], total: (st.hits || []).length });
+    if (u.pathname === '/api/models/select') return J({ error: 'Choose at least one model.' }, 400);
     if (u.pathname === '/api/names') return J({});
     return J({ error: 'no' }, 404);
   });
@@ -101,6 +103,20 @@ const tests = [
     h.st.dayFail = false; await h.line(L('n1', noon + 500, 'after the failure'));
     await h.shows(3);
     ok('the next line reads the day again', same(await h.feed(), ['old one', 'old two', 'after the failure']), await h.feed());
+  }),
+  () => page('failures say so', { recs: [L('y1', noon - 86400000, 'yesterday'), ...base()] }, async (h) => {
+    await h.shows(3); h.st.dayFail = true; await h.p.evaluate(() => { __ws.readyState = 1; dayCache.clear(); return showCall(); });
+    ok('lines that can\'t be read aren\'t shown as an empty call', /Could not read/.test(await h.p.textContent('#feed')), await h.p.textContent('#feed'));
+    h.st.dayFail = false; ok('and they are read again without a new line', await h.until(() => document.querySelectorAll('#feed .line').length === 3), await h.feed());
+    h.st.dayFail = true; await h.p.evaluate((d) => { dayCache.delete(d); return showCall(); }, dayOf(noon - 86400000));
+    ok('one day of several missing: it says that too', /1 day not read yet/.test(await h.p.textContent('#feedmeta')) && (await h.feed()).length === 2, [await h.p.textContent('#feedmeta'), await h.feed()]);
+    h.st.dayFail = false; ok('until it is there', await h.until(() => document.querySelectorAll('#feed .line').length === 3 && !/not read/.test(document.querySelector('#feedmeta').textContent)));
+    h.st.searchFail = true; await h.p.fill('#hq', 'old'); ok('a search that fails isn\'t "0 matches"', await h.until(() => /didn't work/.test(document.querySelector('#calls').textContent)) && !/match/.test(await h.p.textContent('#calls')), await h.p.textContent('#calls'));
+    h.st.searchFail = false; h.st.hits = [{ ...L('a1', noon - 60000, 'old one'), day: dayOf(noon) }]; await h.p.click('#hq-again'); ok('Search again does', await h.until(() => /1 match/.test(document.querySelector('#calls').textContent)) && await h.p.evaluate(() => document.activeElement.id === 'hq'), await h.p.textContent('#calls'));
+    await h.p.fill('#hq', 'nothing'); h.st.hits = []; ok('nothing found still says so', await h.until(() => /No matches/.test(document.querySelector('#calls').textContent)));
+    const told = () => h.until(() => document.querySelector('#toast')?.style.display === 'block'), toast = () => h.p.evaluate(() => { const t = document.querySelector('#toast'), x = t?.textContent; if (t) t.style.display = 'none'; return x; });
+    await h.p.evaluate(() => { const d = document.createElement('div'); d.id = 'mm'; d.innerHTML = '<input type="radio" data-mlive="x">'; document.body.append(d); wireModels(d); d.firstChild.click(); });
+    await told(); ok('a speech model the server refuses says why', /at least one model/.test(await toast()));
   }),
   () => page('a line the read already had', { recs: base() }, async (h) => {
     await h.shows(2);

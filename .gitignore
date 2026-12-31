@@ -28,6 +28,7 @@ plugins/*
 
 # per-install settings (written by the app)
 settings.json
+update-parts.json
 .claude/
 merges.json
 people.json

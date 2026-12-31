@@ -157,7 +157,7 @@ function windowsUpdate() {
   fs.rmSync(root, { recursive: true, force: true });
 }
 async function updating() {
-  const noted = [], did = [], c = { updating: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: () => ({ data: c.left }), isObject: (x) => !!x, fs: { rmSync() { c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
+  const noted = [], did = [], c = { updating: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = d; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
   vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.state = () => updating;', c);
   await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
   // no internet: the server's new parts can't be downloaded
@@ -169,6 +169,13 @@ async function updating() {
   const again = await c.finish(); await settle();
   ok('the next start asks, and finishes it', again && asked === 1 && did.includes('install') && did.includes('exit') && !c.left, [did, c.left]);
   ok('and then there is nothing left to ask', !(await c.finish()) && asked === 1);
+  // "Update now", then quit instead of "Restart now": only the server's own note says what is missing
+  c.updating = c.quitting = false; did.length = 0; c.parts = { rebuild: true, app: false, deps: true };
+  ok('quit without "Restart now": the next start asks too, and installs it', await c.finish() && (await settle(), asked === 2) && did.includes('install') && did.includes('exit') && !c.left && !c.parts, [asked, did, c.left, c.parts]);
+  c.updating = c.quitting = false; did.length = 0; c.parts = { rebuild: true, app: false, deps: false };
+  ok('nothing to ask when only the Mac app changed and this isn\'t a Mac', !(await c.finish()) && asked === 2 && !c.parts, [asked, c.parts]);
+  c.quitting = c.updating = false; c.parts = { app: true, deps: false }; c.dialog = { showMessageBox: async () => { asked++; return { response: 1 }; } };
+  ok('"Later" keeps the note for the next start', !(await c.finish()) && asked === 3 && !!c.parts, [asked, c.parts]); c.parts = null;
   c.quitting = false;
   c.updating = false; c.app.relaunch = () => { throw new Error('disk full'); }; did.length = 0; await c.go({}).catch(() => {});
   const threw = [c.state(), [...did], c.said];
@@ -325,6 +332,56 @@ async function restart() {
   const starting = c.start(); await sleep(100 / SPEED); await c.stop(); await starting; await sleep(1500 / SPEED);
   ok('Stop pressed while Start clears a leftover server: none is started', n === before && !owner && !c.now(), [n - before, owner?.pid]);
 }
+// The server crashes: started again by itself, unless you (or the app) decided otherwise meanwhile.
+async function crashed() {
+  const make = () => {
+    const x = { said: [], told: [], waits: [], n: 0, copied: 0 };
+    const c = { console: { log() {} }, setTimeout: (f, ms) => { x.waits.push(ms); return quick(f, ms); }, process: { env: {}, pid: 1 }, fs: { openSync: () => 1, closeSync() {}, existsSync: () => true, copyFileSync() { x.copied++; } }, path, LOG: 'x.log', CRASH_LOG: 'x-crash.log', SERVER_DIR: '/s', PORT: 1,
+      TEST: false, HIDDEN: false, IS_WIN: false, quitting: false, stoppedByUser: false, stopping: null, updating: false, server: null, splash: (t, o = {}) => x.said.push([t, o]), showDashboard() {}, showMain() {}, updateTray() {}, killTree: async () => {},
+      Notification: Object.assign(function (o) { x.told.push(o.title); return { on() {}, show() {} }; }, { isSupported: () => true }),
+      sleep: (ms) => new Promise((f) => quick(f, ms)), serverUp: async () => !!x.up, listeningPids: async () => [], request: async () => {},
+      spawn: () => { x.n++; x.up = true; x.p = Object.assign(new EventEmitter(), { pid: x.n, exitCode: null }); return x.p; } };
+    vm.createContext(c); vm.runInContext(cut('function serverPython', '// ----------------------------------------------------------------- accounts') + '\nthis.start = startServer; this.stop = stopServer; this.set = (k, v) => { if (k === "quitting") quitting = v; else updating = v; };', c);
+    x.die = (code, sig = null) => { x.up = false; x.p.exitCode = code; x.p.emit('exit', code, sig); };
+    return Object.assign(x, { c });
+  };
+  const later = (ms) => sleep(ms / SPEED + 60);
+  let x = make(); await x.c.start(); x.die(1);
+  ok('the server crashes: it says so, keeps its log and tells you', /stopped because of an error/.test(x.said.at(-1)[0]) && x.said.at(-1)[1].offerStart && x.copied === 1 && x.told.length === 1, [x.said.at(-1), x.copied, x.told]);
+  await later(3000); ok('and starts again by itself', x.n === 2, x.n);
+  x.die(null, 'SIGSEGV'); await later(6000); ok('the second time it waits longer, without another message', x.waits.join() === '3000,6000' && x.n === 3 && x.told.length === 1, [x.waits, x.n, x.told]);
+  for (let i = 0; i < 3; i++) { x.die(1); await later(3000 * 2 ** (i + 2)); }
+  ok('five crashes: still tried', x.n === 6, x.n); x.die(1); const said = x.said.at(-1); await later(100000);
+  ok('the sixth: it stays stopped, and says so', x.n === 6 && /stopped trying/.test(said[0]) && said[1].offerStart && x.told.length === 2, [x.n, said, x.told]);
+  await x.c.start(); ok('Start still works', x.n === 7, x.n);
+  x = make(); await x.c.start(); x.die(1); x.c.stop(); await later(3500); ok('Stop pressed while it waits: it stays stopped', x.n === 1, x.n);
+  x = make(); await x.c.start(); x.die(1); await x.c.start(); await later(3500); ok('Start pressed while it waits: one server, not two', x.n === 2, x.n);
+  for (const k of ['quitting', 'updating']) { x = make(); await x.c.start(); x.die(1); x.c.set(k, true); await later(3500); ok(`${k} while it waits: none is started`, x.n === 1, x.n); }
+  x = make(); await x.c.start(); x.die(0); await later(3500); ok('a server that was asked to stop (not a crash) stays stopped', x.n === 1 && !x.told.length && /is stopped/.test(x.said.at(-1)[0]), [x.n, x.told, x.said.at(-1)]);
+  // taken out of the call while the server was down
+  const w = world(), now = Date.now(); w.r.wsOpen = false; w.r.lastIn = { channelId: CH, guildId: G, at: now - 21000, outAt: now - 20000 }; w.c.tick(); await settle();
+  Object.assign(w.r, { wsOpen: true, statusAt: Date.now() }); w.c.tick(); await settle(); w.c.tick(); await settle();
+  ok('a kick from while it was down: auto-join stays out when it is back', !w.w.loads.length && !w.wc.clicks && !!w.r.autoStop?.[G], [w.w.loads, w.wc.clicks, w.r.autoStop]);
+}
+// "Save as file" on a disk that refuses
+async function saving() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-save-')), file = path.join(dir, 'a.txt'); fs.writeFileSync(file, 'the old one'); let full = true, to = file; const on = {};
+  const c = { ipcMain: { handle: (n, f) => { on[n] = f; } }, fromDash: () => true, dash: null, app: { getPath: () => dir }, path, process, console: { log() {} }, dialog: { showSaveDialog: async () => ({ canceled: !to, filePath: to }) },
+    fs: { ...fs, writeFileSync: (f, t, e) => { fs.writeFileSync(f, full ? t.slice(0, 2) : t, e); if (full) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); } } };
+  vm.createContext(c); vm.runInContext(cut("ipcMain.handle('ct:save'", "ipcMain.on('ct:relaunch'"), c); const save = () => on['ct:save']({}, 'a.txt', 'the new one'), now = () => [fs.readFileSync(file, 'utf8'), fs.readdirSync(dir).length];
+  let r = await save(); ok('a save the disk refuses: it says so, and the file it would replace is untouched', r?.failed && now().join() === 'the old one,1', [r, now()]);
+  full = false; r = await save(); ok('a save that works', r === true && now().join() === 'the new one,1', [r, now()]);
+  to = undefined; ok('Cancel is not a failure', await save() === false); fs.rmSync(dir, { recursive: true });
+}
+// "Click Join Voice" shows 2.5 s after the page: not when you have joined by then
+async function joinHint() {
+  const did = [], r = { hint: {} }; let during = () => {};
+  const c = { R: () => r, nameOf: () => 'L', winOf: () => ({ setTitle: (t) => did.push(t), webContents: { insertCSS: async () => { during(); return 'k'; }, removeInsertedCSS: async () => did.push('removed') } }) };
+  vm.createContext(c); vm.runInContext(cut('const JOIN_CSS', '// ----------------------------------------------------------------- auto-join') + '\nthis.show = showJoinHint;', c);
+  await c.show({}); ok('the hint shows', /click Join Voice/.test(did.at(-1)), did);
+  did.length = 0; r.hint = null; await c.show({}); ok('not when you joined first', !did.length, did);
+  r.hint = {}; during = () => { r.hint = null; }; await c.show({}); ok('nor when you join just then', did.includes('removed') && !/click Join/.test(did.at(-1)), did);
+}
 // A voice blip, a kick that is overtaken by the next join, and one too quick to be seen.
 async function blips() {
   const now = Date.now(), out = (ago) => ({ channelId: CH, guildId: G, at: now - ago - 1000, outAt: now - ago });
@@ -461,7 +518,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, closing, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, closing, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();
