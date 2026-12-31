@@ -1632,16 +1632,17 @@ setInterval(() => { if ($('#feed .qa.wait')) paintQA(); }, 5000);
 // dragging the scroll bar), back on when you scroll to the bottom or press
 // "New lines". While following, anything that changes the transcript's size
 // (new lines, answer chips, the layout adapting to the window) keeps it pinned.
-var feedFollow = true, feedUserAt = 0;   // var: renderFeed may run before this line during start-up
+var feedFollow = true, feedUserAt = 0, feedScrollAt = 0;   // var: renderFeed may run before this line during start-up
 function pinFeed() { const f = $('#feed'); if (!f) return; f.style.scrollBehavior = 'auto'; f.scrollTop = f.scrollHeight; f.style.scrollBehavior = ''; $('#jump').style.display = 'none'; }
 ['wheel', 'touchmove', 'keydown', 'mousedown'].forEach((ev) => $('#feed').addEventListener(ev, () => { feedUserAt = Date.now(); }, { passive: true }));
+['wheel', 'touchmove', 'keydown'].forEach((ev) => $('#feed').addEventListener(ev, (e) => { if (ev !== 'keydown' || e.key === 'PageDown') feedScrollAt = Date.now(); }, { passive: true }));      // you scrolled it yourself (the arrow keys go from name to name)
 // scrolling keys pressed while the pointer is over the transcript (it may not have focus)
 const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' ']);
 document.addEventListener('keydown', (e) => { const f = $('#feed'); if (SCROLL_KEYS.has(e.key) && (f.matches(':hover') || f.contains(document.activeElement))) feedUserAt = Date.now(); });
 $('#feed').addEventListener('scroll', (e) => {
   const f = e.target, gap = f.scrollHeight - f.scrollTop - f.clientHeight;
   if (feedCut) feedFollow = false;                                 // the bottom of this stretch isn't the newest line
-  else if (nameByKey && document.activeElement?.matches('#feed .who.link')) { feedFollow = false; nameAtEnd = gap < 40; }      // (still while a name there has the focus)
+  else if (nameByKey && document.activeElement?.matches('#feed .who.link')) { feedFollow = false; nameAtEnd = gap < 40 && (nameAtEnd || Date.now() - feedScrollAt < 1500); }      // (still while a name there has the focus; a late scroll event doesn't undo that you went to an older one)
   else if (Date.now() - feedUserAt < 1500) feedFollow = gap < 40;       // you're scrolling: follow only if you reached the bottom
   else if (gap < 40) feedFollow = true;
   if (feedFollow) $('#jump').style.display = 'none';

@@ -1199,7 +1199,7 @@ async function autoJoinChannel(a, cand, from = null) {
   // if you put it in a call (or moved it) meanwhile.
   const here = await Promise.race([sleep(3000), w.webContents.executeJavaScript('window.__dtHook?.here ? { ch: window.__dtHook.here() } : null').catch(() => null)]);
   if (r.autoTarget !== cand.channelId || r.autoTargetAt !== at || winOf(a.id) !== w) return;
-  if (!here || (here.ch || null) !== (from || null) || !appSettings().autoJoin || paused || !mayJoin(a, cand)) { r.autoTarget = null; return; }
+  if (!here || (here.ch || null) !== (from || null) || !appSettings().autoJoin || paused || quitting || !mayJoin(a, cand)) { r.autoTarget = null; return; }
   const url = discordUrl(a, `/channels/${cand.guildId}/${cand.channelId}`);
   const wc = w.webContents;
   // One load, one click: the listeners go as soon as this load ends either way, so a
@@ -1210,7 +1210,7 @@ async function autoJoinChannel(a, cand, from = null) {
     setTimeout(() => {
       const ww = winOf(a.id);
       if (!ww || ww.webContents !== wc || R(a.id).autoTarget !== cand.channelId) return;   // moved on since
-      if (!appSettings().autoJoin || paused || !mayJoin(a, cand)) return;                   // Auto or the channel's flag turned off meanwhile
+      if (!appSettings().autoJoin || paused || quitting || !mayJoin(a, cand)) return;                   // Auto or the channel's flag turned off meanwhile
       if (R(a.id).lastIn?.outAt) { R(a.id).autoTarget = null; return; }                     // taken out of the last channel as it left: the next check stops auto-join there
       if (!onChannelPage(wc.getURL(), cand.channelId)) return;                             // ended up on another page
       sendWatchList(a);
@@ -1260,7 +1260,7 @@ function afterSleep() {
   for (const r of rt.values()) { if (r.inSince) r.inSince = now; if (r.aloneSince) r.aloneSince = now; }
 }
 function autoJoinTick() {
-  if (!proxiesReady || !appSettings().autoJoin || paused) return;
+  if (quitting || !proxiesReady || !appSettings().autoJoin || paused) return;      // (a window opened while the others close would keep the app from ever quitting)
   const now = Date.now();
   // Only the main account's window opens at start; Auto needs the others too, so
   // open every signed-in account's window in the background.
@@ -1399,7 +1399,7 @@ function openExternal(url) {
 }
 
 let opened = false;                // startup has made the dashboard: opening Earshot again before that must not make another
-function showMain() { if (!opened) return; if (!dash || dash.isDestroyed()) createDashboard(); dash.show(); dash.focus(); }
+function showMain() { if (!opened || quitting) return; if (!dash || dash.isDestroyed()) createDashboard(); dash.show(); dash.focus(); }
 
 // ----------------------------------------------------------------- update relaunch
 async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps = false }) {
@@ -1557,6 +1557,7 @@ async function quit() {
   await stopServer({ quiet: true });
   try { noteKicksNow(); } catch {}      // (the calls go on until the windows close)
   app.quit();
+  setTimeout(() => { console.log('quit: something kept a window open; ending anyway'); app.exit(0); }, 10000);      // (everything is saved by now)
 }
 
 // ----------------------------------------------------------------- lifecycle

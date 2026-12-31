@@ -21,7 +21,7 @@ function world({ here = null } = {}) {
   const a = { id: 'l1', userId: '1', directory: [{ id: G, name: 'Stone Harbor', channels: [{ id: CH, name: 'Voice 4' }, { id: OTHER, name: 'Side room' }] }] };
   const r = { win: w, wsOpen: true, capturing: true, statusAt: now, status: { me: { id: '1' }, occ: [{ id: CH, count: 3, limit: 0 }] } };
   const c = { ...require('../app/desktop/autojoin'), console: { log() {} }, setTimeout: quick, Date, JSON, Map, Set, Math, Object, Promise, URL, sleep: (ms) => new Promise((f) => quick(f, ms)),
-    rt: new Map([['l1', r]]), R: () => r, winOf: () => w, accounts: [a], settings: { autoJoin: true }, paused: false, proxiesReady: true, channelFlags: { [CH]: { auto: true } },
+    rt: new Map([['l1', r]]), R: () => r, winOf: () => w, accounts: [a], settings: { autoJoin: true }, paused: false, quitting: false, proxiesReady: true, channelFlags: { [CH]: { auto: true } },
     AUTOJOIN_MIN: 1, AUTOJOIN_ALONE: 60, AUTOJOIN_IDLE: 300, AUTOJOIN_COOLDOWN: 60000, AUTOJOIN_BLIP: 10000, AUTOJOIN_SETTLE: 8000, saved: 0,
     nameOf: () => 'Listener', clearJoinHint() {}, sendWatchList() {}, broadcast() {}, createDiscord() {}, discordUrl: (_a, p) => 'https://discord.com' + p,
     occOf: (s) => Object.fromEntries((s.occ || []).map((o) => [o.id, o])) };
@@ -40,13 +40,15 @@ async function joining() {
   ok('you joined a call since its last report: the page is left alone', !x.w.loads.length && !x.wc.clicks, x.w.loads);
   x = world(); x.wc.here = undefined; x.c.tick(); await settle();
   ok('a page that can\'t say where it is is left alone', !x.w.loads.length && !x.wc.clicks);
-  for (const [what, change] of [['the flag', (y) => { y.c.channelFlags = {}; }], ['Auto', (y) => { y.c.settings.autoJoin = false; }], ['the whole app (paused)', (y) => { y.c.paused = true; }],
+  for (const [what, change] of [['the flag', (y) => { y.c.channelFlags = {}; }], ['Auto', (y) => { y.c.settings.autoJoin = false; }], ['the whole app (paused)', (y) => { y.c.paused = true; }], ['the app itself (quitting)', (y) => { y.c.quitting = true; }],
     ['that server (taken out there)', (y) => { y.r.autoStop = { [G]: {} }; }]]) {
     x = world(); x.wc.once('did-finish-load', () => change(x)); x.c.tick(); await settle();
     ok(`turning off ${what} while the channel loads: no click`, x.w.loads.length === 1 && !x.wc.clicks, [x.w.loads.length, x.wc.clicks]);
   }
   x = world(); x.wc.once('did-finish-load', () => { x.wc.url = 'https://discord.com/channels/@me/5'; }); x.c.tick(); await settle();
   ok('ended up on another page: no click', !x.wc.clicks);
+  x = world(); let opened = 0; x.c.createDiscord = () => opened++; x.c.winOf = () => null; x.c.tick(); const before = opened; x.c.quitting = true; x.c.tick(); await settle();
+  ok('no window is opened while the app quits (it would never end)', before === 1 && opened === 1, [before, opened]);
   x = world(); x.c.proxiesReady = false; x.c.tick(); await settle();
   ok('nothing before every account\'s proxy is in place', !x.w.loads.length);
 }
@@ -176,7 +178,7 @@ async function updating() {
   ok('an update that fails says so, and Start works again', !did.includes('exit') && c.state() === false && /didn't finish/.test(c.said?.[0]) && c.said[1].offerStart, [did, c.said]);
 }
 async function closing() {
-  const did = [], c = { quitting: false, noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
+  const did = [], c = { quitting: false, setTimeout() {}, console, noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
   vm.createContext(c); vm.runInContext(cut('async function quit()', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c); await c.go();
   ok('quitting saves kicks before the server stops, and ones from while it did', did.join() === 'kicks,stop,kicks,quit', did);
 }
