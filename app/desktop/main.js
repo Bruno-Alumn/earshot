@@ -1512,7 +1512,7 @@ function showMain() { if (!opened || quitting) return; if (!dash || dash.isDestr
 
 // ----------------------------------------------------------------- update relaunch
 async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps = false }) {
-  if (updating) return;
+  if (updating || quitting) return;
   const stay = () => { stayed++; broadcast(); };                    // (the button can be pressed again)
   if (asking) return stay();                                        // (the open question counts, and so does a quit since)
   quitAsked = false;
@@ -1525,6 +1525,7 @@ async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps
   catch (e) {
     console.log('update: failed:', e && e.message);
     updating = false;
+    if (quitting) return;
     splash(`The update didn't finish: ${e && e.message}. Start the server to go on for now, then quit Earshot and open it again.`, { error: true, offerStart: true });
   }
 }
@@ -1578,18 +1579,21 @@ async function installUpdate({ rebuild, deps, appDeps }) {
   rebuild ||= !!left.rebuild; deps ||= !!left.deps; appDeps ||= !!left.app;
   noteUpdate({ rebuild, deps, app: appDeps });
   await stopServer({ quiet: true });
+  if (quitting) return;                 // you quit meanwhile: it isn't opened again, and the next start goes on from the note
   if (deps) {
     const uv = IS_WIN ? 'uv' : '/bin/zsh';
     const args = IS_WIN ? ['sync', '--inexact'] : ['-lc', 'uv sync --inexact'];
     if (await run(uv, args, { cwd: SERVER_DIR, shell: IS_WIN }) !== 0) throw new Error("the server's new parts couldn't be installed. Is the internet connection working?");
     noteUpdate({ rebuild, app: appDeps });
+    if (quitting) return;
   }
   const desktopDir = __dirname;
   if (IS_MAC && (rebuild || appDeps)) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
     const code = await run('/bin/zsh', ['-lc', `"${path.join(ROOT, 'app', 'mac', 'build.sh')}"`]);
-    if (code !== 0) { updating = false; splash('The app rebuild failed. Run app/mac/build.sh in a terminal to see why.', { error: true, offerStart: true }); return; }
+    if (code !== 0) { updating = false; if (quitting) return; splash('The app rebuild failed. Run app/mac/build.sh in a terminal to see why.', { error: true, offerStart: true }); return; }
     noteUpdate({});
+    if (quitting) return;
     const bundle = path.join(process.env.CT_INSTALL_DIR || path.join(app.getPath('home'), 'Applications'), 'Earshot.app');
     const envArgs = TEST ? Object.entries(process.env).filter(([k]) => k.startsWith('CT_')).flatMap(([k, v]) => ['--env', `${k}=${v}`]) : [];
     spawn('/usr/bin/open', ['-n', ...envArgs, bundle], { detached: true, stdio: 'ignore' }).unref();

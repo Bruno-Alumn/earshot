@@ -509,14 +509,20 @@ const tests = [
       upd = { applied: { ok: true, version: '9.9.9' } }; renderBanner(); const n = document.querySelector('#banner .notes'), one = n.scrollWidth <= n.clientWidth;
       upd = { available: true, latest: 'v9.9.9', notes: 'A first line of notes that is a good deal longer than a phone is wide, as they often are' }; renderBanner(); const m = document.querySelector('#banner .notes'), b = document.querySelector('#banner'); return [pop.left >= rail.right, pop.right <= innerWidth, one, m.scrollWidth <= m.clientWidth, b.scrollWidth <= b.clientWidth]; });
     ok('on a phone the status is beside the bar, not under it, and the banner says all of it', f.every(Boolean), f);
+    const g = await h.p.evaluate(() => { const b = document.querySelector('#banner'), at = (notes) => { upd = { available: true, latest: 'v9.9.9', notes }; renderBanner(); const n = b.querySelector('.notes'), u = document.querySelector('#b-update').getBoundingClientRect(), r = b.getBoundingClientRect(); return [!!n, !n || n.scrollWidth <= n.clientWidth, Math.round(r.bottom - u.bottom), Math.round(r.right - u.right), !n || n.getBoundingClientRect().top >= u.bottom]; };
+      return [at('W'.repeat(120)), at(''), at('short')]; });
+    ok('a very long word in the notes is broken, and without notes there is no empty line', g[0][0] && g[0][1] && !g[1][0] && g[1][2] <= 20 && g[1][3] <= 16, g); ok('the notes have a line of their own under the buttons', g.every((x) => x[4]), g);
+    await h.p.setViewportSize({ width: 1200, height: 800 });
+    const w = await h.p.evaluate(() => { const b = document.querySelector('#banner'); return ['', 'short'].map((notes) => { upd = { available: true, latest: 'v9.9.9', notes }; renderBanner(); return Math.round(b.getBoundingClientRect().right - document.querySelector('#b-update').getBoundingClientRect().right); }); });
+    ok('on a wide window the buttons stay on the right without notes', w[0] === w[1], w); await h.p.setViewportSize({ width: 390, height: 800 });
     // "Restart now" while the app asks about unsaved changes
-    const b = await h.p.evaluate(async () => { const t = () => document.querySelector('#b-restart').textContent, out = [], calls = []; desk.relaunch = () => calls.push(1);
+    const b = await h.p.evaluate(async () => { const t = () => { const x = document.querySelector('#b-restart'); return x.textContent + (x.ariaDisabled === 'true' ? ' (off)' : ''); }, out = [], calls = []; desk.relaunch = () => calls.push(1);
       liveState = null; upd = { applied: { ok: true, version: '9.9.9' } }; window.__state({ unsaved: [], stayed: 0 }); renderBanner(); out.push(t());
       const press = async () => { document.querySelector('#b-restart').click(); await new Promise((r) => setTimeout(r, 20)); };
       await press(); window.__state({ unsaved: ['the app settings'], stayed: 0 }); renderBanner(); out.push(t()); await press(); out.push(calls.length);
       window.__state({ unsaved: [], stayed: 1 }); out.push(t()); await press(); out.push(t(), calls.length);
       window.__state({ unsaved: [] }); await press(); window.__state({ unsaved: [] }); out.push(t()); upd = null; renderBanner(); return out; });
-    ok('"Restarting…" stays until the app says it didn\'t restart, and is pressed once', b.join() === 'Restart now,Restarting…,1,Restart now,Restarting…,2,Restart now', b);
+    ok('"Restarting…" stays until the app says it didn\'t restart, and is pressed once', b.join() === 'Restart now,Restarting… (off),1,Restart now,Restarting… (off),2,Restart now', b);
     await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('#sync-box [data-s="now"]'));
     const y = await h.p.evaluate(() => { const row = document.querySelector('#sync-box .srow:has([data-s="now"])'), t = document.createRange(); t.selectNodeContents(row.querySelector('small')); const a = t.getBoundingClientRect(), b = row.querySelector('.keyin').getBoundingClientRect();
       return [a.bottom <= b.top || a.right <= b.left, document.querySelector('#sync-box .notice')?.textContent || '']; });

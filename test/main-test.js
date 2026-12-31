@@ -178,6 +178,12 @@ async function updating() {
   const one = c.finish(), two = c.finish(); ok('asked once at a time', !(await two) && asked === 3, asked); answer({ response: 1 }); await one; asked--;
   c.quitting = c.updating = false; c.parts = { app: true, deps: false }; c.dialog = { showMessageBox: async () => { asked++; return { response: 1 }; } };
   ok('"Later" keeps the note for the next start', !(await c.finish()) && asked === 3 && !!c.parts, [asked, c.parts]); c.parts = null;
+  // You quit while the update installs: it isn't opened again, and what is missing is still noted.
+  const quits = async (opts, code, mac = false) => { const was = c.IS_MAC; Object.assign(c, { quitting: false, updating: false, said: null, left: null, IS_MAC: mac, TEST: false, path, process: { env: {} }, run: async () => { did.push('install'); c.quitting = true; return code; } }); c.spawn = () => { did.push('open'); return { unref() {} }; }; did.length = 0; await c.go(opts); c.IS_MAC = was; return [did.join(), c.left, c.said]; };
+  const again1 = (d) => /relaunch|exit|open/.test(d);
+  let q = await quits({ deps: true, app: true }, 0); ok('quitting while the server\'s parts install: not opened again, the rest is noted', !again1(q[0]) && q[1]?.app && !q[1]?.deps, q);
+  q = await quits({ deps: true }, 1); ok('quitting while they fail to: nothing is said over the closing window, and they are still noted', !again1(q[0]) && !q[2] && q[1]?.deps, q);
+  q = await quits({ rebuild: true }, 0, true); ok('quitting while the Mac app is rebuilt: the new one isn\'t opened', !again1(q[0]) && q[0].includes('install'), q);
   c.quitting = false;
   c.updating = false; c.app.relaunch = () => { throw new Error('disk full'); }; did.length = 0; await c.go({}).catch(() => {});
   const threw = [c.state(), [...did], c.said];
@@ -189,17 +195,17 @@ async function updating() {
 // Changes the disk refuses: the dashboard names them, and quitting asks first.
 async function unsavedQuit() {
   // answers: a button, or 'wait' (nobody answers: the question ends as Electron does it, with cancelId, when its signal fires)
-  const go = async (answers, { freeAt = 99, hidden = false, during = () => {}, held = false, then = 'go' } = {}) => {
+  const go = async (answers, { freeAt = 99, hidden = false, during = () => {}, held = false, then = 'go', stopping = null } = {}) => {
     const asked = [], did = [], on = {}; let full = true;
     const c = { HIDDEN: hidden, quitting: false, updating: false, accountsHeld: held, setInterval() {}, setTimeout: (f, ms) => (ms >= 10000 ? (ms === 60000 ? quick(f, 1000) : 0) : setTimeout(f, 0)), clearTimeout, broadcast: () => did.push('told'), console: { log() {} }, AbortController,
-      noteKicksNow() {}, noServer: () => did.push('noServer'), syncer: null, stopServer: async () => did.push('stop'), installUpdate: async () => did.push('install'), splash() {}, showMain: () => did.push('shown'), dash: { isDestroyed: () => false, isMinimized: () => false },
+      noteKicksNow() {}, noServer: () => did.push('noServer'), syncer: null, stopServer: async () => { did.push('stop'); c.stopping?.(); }, installUpdate: async () => did.push('install'), splash() {}, showMain: () => did.push('shown'), dash: { isDestroyed: () => false, isMinimized: () => false },
       app: { quit: () => did.push('quit'), exit() {}, on: (n, f) => { on[n] = f; } },
       dialog: { showMessageBox: (w, o) => { asked.push({ parent: w === c.dash, quitting: c.quitting, ...o }); during(c, on, did); if (asked.length >= freeAt) full = false; const a = answers.shift();
         return a === 'wait' ? new Promise((r) => o.signal.addEventListener('abort', () => r({ response: o.cancelId }))) : Promise.resolve({ response: a }); } } };
     vm.createContext(c); vm.runInContext(cut('const unsaved = ', 'const accountsFile') + cut('let asking = false', '// ----------------------------------------------------------------- lifecycle') + cut("app.on('before-quit'", "app.on('web-contents-created'") + cut('async function relaunchAfterUpdate', 'const updateFile')
       + '\nfunction saveChannelFlags() { keepTrying(saveChannelFlags, this.fits()); } function saveSettings() { keepTrying(saveSettings, this.fits()); } function saveAccounts() { keepTrying(saveAccounts, false); }'
       + '\nthis.go = quit; this.update = () => relaunchAfterUpdate({}); this.names = unsavedNames; this.wait = accountsWait; this.stayed = () => stayed; this.start = () => { saveChannelFlags(); saveSettings(); }; this.accts = saveAccounts;', c);
-    c.fits = () => !full; if (held) c.accts(); else c.start(); await sleep(5); const names = [...c.names()], reopen = c.wait(); await c[then](); return { asked, did, names, reopen, quitting: c.quitting, on, update: () => c.update(), stayed: c.stayed() };
+    c.fits = () => !full; if (stopping) c.stopping = () => stopping(c); if (held) c.accts(); else c.start(); await sleep(5); const names = [...c.names()], reopen = c.wait(); await c[then](); return { asked, did, names, reopen, quitting: c.quitting, on, update: () => c.update(), stayed: c.stayed() };
   };
   const ended = (x) => x.did.slice(-2).join() === 'stop,quit';
   let x = await go([2]); ok('what can\'t be saved is named for the dashboard', x.names.join() === 'the channels you flagged,the app settings' && x.did[0] === 'told', x.names);
@@ -219,6 +225,7 @@ async function unsavedQuit() {
   x = await go([2, 1], { during: (c, on, did) => { if (!did.includes('twice')) { did.push('twice'); again(c, on); } } }); await x.update(); ok('a second quit you then took back doesn\'t end a later update', x.did.includes('install') && !x.did.includes('quit'), x.did);
   const twice = (c, on) => { again(c, on); c.update(); };
   x = await go([1], { then: 'update', during: twice }); await sleep(20); ok('quit and then Restart again while it asks: it still quits, and doesn\'t update', !x.did.includes('install') && x.asked.length === 1 && ended(x), x.did);
+  x = await go([1, 1], { stopping: (c) => c.update() }); await sleep(20); ok('Restart pressed while it is quitting: no second question, no update, and it quits', x.asked.length === 1 && !x.did.includes('install') && ended(x), [x.asked.length, x.did]);
   x = await go([2], { then: 'update' }); ok('a restart that didn\'t happen is counted, for its button', x.stayed === 1, x.stayed);
   x = await go([2], { during: (c) => c.update() }); ok('so is one asked for while quitting asks', x.stayed === 1 && x.asked.length === 1 && !x.did.includes('install'), [x.stayed, x.did]);
   x = await go([1], { then: 'update' }); ok('one that happens isn\'t', x.stayed === 0, x.stayed);
