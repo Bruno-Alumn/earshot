@@ -60,8 +60,9 @@ blank.unref();
   await dash.waitForFunction(() => [...document.querySelectorAll('#sync-box .srow b')].some((b) => b.textContent === 'Other PC'), null, { timeout: 10000 });
   ok(!(await dash.$('#sync-box .pcode')), 'the code is gone once used, and the computer is listed');
   ok(await dash.isVisible('#sync-box [data-s="now"]') && await dash.isVisible('#sync-box [data-s="unpair"]'), 'Sync now and Unpair are there');
-  const r = await other.syncNow();
-  const res = Object.values(r)[0];
+  let res = Object.values(await other.syncNow())[0];
+  // (the app starts a round of its own after pairing; when both start at once, one gives way and says so)
+  if (/at the same moment/.test(res?.error || '')) { await sleep(3000); res = Object.values(await other.syncNow())[0]; }
   ok(res && !res.error, `a round runs against the app (${res?.error || 'ok'})`);
   await dash.waitForFunction(() => /synced with this computer/.test(document.querySelector('#sync-box')?.textContent || ''), null, { timeout: 5000 }).then(() => ok(true, 'a round the other computer started shows here')).catch(() => ok(false, 'a round the other computer started shows here'));
   ok(await dash.isVisible('#set-sync-h') && (await dash.textContent('#set-sync-h')) === 'Sync', 'the section has its heading');

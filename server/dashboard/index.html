@@ -1686,7 +1686,7 @@ function stats() {
 }
 function renderKPIs(s) {
   if (!lines.length && missedOf(currentCall())) {      // not read yet: that isn't 0 words
-    for (const k of ['talk', 'words', 'people', 'lines', 'cross']) { $(`#k-${k}`).textContent = '–'; $(`#k-${k}-s`).textContent = ' '; }
+    for (const k of ['talk', 'words', 'people', 'lines', 'cross']) { $(`#k-${k}`).textContent = '–'; $(`#k-${k}-s`).textContent = '\u00a0'; }
     return;
   }
   const span = lines.length ? (lines[lines.length - 1].end - lines[0].t) / 1000 : 0;

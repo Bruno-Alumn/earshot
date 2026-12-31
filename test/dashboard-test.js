@@ -106,6 +106,7 @@ const tests = [
   }),
   () => page('failures say so', { recs: [L('y1', noon - 86400000, 'yesterday'), ...base()] }, async (h) => {
     await h.shows(3); h.st.dayFail = true; await h.p.evaluate(() => { __ws.readyState = 1; dayCache.clear(); return showCall(); });
+    ok('and the strip of counters keeps its height', await h.p.evaluate(() => document.querySelector('#k-words-s').offsetHeight > 8));
     ok('nor counted as nothing said', await h.p.evaluate(() => ['words', 'people', 'lines'].every((k) => document.querySelector('#k-' + k).textContent === '–') && /Not read yet/.test(document.querySelector('#bars').textContent)));
     ok('lines that can\'t be read aren\'t shown as an empty call', /Could not read/.test(await h.p.textContent('#feed')), await h.p.textContent('#feed'));
     h.st.dayFail = false; ok('and they are read again without a new line', await h.until(() => document.querySelectorAll('#feed .line').length === 3), await h.feed());
