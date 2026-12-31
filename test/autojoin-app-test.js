@@ -161,7 +161,10 @@ const site = http.createServer((req, res) => {
   {   // wait until it has really gone: a second copy started before that closes itself
     const gone = new Promise((r) => app.process().once('exit', r));
     await app.evaluate(({ app }) => app.quit()).catch(() => {});
-    await Promise.race([gone, sleep(20000)]); await sleep(1500);
+    const t0 = Date.now(), left = await Promise.race([gone.then(() => true), sleep(90000)]);     // (a busy CI Mac has taken over 20 s)
+    console.log(`QUIT AFTER ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    if (!left) throw new Error('the app was still running 90 s after it was told to quit');
+    await sleep(1500);
   }
   app = await launchApp(); hook(app);
   for (let i = 0; i < 150 && !app.windows().some((w) => w.url().startsWith(`http://localhost:${SITE}`)); i++) await sleep(200);
