@@ -129,9 +129,11 @@ const tests = [
     await h.p.evaluate(() => setCompact(false)); await h.p.click('#customize'); await h.w(200);
     ok('Edit layout: so are the panels\' names and what to do', !(await cut('.pctl .grip, .lb-hint')).length && await h.p.isVisible('.lb-hint'), await cut('.pctl .grip, .lb-hint'));
     await h.p.click('#layout-bar [data-l="done"]'); await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('#view-settings .mstat'));
+    await h.send({ type: 'state', now: noon, people: [], accounts: [], ext: {}, res: {}, model: 'm', modelReady: true, voiceDetection: 'ready' }); await h.w(300);
     ok('nothing about voice detection while it works', !/Voice detection/.test(await h.p.textContent('#set-models')));
     await h.send({ type: 'state', now: noon, people: [], accounts: [], ext: {}, res: {}, model: 'm', modelReady: true, voiceDetection: 'waiting' });
-    ok('Settings says when voice detection is still missing', await h.until(() => /isn't downloaded yet.*keeps trying/.test(document.querySelector('#set-models').textContent)), await h.p.textContent('#set-models'));
+    ok('Settings says when voice detection is still missing', await h.until(() => /couldn't be loaded.*keeps trying/.test(document.querySelector('#set-models').textContent)), await h.p.textContent('#set-models'));
+    ok('and on a computer that can\'t run Granite', /couldn't be loaded/.test(await h.p.evaluate(() => { modelsInfo = { fallback: true, models: [] }; return modelsHtml('set'); })));
     ok('the page is no wider than the phone', await h.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }),
   () => page('a line the read already had', { recs: base() }, async (h) => {

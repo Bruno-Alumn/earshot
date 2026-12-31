@@ -97,6 +97,7 @@ class Embedder:
         self.retry_at, self.wait = 0.0, 30      # when it couldn't be loaded: tried again after 30 s, 60 s… up to 5 min
         self.lock = threading.Lock()
         self.loading = False
+        self.fresh = False                      # a new copy was fetched already: when that won't open either, the file isn't the problem
 
     def load(self, wait: bool = False):
         if self.sess is not None or time.monotonic() < self.retry_at:
@@ -112,12 +113,15 @@ class Embedder:
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = 2               # leave the cores to speech recognition
                 opts.inter_op_num_threads = 1
+                path = hf_hub_download(REPO, FILE)
                 try:
-                    self.sess = ort.InferenceSession(hf_hub_download(REPO, FILE), opts, providers=["CPUExecutionProvider"])
-                except OSError:
-                    raise                                   # (it couldn't be downloaded)
+                    self.sess = ort.InferenceSession(path, opts, providers=["CPUExecutionProvider"])
                 except Exception:                           # the saved copy is damaged: it would fail at every start
-                    self.sess = ort.InferenceSession(hf_hub_download(REPO, FILE, force_download=True), opts, providers=["CPUExecutionProvider"])
+                    if self.fresh:
+                        raise
+                    path = hf_hub_download(REPO, FILE, force_download=True)
+                    self.fresh = True
+                    self.sess = ort.InferenceSession(path, opts, providers=["CPUExecutionProvider"])
                 self.error = None
                 print("Own-voice detection ready.", flush=True)
             except Exception as e:

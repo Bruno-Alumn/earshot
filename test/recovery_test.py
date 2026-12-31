@@ -448,11 +448,11 @@ S.ROOT, S.PARTS_FILE = was
 # ---- the small models that couldn't be downloaded at the first start are tried again
 import importlib.util
 class Hub404(OSError): pass
-offline, damaged, got = [0], [False], []
+offline, damaged, got, broken_for_good = [0], [False], [], [False]
 def download(repo, file, local_files_only=False, force_download=False):
     if local_files_only and offline[0] >= 0 and not damaged[0]: raise Hub404("not saved here")
     if not local_files_only and offline[0] > 0: offline[0] -= 1; raise Hub404("no internet")
-    if force_download: damaged[0] = False
+    if force_download: damaged[0] = broken_for_good[0]
     got.append("again" if force_download else "saved" if local_files_only else "new"); return "model"
 class Session:
     def __init__(self, path, *a, **k):
@@ -461,12 +461,15 @@ class Session:
 fakes = {"onnxruntime": types.SimpleNamespace(SessionOptions=types.SimpleNamespace, InferenceSession=Session), "huggingface_hub": types.SimpleNamespace(hf_hub_download=download)}
 kept = {k: sys.modules.get(k) for k in fakes}; sys.modules.update(fakes); waits, states = [], []
 def vad(tries, broken=False):
-    offline[0], damaged[0] = tries, broken; S.Vad.model, S.Vad.state = None, "off"; [x.clear() for x in (waits, states, got)]
+    offline[0], damaged[0] = tries, broken; S.Vad.model, S.Vad.state, S.Vad.fresh = None, "off", False; [x.clear() for x in (waits, states, got)]
     S.Vad.again = staticmethod(lambda s: (waits.append(s), states.append((S.Vad.state, S.Vad.model))) and None)
     S.Vad.keep_loading(); return S.Vad.state
 check(vad(0) == "ready" and not waits and S.Vad.model, f"voice detection loads ({S.Vad.state})")
 check(vad(6) == "ready" and waits == [30, 60, 120, 240, 300, 300] and set(states) == {("waiting", None)}, f"no internet at the first start: tried again until it is there ({waits}, {S.Vad.state})")
 check(vad(0, broken=True) == "ready" and got == ["saved", "again"] and not waits, f"a damaged saved copy is fetched again ({got})")
+broken_for_good[0] = True; S.Vad.model, S.Vad.state, S.Vad.fresh, damaged[0] = None, "off", False, True; got.clear()
+[S.Vad.load() for _ in range(5)]
+check(S.Vad.state == "waiting" and got.count("again") == 1, f"a file that never opens is fetched again only once ({got.count('again')})"); broken_for_good[0] = damaged[0] = False
 sys.modules["onnxruntime"] = None; check(vad(0) == "failed" and not waits, f"a missing package isn't waited for ({S.Vad.state}, {waits})"); sys.modules.update(fakes)
 seg = S.Segmenter(queue.Queue(), 0.01, "Alice", ME); loud = np.full(1600, .1, np.float32); vad(0); there, S.Vad.model = S.Vad.model, None
 [seg.push(1000.0 + i * 100, loud) for i in range(5)]; S.Vad.model = there; [seg.push(1500.0 + i * 100, loud * (i < 2)) for i in range(12)]
@@ -479,12 +482,15 @@ check(tried() == 1 and tried() == 1 and e.sess is None and e.error, "own-voice d
 clock[0] += 31; first = tried(); clock[0] += 31; same = tried(); clock[0] += 31; tried()
 check((first, same) == (0, 0) and e.sess is not None and e.error is None, f"but after 30 s, then 60 s, until it is there ({first}, {same}, {e.error})")
 damaged[0] = True; e = V.Embedder(); e.load(wait=True); check(e.sess is not None and got[-1] == "again", "and a damaged copy is fetched again")
+broken_for_good[0] = damaged[0] = True; got.clear(); e = V.Embedder()
+for _ in range(5): e.load(wait=True); clock[0] += 400
+check(got.count("again") == 1 and e.sess is None, f"but one that never opens only once ({got})"); broken_for_good[0] = damaged[0] = False
 sys.modules["onnxruntime"] = None; e = V.Embedder(); e.load(wait=True); check(e.retry_at == float("inf"), "without the package it stays off"); [sys.modules.__setitem__(k, v) if v else sys.modules.pop(k, None) for k, v in kept.items()]
 
 # ---- a rewrite asks only for its own lines, and gets the answer the whole day would give
 A, B, C = rec(1, T, "one"), rec(2, T + 5000, 'quote "r00000003"'), rec(3, T + 9000, "three", id='odd "id" \u00e9')
 def there(ids, *recs, cut=""):
-    fresh({DAY: list(recs)}, md=False); JL().open("a", encoding="utf-8").write(cut)
+    fresh({DAY: list(recs)}, md=False); JL().write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs) + cut, encoding="utf-8")
     alive = {r.get("id") for r in S.load_day(DAY)}; full = all(i in alive for i in ids); quick = S.still_there({DAY, DAY2}, ids)
     return quick if quick == full else f"differs: {quick}, {full}"
 note = lambda *ids: {"tomb": True, "t": T, "replaces": list(ids), "ch": CH["ch"]}
@@ -496,8 +502,8 @@ check(there([B["id"]], A, cut=json.dumps(B)[:60]) is False and there([A["id"]], 
 # ---- a long day where the same words were said thousands of times is read at once
 for what, shift in (("", 0), (" after a time zone change", 3600000)):
     many = [rec(i, T - 60000000 + i * 5000, "Yeah.") for i in range(12000)]; fresh({DAY: many}, md=False)
-    MD().write_text("# t\n\n" + "".join(mdl({**r, "t": r["t"] + shift}) for r in many), encoding="utf-8"); t0 = time.thread_time(); S.load_day(DAY); t0 = time.thread_time() - t0
-    check(t0 < 3, f"12,000 lines of the same word{what} ({t0:.2f} s)")
+    MD().write_text("# t\n\n" + "".join(mdl({**r, "t": r["t"] + shift}) for r in many), encoding="utf-8"); t0 = time.thread_time(); read = S.load_day(DAY); t0 = time.thread_time() - t0
+    check(t0 < 3 and [r["id"] for r in read] == [r["id"] for r in many], f"12,000 lines of the same word{what} ({t0:.2f} s)")
 
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

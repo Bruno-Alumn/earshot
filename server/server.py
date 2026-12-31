@@ -95,6 +95,7 @@ class Vad:
     model = None                    # the shared scoring function once loaded
     state = "off"                   # off -> loading -> ready | waiting (couldn't be loaded; tried again) | failed (can't work here)
     again = staticmethod(time.sleep)
+    fresh = False                   # a new copy was fetched already: when that won't open either, the file isn't the problem
 
     @classmethod
     def keep_loading(cls):
@@ -124,7 +125,10 @@ class Vad:
             try:
                 sess = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
             except Exception:               # the saved copy is damaged: it would fail at every start
+                if cls.fresh:
+                    raise
                 path = hf_hub_download(VAD_REPO, VAD_FILE, force_download=True)
+                cls.fresh = True
                 sess = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
             sr = np.array(SR, dtype=np.int64)
 
@@ -323,7 +327,7 @@ def still_there(days, ids) -> bool:
         except FileNotFoundError:
             continue
         for i in ids:
-            key, at = json.dumps(i).encode(), 0
+            key, at = json.dumps(i, ensure_ascii=False).encode(), 0        # (as append_jsonl writes it)
             while (at := raw.find(key, at)) >= 0:
                 end = raw.find(b"\n", at)
                 end = len(raw) if end < 0 else end
@@ -779,14 +783,15 @@ def md_clock(day: str, found: list, recs: list[dict]):
     for near in off.values():
         for q in near:
             votes[q] = votes.get(q, 0) + 1
-    best = max(votes, key=votes.get, default=0)
+    most = lambda q: (votes[q], -abs(q), q)          # as many lines for two of them: the nearest
+    best = max(votes, key=most, default=0)
     if sum(map(bool, off.values())) * 2 < max(1, len(off)):
         return here
     def clock(m):
         if m.string not in off:
             return here(m)
         near = off[m.string]
-        t = here(m)[0] + (max(near, key=votes.get) if near else best) * 1000       # (best has the most votes: it wins where it fits)
+        t = here(m)[0] + (max(near, key=most) if near else best) * 1000       # (best has the most votes: it wins where it fits)
         return [t, t]                                # (worked out, not read: md_hit looks whether that line stays)
     return clock
 

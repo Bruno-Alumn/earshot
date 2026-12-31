@@ -578,8 +578,6 @@ body.compact #feedmeta { display: none; }
   body.compact .kpi { flex-direction: column; gap: 0; }       /* the label over its number: side by side it was cut to a letter */
   .srow:has(> span > small):has(> button) { flex-wrap: wrap; }
   .srow:has(> span > small):has(> button) > span { flex: 1 1 200px; }
-  .pctl { flex-wrap: wrap; }
-  .pctl .grip { flex: 1 0 100%; }                             /* the panel's whole name, over its buttons */
   .app { padding: 10px; }
 }
 /* ---------- shared view (?view=share): what other people in the call see */
@@ -723,8 +721,8 @@ body.editing .lcol > .card.grow { min-height: 120px; }   /* while arranging, no 
 body.editing .card[data-panel] { cursor: grab; }
 body.editing .card.dragging { opacity: .4; }
 body.editing .card.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
-.pctl { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px dashed var(--border); background: color-mix(in srgb, var(--accent) 7%, var(--surface-1)); font-size: 11.5px; }
-.pctl .grip { font-weight: 600; color: var(--text-secondary); margin-right: auto; cursor: grab; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px dashed var(--border); background: color-mix(in srgb, var(--accent) 7%, var(--surface-1)); font-size: 11.5px; }
+.pctl .grip { flex: 1 0 auto; max-width: 100%; font-weight: 600; color: var(--text-secondary); margin-right: auto; cursor: grab; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pctl .moves { display: flex; gap: 2px; }
 .pctl button:disabled { opacity: .35; cursor: default; }
 .pctl select, .pctl button { font: inherit; font-size: 11.5px; height: 22px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); cursor: pointer; }
@@ -2288,10 +2286,12 @@ function modelsHtml(where) {
   const mi = modelsInfo || {};
   const list = (mi.models || []).filter((m) => m.available);
   const stat = (m) => (m.stats ? `${m.stats.wer}% words wrong · tested ${m.stats.speed}× real time${m.stats.mem ? ' · ' + m.stats.mem + ' GB' : ''}` : '') + ` · ${runsOn[m.engine] || m.engine}`;
+  const noVad = { waiting: '<div class="hint">Voice detection couldn\'t be loaded, so noise can turn into lines. Earshot keeps trying.</div>',
+    failed: '<div class="hint">Voice detection can\'t run on this computer, so noise can turn into lines.</div>' }[st.voiceDetection] || '';
   if (mi.fallback) {
     const m = list[0];
     return `${head}<div class="models">${m ? `<div class="mrow on"><span class="n">${esc(m.name)}</span><span class="a">${esc(m.about)}</span><span class="k">${stat(m)}</span></div>` : ''}</div>
-      <div class="hint">Granite runs on Apple Silicon Macs and PCs with an NVIDIA graphics card.</div>`;
+      <div class="hint">Granite runs on Apple Silicon Macs and PCs with an NVIDIA graphics card.</div>${noVad}`;
   }
   const sel = new Set(mi.selected || []);
   const live = sel.has(M470) ? M470 : [...sel][0] || '';
@@ -2313,8 +2313,7 @@ function modelsHtml(where) {
       <input type="checkbox" data-mrewrite ${rewrite ? 'checked' : ''} ${busy || live === M2B ? 'disabled' : ''}></label>` : '';
   return `${head}<div class="hint mstat">${status}</div>
     ${st.modelError ? `<div class="hint" style="color:var(--bad)">${esc(st.modelError)}</div>` : ''}
-    ${{ waiting: '<div class="hint">Voice detection isn\'t downloaded yet, so noise can turn into lines. Earshot keeps trying.</div>',
-      failed: '<div class="hint">Voice detection can\'t run on this computer, so noise can turn into lines.</div>' }[st.voiceDetection] || ''}
+    ${noVad}
     <div class="mlabel" id="mlive-${where}-l">Live model</div>
     <div class="models" role="radiogroup" aria-labelledby="mlive-${where}-l">${rows || '<div class="hint">Loading list…</div>'}</div>
     ${rw}
