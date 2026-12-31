@@ -517,7 +517,7 @@ body.compact #feedmeta { display: none; }
 .ftable td.fz { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 .ftable td.fz.flag { color: var(--text-primary); font-weight: 650; background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .tag-old { font-size: 10.5px; color: var(--text-muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
-.empty-box { border: 1px dashed var(--border); border-radius: 10px; padding: 18px; color: var(--text-secondary); font-size: 13px; text-align: center; margin: 8px 0; }
+.empty-box { padding: 6px 0; color: var(--text-secondary); font-size: 13px; max-width: 70ch; }
 .how-steps { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 8px; font-size: 13px; color: var(--text-secondary); }
 .how-steps b { color: var(--text-primary); }
 .cbt td:first-child code { font-family: var(--mono); font-size: 11.5px; }
@@ -914,24 +914,26 @@ body.compact .kpi .sub { display: none; }
 .ibrow span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ibrow i { display: block; height: 8px; border-radius: 0 4px 4px 0; background: var(--s1); min-width: 2px; }
 .ibrow b { font-weight: 500; color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
-.iwords { display: flex; flex-wrap: wrap; gap: 6px; max-width: 900px; }
-.iword { font: inherit; font-size: 12.5px; display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 10px; min-height: 26px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); cursor: pointer; }
-.iword:hover { border-color: var(--text-muted); }
-.iword small { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.stable .iword { padding: 1px 8px; min-height: 22px; }
+.iwords { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 18px; max-width: 900px; }
+.iword { font: inherit; font-size: 12.5px; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 3px 4px; min-height: 24px; border-radius: 6px; border: 0; background: none; color: var(--text-primary); text-align: left; cursor: pointer; }
+.iword:hover { background: var(--surface-2); }
+.iword small { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.stable .iword { display: inline-flex; margin-left: -4px; }
 .isig .iw { display: inline-block; padding: 1px 7px; margin: 1px 2px 1px 0; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--grid); font-size: 12px; }
 .itable-wrap { overflow-x: auto; }
 .itable th { white-space: nowrap; padding: 3px 4px; }
 .itable td { white-space: nowrap; }
 .isort { font: inherit; font-size: 11.5px; font-weight: 600; color: var(--text-muted); background: none; border: 0; padding: 2px 2px; min-height: 24px; cursor: pointer; box-shadow: none; }
 .isort:hover, .isort.on { color: var(--text-primary); }
+#plist .empty-box { padding: 8px 10px; }
 .ipairs { display: flex; flex-direction: column; gap: 4px; max-width: 760px; }
-.ipair { display: grid; grid-template-columns: minmax(180px, 1.2fr) 1fr 48px; align-items: center; gap: 10px; font-size: 12.5px; }
+.ipair { display: grid; grid-template-columns: minmax(140px, 200px) 1fr 48px; align-items: center; gap: 10px; font-size: 12.5px; }
 .ipair > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ipair i { display: flex; gap: 2px; height: 10px; }
 .ipair em { display: block; height: 100%; background: var(--s1); border-radius: 0; min-width: 2px; }
+.ipair em[hidden] { display: none; }
 .ipair em:first-child { border-radius: 4px 0 0 4px; }
-.ipair em.b { background: var(--s2); border-radius: 0 4px 4px 0; }
+.ipair em.b { background: color-mix(in srgb, var(--s1) 50%, var(--surface-1)); border-radius: 0 4px 4px 0; }
 .ipair b { font-weight: 500; color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
 @media (max-width: 640px) { .ibrow { grid-template-columns: 90px 1fr 44px; } .ipair { grid-template-columns: 1fr 80px 40px; } }
 /* settings and study: readable line lengths on wide windows */
@@ -4377,8 +4379,8 @@ function insTalk(I) {
     <div class="itable-wrap"><table class="stable itable"><tr>${cols.map(([k, l, d]) => `<th title="${esc(d)}"><button class="isort${k === insSort.k ? ' on' : ''}" data-sort="${k}">${esc(l)}${k === insSort.k ? (insSort.dir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('')}</tr>
       ${rows.map((p) => `<tr>${cols.map((c) => `<td>${c[3](p)}</td>`).join('')}</tr>`).join('')}</table></div>
     <h2 class="sh2">Who replies to whom <small>a line said within 3 seconds of someone else's counts as a reply</small></h2>
-    <div class="ipairs">${I.pairs.map((p) => `<div class="ipair"><span>${insWho(p.a, p.aName)} <span class="un">and</span> ${insWho(p.b, p.bName)}</span><i><em style="width:${(100 * p.ab / pmax).toFixed(1)}%" data-tip="${esc(`${insName(p.b, p.bName)} replying to ${insName(p.a, p.aName)}: ${p.ab}`)}"></em><em class="b" style="width:${(100 * p.ba / pmax).toFixed(1)}%" data-tip="${esc(`${insName(p.a, p.aName)} replying to ${insName(p.b, p.bName)}: ${p.ba}`)}"></em></i><b>${nf(p.ab + p.ba)}</b></div>`).join('')}</div>
-    <p class="hint">The two shades split each pair by who was replying. These count timing only: a quick line after someone else's is usually, not always, a reply.</p>`;
+    <div class="ipairs">${I.pairs.map((p) => `<div class="ipair"><span>${insWho(p.a, p.aName)} <span class="un">and</span> ${insWho(p.b, p.bName)}</span><i><em ${p.ab ? '' : 'hidden'} style="width:${(100 * p.ab / pmax).toFixed(1)}%" data-tip="${esc(`${insName(p.b, p.bName)} replying to ${insName(p.a, p.aName)}: ${p.ab}`)}"></em><em class="b" ${p.ba ? '' : 'hidden'} style="width:${(100 * p.ba / pmax).toFixed(1)}%" data-tip="${esc(`${insName(p.a, p.aName)} replying to ${insName(p.b, p.bName)}: ${p.ba}`)}"></em></i><b>${nf(p.ab + p.ba)}</b></div>`).join('')}</div>
+    <p class="hint">The stronger part is the second person replying to the first, the fainter part the other way round. These count timing only: a quick line after someone else's is usually, not always, a reply.</p>`;
 }
 
 function wireInsights(box, repaint) {
@@ -4401,7 +4403,9 @@ async function renderStudyPage() {
   function groupTab() {
     const [lo, hi] = traitScale(studyGroupTrait);
     const pts = people.map((p) => { const r = latestRead(p, S.method); return { p, r, v: readScore(r, studyGroupTrait) }; }).filter((q) => q.v != null && q.p.lines > 0);
-    if (!pts.length) return '<div class="hint">No reads yet.</div>';
+    const pick = `<select data-s="trait" aria-label="Trait">${[...TRAITS_B5, ...TRAITS_SIG].map(([k, l]) => `<option value="${k}" ${k === studyGroupTrait ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    if (!pts.length && people.length) return `<div class="srowc">${pick}</div><div class="empty-box">Nobody has a score for this trait yet. Choose another one above.</div>`;
+    if (!pts.length) return '<div class="empty-box">Nobody has a personality read yet. The first one comes by itself once someone has said 40 lines, or open a person in People and choose Read now.</div>';
     const W = 640, H = 280, L = 34, R = 14, T = 12, B = 34;
     const xs = pts.map((q) => Math.log10(q.p.lines));
     let x0 = Math.min(...xs), x1 = Math.max(...xs);
@@ -4422,7 +4426,7 @@ async function renderStudyPage() {
     const sorted = pts.slice().sort((a, b) => (b.r.method === S.method) - (a.r.method === S.method) || b.v - a.v || b.p.lines - a.p.lines);
     const curPts = pts.filter((q) => q.r.method === S.method);       // r only from reads made the same way
     const r = pearson(curPts.map((q) => Math.log10(q.p.lines)), curPts.map((q) => q.v));
-    return `<div class="srowc"><select data-s="trait" aria-label="Trait">${[...TRAITS_B5, ...TRAITS_SIG].map(([k, l]) => `<option value="${k}" ${k === studyGroupTrait ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    return `<div class="srowc">${pick}
         <span class="hint">Each dot is a person's latest read; hollow dots are older reads, shown but not compared. ${curPts.length < 10 ? `Only ${curPts.length} ${curPts.length === 1 ? 'person has' : 'people have'} a current read: too few to say whether talking more goes with ${esc(traitName(studyGroupTrait).toLowerCase())}.` : r == null ? '' : `Lines spoken and ${esc(traitName(studyGroupTrait).toLowerCase())}: r = ${r.toFixed(2)} across ${curPts.length} people.`}</span></div>
       <svg viewBox="0 0 ${W} ${H}" class="sscatter" role="img" aria-label="${esc(traitName(studyGroupTrait))} against lines spoken">${g}</svg>
       <table class="stable"><tr><th>Person</th><th>${esc(traitName(studyGroupTrait))}</th><th>Lines</th><th>Read</th></tr>${sorted.map((q) => `<tr><td><button class="linkbtn" data-person="${esc(q.p.id)}" title="Open ${esc(studyName(q.p))} in People">${esc(studyName(q.p))}</button></td><td>${q.v}/${hi}</td><td>${q.p.lines.toLocaleString()}</td><td>${esc(fmtDay(q.r.at))}${q.r.method !== S.method ? ' <span class="tag-old">older</span>' : ''}</td></tr>`).join('')}</table>`;
@@ -4466,8 +4470,8 @@ async function renderStudyPage() {
       const rr = pearson(zz.map((z) => z.r.big5[k]), zz.map((z) => z.t[k]));
       return `<tr><td>${esc(label)}</td><td>${zz.length}</td><td>${rr == null ? '–' : rr.toFixed(2)}</td></tr>`;
     }).join('');
-    return `${!nTests ? '<div class="empty-box">Nobody has test scores yet. To add some, open a person in People and choose Add their test scores.</div>' : ''}
-      <table class="stable"><tr><th>Trait</th><th>People</th><th title="r near 1 is strong agreement; with fewer than 3 people it shows –">r</th></tr>${corr}</table>
+    if (!nTests) return '<div class="empty-box">Nobody has test scores yet. To add some, open a person in People and choose Add their test scores.</div>';
+    return `<table class="stable"><tr><th>Trait</th><th>People</th><th title="r near 1 is strong agreement; with fewer than 3 people it shows –">r</th></tr>${corr}</table>
       <p class="hint">Only people with both a test and a read made the current way count. r near 1 means the read and the test agree; fewer than 3 people shows –.</p>`;
   }
   function codeTable() {
@@ -4978,21 +4982,46 @@ async function openCall(id, scrollToT) {
       el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); }
   }
 }
-let callsAgain = 0;
+let callsAgain = 0, callsAsk = 0, callsGot = 0;
+// the call a line belongs to: the open call in its channel (several can run at once), and which part of it
+const partFor = (c, m) => partsOf(c).find((p) => p.day === dayOf(m.t) && (!m.ch || !p.ch || p.ch === m.ch) && m.t - p.end < GAP);
+const callFor = (m) => (m.ch && calls.find((c) => partFor(c, m) && partsOf(c).some((p) => p.ch === m.ch)))
+  || (calls[0] && lastDay(calls[0]) === dayOf(m.t) && m.t - calls[0].end < GAP && (!m.ch || !calls[0].ch) ? calls[0] : null);
+function addToCall(c, m, count) {
+  c.end = Math.max(c.end, m.end);
+  // (a long sentence that began the call can arrive after a short reply to it: the call starts there)
+  const part = partFor(c, m); if (part) { part.end = Math.max(part.end, m.end); if (part.start - m.t < GAP) { part.start = Math.min(part.start, m.t); c.start = Math.min(c.start, part.start); } if (m.ch && !part.ch) part.ch = m.ch; }
+  if (!m.bg && count) {            // background voices aren't counted as the person's (as the server does)
+    c.lines++; c.words += m.text.split(/\s+/).length;
+    if (!c.people.includes(m.speaker)) c.people.push(m.speaker);
+  }
+  if (m.ch && !c.ch) Object.assign(c, { ch: m.ch, chName: m.chName, guildName: m.guildName });
+}
 async function loadCalls() {
+  const nth = ++callsAsk, asked = Date.now();
   const get = (u) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const [cs, nm] = await Promise.all([get('/api/calls'), get('/api/names')]);
+  if (nth < callsGot) return true;    // a later list answered first
   Object.assign(names, nm || {});
   if (!Array.isArray(cs)) {           // a failed read isn't an empty list: keep what is shown and try again
     clearTimeout(callsAgain); callsAgain = setTimeout(async () => { if (ws?.readyState === 1 && await loadCalls()) showCall(); }, 3000);
     return false;
   }
+  callsGot = nth;
   const prevTop = calls[0]?.id;
   // the shared view of one account's call has nothing from any other channel in it
   calls = !SHARE_CH ? cs : cs.map((c) => {
     const ps = partsOf(c), own = ps.filter((p) => p.ch === SHARE_CH);
     return own.length === ps.length ? c : own.length ? { ...c, ...own.at(-1), id: c.id, srvKey: undefined, chKey: undefined, day: own[0].day, start: own[0].start, end: own.at(-1).end, parts: own } : null;
   }).filter(Boolean);
+  // lines that came in while the server was putting the list together: their call takes them in too
+  const had = new Map(calls.flatMap((c) => [c, ...partsOf(c)]).map((x) => [x.id, [x.start, x.end]]));    // as the server knew them
+  for (const { at, r } of [...liveRecs.values()].sort((a, b) => a.r.t - b.r.t)) {
+    if (at < asked - 1000 || liveGone.has(r.id)) continue;
+    const c = callFor(r); if (!c) continue;
+    const [from, to] = had.get((partFor(c, r) || c).id) || [c.start, c.end];
+    if (r.end > to || r.t < from) addToCall(c, r, true);
+  }
   rebuildChannels();
   if (calls[0] && calls[0].id !== prevTop && isLiveCall(calls[0])) reveal(channelOf(calls[0]));
   if (selected !== 'live' && !channels.some((c) => c.id === selected)) selected = 'live';
@@ -5146,20 +5175,10 @@ function connect() {
         for (let j = Math.min(arr.length, i + 50) - 1; j >= 0 && arr[j].t >= m.t - 60000; j--) if (m.id && arr[j].id === m.id) { dup = true; break; }
         if (!dup) arr.splice(i, 0, m);
       }
-      // the call this line belongs to: the open call in its channel (several can run at once)
-      const partFor = (c) => partsOf(c).find((p) => p.day === d && (!m.ch || !p.ch || p.ch === m.ch) && m.t - p.end < GAP);
-      const top = (m.ch && calls.find((c) => partFor(c) && partsOf(c).some((p) => p.ch === m.ch)))
-        || (calls[0] && lastDay(calls[0]) === d && m.t - calls[0].end < GAP && (!m.ch || !calls[0].ch) ? calls[0] : null);
+      const top = callFor(m);
       const extends_ = !!top;
       if (extends_) {
-        top.end = Math.max(top.end, m.end);
-        // (a long sentence that began the call can arrive after a short reply to it: the call starts there)
-        const part = partFor(top); if (part) { part.end = Math.max(part.end, m.end); if (part.start - m.t < GAP) { part.start = Math.min(part.start, m.t); top.start = Math.min(top.start, part.start); } if (m.ch && !part.ch) part.ch = m.ch; }
-        if (!m.bg && !dup) {            // background voices aren't counted as the person's (as the server does)
-          top.lines++; top.words += m.text.split(/\s+/).length;
-          if (!top.people.includes(m.speaker)) top.people.push(m.speaker);
-        }
-        if (m.ch && !top.ch) Object.assign(top, { ch: m.ch, chName: m.chName, guildName: m.guildName });
+        addToCall(top, m, !dup);
         rebuildChannels();
         const cur = currentCall();
         if (cur && cur.calls.includes(top) && document.hidden) { allLines = callRecs(cur); lines = linesOf(cur, allLines); feedDirty = true; if (lines[lines.length - 1] === m && !filter && !query) feedAppended = true; }

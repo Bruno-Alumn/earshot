@@ -13,8 +13,10 @@ const [PORT] = require('./ports')();
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   while (!log.includes('Dashboard:')) await new Promise((r) => setTimeout(r, 300));
   const b = await chromium.launch(); const page = await b.newPage({ viewport: { width: 1320, height: 860 } });
+  // waits for it to become true (a busy computer takes longer), then says whether it did
+  const soon = (f, arg) => page.waitForFunction(f, arg, { timeout: 20000 }).then(() => true, () => false);
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
-  await page.goto(`http://127.0.0.1:${PORT}/`); await page.waitForFunction(() => channels.length > 0, null, { timeout: 60000 }); await page.waitForTimeout(1000);
+  await page.goto(`http://127.0.0.1:${PORT}/`); await page.waitForFunction(() => channels.length > 0, null, { timeout: 60000 }); await soon(() => document.querySelectorAll('#calls .call').length === channels.length); await page.waitForTimeout(1000);
 
   const st = await page.evaluate(() => ({ calls: calls.length, channels: channels.length, rows: document.querySelectorAll('#calls .call').length,
     names: channels.map((c) => c.srvKey + '|' + chTitle(c)) }));
@@ -50,18 +52,18 @@ const [PORT] = require('./ports')();
   // archive, unarchive and delete act on the whole channel
   const target = await page.evaluate(() => { const c = channels.filter((x) => !x.archived).sort((a, b) => a.lines - b.lines)[0]; return { id: c.id, n: c.calls.length, name: chTitle(c), srv: c.srvKey }; });
   await page.click(`#calls .call[data-id="${target.id}"]`, { button: 'right' });
-  await page.click('#ctx button[data-a="archive"]'); await page.waitForTimeout(800);
-  ok(await page.evaluate((t) => channels.some((c) => c.archived && chTitle(c) === t.name && c.srvKey === t.srv) && !channels.some((c) => !c.archived && chTitle(c) === t.name && c.srvKey === t.srv), target), `archived "${target.name}"`);
+  await page.click('#ctx button[data-a="archive"]');
+  ok(await soon((t) => channels.some((c) => c.archived && chTitle(c) === t.name && c.srvKey === t.srv) && !channels.some((c) => !c.archived && chTitle(c) === t.name && c.srvKey === t.srv), target), `archived "${target.name}"`);
   await page.click('#archhead'); await page.waitForTimeout(300);
   await page.click('.archived-tree .call', { button: 'right' });
-  await page.click('#ctx button[data-a="unarchive"]'); await page.waitForTimeout(800);
-  ok(await page.evaluate((t) => channels.some((c) => !c.archived && c.id === t.id), target), 'unarchived it');
+  await page.click('#ctx button[data-a="unarchive"]');
+  ok(await soon((t) => channels.some((c) => !c.archived && c.id === t.id), target), 'unarchived it');
   await page.click(`#calls .call[data-id="${target.id}"]`, { button: 'right' });
   await page.click('#ctx button[data-a="delete"]'); await page.waitForTimeout(600);
   const conf = (await page.textContent('.modal')).replace(/\s+/g, ' ');
   ok(conf.includes(`${target.n} call`), `delete asks about ${target.n} calls: "${conf.slice(0, 120)}"`);
-  await page.click('.modal button.danger'); await page.waitForTimeout(1000);
-  ok(await page.evaluate((t) => !channels.some((c) => c.id === t.id), target), 'deleted it');
+  await page.click('.modal button.danger');
+  ok(await soon((t) => !channels.some((c) => c.id === t.id), target), 'deleted it');
   ok(fs.readdirSync(path.join(OUT, '.trash')).length > 0, 'deleted lines are in .trash');
 
   ok(!errs.length, 'no page errors ' + errs.join(' | '));

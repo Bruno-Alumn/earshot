@@ -46,6 +46,18 @@ const [PORT] = require('./ports')();
   await page.click('#rail [data-view="study"]'); await page.click('[data-tab="talk"]'); await page.waitForSelector('.itable', { timeout: 30000 });
   const t = await page.evaluate(() => ({ rows: document.querySelectorAll('.itable tr').length - 1, pairs: document.querySelectorAll('.ipair').length, first: $('.itable tr:nth-child(2) td').textContent }));
   ok(t.rows > 5 && t.pairs > 3, `talk: ${t.rows} people, ${t.pairs} pairs`);
+  await page.click('[data-tab="group"]'); await page.waitForTimeout(400); const grp = await page.textContent('#view-study');
+  ok(!/No reads yet/.test(grp) && (!/Nobody has a personality read/.test(grp) || /choose Read now/.test(grp)), 'nothing to compare yet: says where reads come from');
+  const p2 = await b.newPage();                    // everyone's only read has no score for the trait shown first
+  await p2.route('**/api/study', async (r) => { const j = await (await r.fetch()).json(); await r.fulfill({ json: { ...j, people: [{ id: '100000000000000011', name: 'Alice', lines: 90, words: 400, reads: [{ at: 1794340800000, lines: 60, method: j.method, big5: { O: 3 }, signals: {} }] }] } }); });
+  await p2.goto(`http://127.0.0.1:${PORT}/`); await p2.click('#rail [data-view="study"]'); await p2.click('[data-tab="group"]'); await p2.waitForSelector('#view-study .empty-box', { timeout: 15000 });
+  const none = await p2.evaluate(() => ({ text: $('#view-study .empty-box').textContent, pick: !!$('[data-s="trait"]') }));
+  if (none.pick) await p2.selectOption('[data-s="trait"]', 'O');
+  ok(none.pick && /score for this trait/.test(none.text) && await p2.waitForSelector('.sscatter', { timeout: 5000 }).then(() => true, () => false), 'a trait nobody has a score for: says so, and another can be chosen');
+  await p2.close();
+  await page.click('[data-tab="check"]'); await page.waitForTimeout(400); const chk = await page.textContent('#view-study');
+  ok(!/Nobody has test scores yet/.test(chk) || !/Openness/.test(chk), 'no test scores: no table of zeros');
+  await page.click('[data-tab="talk"]'); await page.waitForSelector('.itable');
   await page.click('[data-sort="swearRate"]'); await page.waitForTimeout(200);
   const sorted = await page.evaluate(() => [...document.querySelectorAll('.itable tr')].slice(1).map((r) => +r.children[8].textContent));
   ok(sorted.every((v, i) => !i || sorted[i - 1] >= v), 'sorting by swears puts the most first');

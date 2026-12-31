@@ -65,10 +65,13 @@ const P = (id) => ({ id, username: 'user' + id, password: 'pw' + id, proxy_addre
   await ask(0, { rid: 'the-same-request-twice' }); r = await ask(0, { rid: 'the-same-request-twice' }); ok('the same request twice is refused', r.body.error === 'replay', r);
   r = await ask(0, { key: Buffer.alloc(32, 9) }); ok('and one with the wrong key', r.status === 403 && r.body.error === 'bad-key', r);
   const big = Buffer.alloc(200000, 'x');
-  r = await post(P1, big, { 'X-Earshot-From': 'c'.repeat(16) }); ok('an unknown computer can\'t send anything', r.status === 403 && r.body.error === 'unpaired', r);
-  r = await post(P1, big, { 'X-Earshot-Pair': '1' }); ok('nor someone pairing while no code is shown', r.body.error === 'no-pairing', r);
+  // (a refusal comes before a long body is in, and can cut it off before the answer is read: the reason is checked with a short one)
+  for (const [body, cut] of [['x', false], [big, true]]) {
+    r = await post(P1, body, { 'X-Earshot-From': 'c'.repeat(16) }); ok(`an unknown computer can't send anything (${body.length} bytes)`, (cut && r.cut) || (r.status === 403 && r.body.error === 'unpaired'), r);
+    r = await post(P1, body, { 'X-Earshot-Pair': '1' }); ok('nor someone pairing while no code is shown', (cut && r.cut) || r.body?.error === 'no-pairing', r);
+  }
   const code = (await one.x.startPairing()).code.split(' ').at(-1);
-  r = await post(P1, big, { 'X-Earshot-Pair': '1', 'Content-Length': big.length }); ok('while a code is shown, a pairing request has to be small', r.status === 413, r);
+  r = await post(P1, big, { 'X-Earshot-Pair': '1', 'Content-Length': big.length }); ok('while a code is shown, a pairing request has to be small', r.cut || r.status === 413, r);
   r = await post(P1, big, { 'X-Earshot-Pair': '1', 'Transfer-Encoding': 'chunked' }); ok('also when it doesn\'t say how big it is', r.cut || r.status === 400, r);
   r = await post(P1, 'x', { 'X-Earshot-From': OTHER, 'Content-Length': 300 * 1024 * 1024 }); ok('and a paired computer has a limit too', r.cut || r.status === 413, r);
   r = await post(P1, JSON.stringify(seal(pairKey(code.replace(/-/g, '')), { ts: Date.now() - 600000, installId: 'd'.repeat(16), name: 'D', epk: 'x' }, 'pair')), { 'X-Earshot-Pair': '1' });

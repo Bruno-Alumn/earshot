@@ -16,6 +16,7 @@ import base64
 import datetime as dt
 import gc
 import glob
+import itertools
 import json
 import os
 import queue
@@ -1831,6 +1832,28 @@ def recorded_guilds() -> tuple[set, set]:
                 names.add(c["guildName"])      # old lines without a server id
     _rec_guilds = (time.time(), ids, names)
     return ids, names
+
+
+_rec_reading = threading.Lock()
+
+
+def guilds_ready() -> bool:
+    """Whether recorded_guilds() can answer without reading days: when it can't, they are read in the
+    background and this status is passed over (the next one, a moment later, carries the same list)."""
+    if current_settings().get("voiceWatch", "recorded") != "recorded" or time.time() - _rec_guilds[0] < 55:
+        return True
+    if _rec_reading.acquire(blocking=False):
+        def read():
+            global _rec_guilds
+            try:
+                _rec_guilds = (0.0, *_rec_guilds[1:])
+                recorded_guilds()
+            except Exception as e:
+                print("presence:", e, flush=True)
+            finally:
+                _rec_reading.release()
+        threading.Thread(target=read, daemon=True).start()
+    return False
 
 
 def presence_scope(hub, lobby: dict, mode: str, now: float) -> dict:
@@ -4113,7 +4136,7 @@ class QAJudge:
             got = self.day_results(d)
             recs = day_data(d)[0]
             ids = {r.get("id") for r in recs}
-            for r in recs:
+            for i, r in enumerate(recs):
                 if r.get("bg") or not r.get("id") or not is_question_text(r.get("text", "")):
                     continue
                 if not any(sd == d and a <= r["t"] <= b and (not c or not r.get("ch") or r["ch"] == c) for sd, a, b, c in spans):
@@ -4127,14 +4150,26 @@ class QAJudge:
                     waiting += 1
                     key = (d, r["id"])
                     self.wanted[key] = time.time()
-                    later = sum(1 for x in recs if x["t"] > r["t"] and not x.get("bg") and (not r.get("ch") or not x.get("ch") or x["ch"] == r["ch"]))
-                    if later >= QA_AFTER or now - r["end"] > QA_WAIT_S * 1000:
+                    if key in self.pending or len(self.todo) >= 400:
+                        continue
+                    if now - r["end"] > QA_WAIT_S * 1000 or self._followed(recs, i):
                         with self.cv:
                             if key not in self.pending and len(self.todo) < 400:
                                 self.pending.add(key)
                                 self.todo.insert(0, key)
                                 self.cv.notify()
         return {"available": ok, "model": LLM_NAME, "judged": judged, "waiting": waiting, "error": self.error}
+
+    @staticmethod
+    def _followed(recs: list, i: int) -> bool:
+        """Enough lines after line i to look for an answer in. (recs are in time order: only as far as needed)"""
+        r, later = recs[i], 0
+        for x in itertools.islice(recs, i + 1, None):
+            if x["t"] > r["t"] and not x.get("bg") and (not r.get("ch") or not x.get("ch") or x["ch"] == r["ch"]):
+                later += 1
+                if later >= QA_AFTER:
+                    return True
+        return False
 
     def _think(self, system: str, user: str, prefix: str = "Answer (yes or no):") -> str:
         """The model's answer after a short, capped stretch of thinking (the thinking is dropped)."""
@@ -6305,7 +6340,7 @@ async def main():
             lines = await asyncio.to_thread(person_lines, uid)
             return respond({"id": uid, "username": p.get("username"), "usernames": p.get("usernames", []),
                             "names": p.get("names", []), "nicks": p.get("nicks", []), "lines": lines,
-                            "voice": voice_person_safe(hub, uid, time.time())})
+                            "voice": await asyncio.to_thread(voice_person_safe, hub, uid, time.time())})
         if path.startswith("/api/sync/"):
             # Only the desktop app (same machine) asks: it carries the data to and from the other computer.
             if request.headers.get("X-CT") != "1":
@@ -6354,7 +6389,7 @@ async def main():
             uid = unquote_plus(params.get("user", "") or params.get("id", ""))
             if not re.fullmatch(r"\d{15,22}", uid):
                 return respond({"error": "bad request"}, status=400)
-            return respond(voice_person_safe(hub, uid, time.time()))
+            return respond(await asyncio.to_thread(voice_person_safe, hub, uid, time.time()))
         if path == "/api/calls":
             def calls_view():
                 arch = archived_now()
@@ -6441,8 +6476,10 @@ async def main():
             if params.get("ask") == "1" or params.get("fresh") == "1":
                 if request.headers.get("X-CT") != "1":
                     return respond({"error": "forbidden"}, status=403)
+                await asyncio.to_thread(people_summary, hub)       # counts every line again after a new one: not where live audio waits
                 res = persona_book.ask(uid, force=params.get("fresh") == "1")
                 return respond(res, status=400 if "reads" not in res else 200)   # a view carries "error": None
+            await asyncio.to_thread(people_summary, hub)
             return respond(persona_book.view(uid))
         if path == "/api/study":
             return respond(await asyncio.to_thread(study_data, hub, persona_book))
@@ -6625,7 +6662,8 @@ async def main():
                     conn["role"] = ev["s"]["role"]
                 await reelect()
                 try:
-                    presence_feed(hub, ws, time.time())
+                    if guilds_ready():
+                        presence_feed(hub, ws, time.time())
                 except Exception as e:
                     print("presence:", e, flush=True)
                 log_status(conn, ev["s"], ev.get("paused"))

@@ -722,5 +722,24 @@ for i in range(3): seg.push(100000 + i * 100, quiet)
 seg.push(95000, quiet); seg.push(95100, loud)
 check(seg.cur and seg.cur[0][0] == 95000, f"the line starts when it was said ({seg.cur and seg.cur[0][0]})")
 
+# 27. waiting questions: which ones have enough after them, and a long day doesn't take a scan per question
+import random
+rnd = random.Random(7); T27 = int(time.time() * 1000) - 5000       # just now: only the lines after a question count, not the wait
+r27 = sorted((rec(2700 + i, T27 + rnd.randrange(300) * 10, rnd.choice(["is it on?", "yes it is"]), bg=rnd.random() < .1, ch=rnd.choice(["c1", "c2", None])) for i in range(300)), key=lambda r: r["t"])
+S.day_data, real_day = (lambda d: (r27, [])), S.day_data
+real_worker, S.QAJudge._worker = S.QAJudge._worker, lambda self: None       # nothing is judged here
+ask = S.QAJudge(types.SimpleNamespace(engine_here=lambda: ("x", None))); ask.available = lambda: True
+sp = [("2026-11-01", 0, T27 * 2, "")]; got = ask.request([], 0, 0, "", sp)
+want = {("2026-11-01", r["id"]) for r in r27 if r["text"].endswith("?") and not r["bg"]
+        and sum(1 for x in r27 if x["t"] > r["t"] and not x["bg"] and (not r["ch"] or not x["ch"] or x["ch"] == r["ch"])) >= S.QA_AFTER}
+check(set(ask.todo) == want and 50 < len(want) < got["waiting"] <= 400, f"the questions with {S.QA_AFTER} lines after them are queued ({len(ask.todo)} of {got['waiting']})")
+class Seen(dict):
+    looked = 0
+    def __getitem__(self, k): Seen.looked += k == "t"; return dict.__getitem__(self, k)
+r27 = [Seen(rec(i, T27 + i, "is it on?")) for i in range(3000)]; ask.todo.clear(); ask.pending.clear()
+got = ask.request([], 0, 0, "", sp); first = Seen.looked; ask.request([], 0, 0, "", sp)
+check(got["waiting"] == 3000 and len(ask.todo) == 400 and Seen.looked < 60000, f"3000 waiting questions: {Seen.looked} looks at a line, not millions")
+S.day_data, S.QAJudge._worker = real_day, real_worker
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

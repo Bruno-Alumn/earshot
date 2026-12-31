@@ -37,8 +37,17 @@ root = Path(tempfile.mkdtemp()); atexit.register(shutil.rmtree, root, True)
 (root / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}), encoding="utf-8")
 (root / "transcripts").mkdir(exist_ok=True)
 (root / "transcripts" / "2026-11-10.jsonl").write_text(json.dumps({"id": "a1", "t": 1794340800000, "end": 1794340801000, "user": "100000000000000012", "speaker": "Bo", "text": "hello", "ch": "900000000000000001"}) + "\n", encoding="utf-8")
+now = int(time.time() * 1000)
+(root / "presence.jsonl").write_text(json.dumps({"id": "s1", "u": "100000000000000012", "c": "900000000000000001", "g": "800000000000000001", "s": now - 7200000, "e": now - 3600000, "cn": "V1"}) + "\n", encoding="utf-8")
 for lib in ("mlx_vlm", "torch"):                  # a large library that takes a while to load, and then isn't there
     (root / "slow").mkdir(exist_ok=True); (root / "slow" / f"{lib}.py").write_text("import time; print('loading a slow library', flush=True); time.sleep(2.5); raise ImportError('not here')", encoding="utf-8")
+# says so when a day's file is read on the thread that carries live audio
+(root / "slow" / "sitecustomize.py").write_text('''import sys, threading
+def seen(event, args):
+    if event == "open" and threading.current_thread() is threading.main_thread() and str(args[0]).endswith("2026-11-10.jsonl"):
+        print("day file read where live audio waits", flush=True)
+sys.addaudithook(seen)
+''', encoding="utf-8")
 env = dict(os.environ, PYTHONPATH=str(root / "slow"), HF_HUB_OFFLINE="1", HF_HOME=str(root / "hf"), HF_HUB_CACHE=str(root / "hf"), PYTHONUTF8="1", PYTHONUNBUFFERED="1")
 srv = subprocess.Popen([sys.executable, SERVER, "--port", str(PORT), "--out", str(root / "transcripts")],
                        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
@@ -48,6 +57,23 @@ try:
     end = time.time() + 40
     while time.time() < end and srv.poll() is None and not any("Dashboard:" in x for x in log):
         time.sleep(0.1)
+
+    # reading the history never holds up live audio: not at the first status from Discord, nor after a new line
+    day, uid = root / "transcripts" / "2026-11-10.jsonl", "100000000000000012"
+    held = lambda: sum("where live audio waits" in x for x in log)
+    async def status():
+        async with websockets.connect(f"ws://127.0.0.1:{PORT}/") as w:
+            await w.send(json.dumps({"type": "hello", "account": "a", "role": "main"}))
+            st = json.dumps({"type": "hook-status", "s": {"role": "main", "lobby": {"at": int(time.time() * 1000), "guilds": [], "accounts": {}}}})
+            await w.send(st); await asyncio.sleep(1.5)
+            await w.send(st); await asyncio.sleep(0.5)            # (sent again and again while it's the newest)
+            return json.loads((await asyncio.to_thread(get, "/api/voice"))[2])
+    before = held(); seen = asyncio.run(status()); check(held() == before, "the first status from Discord doesn't")
+    check(bool(seen.get("updatedAt")), f"and who is in voice is known from the next one ({seen.get('updatedAt')})")
+    for path in (f"/api/persona/person?user={uid}", f"/api/voice/person?user={uid}", f"/api/person?id={uid}"):
+        with day.open("a", encoding="utf-8") as f: f.write("\n")
+        before = held(); status_, _, said = get(path, X_CT="1"); time.sleep(0.2)
+        check(status_ == 200 and ("voice" not in path or json.loads(said)["sessions"] == 1) and held() == before, f"nor does {path.split('?')[0]} ({status_})")
 
     for path, lib in (("/api/persona/info", "the reading model's library"), ("/api/models", "a speech library")):
         said = sum("loading a slow library" in x for x in log); slow = threading.Thread(target=get, args=(path,)); slow.start()

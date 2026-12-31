@@ -37,7 +37,11 @@ async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/'
     if (/^\/api\/(archive|delete|unmerge)$/.test(u.pathname)) return st.refuse ? J({ error: 'x' }, 500) : J({ ok: true, calls: 1, lines: 1 });
     if (u.pathname === '/api/plugins') return J(plugins);
     if (u.pathname.startsWith('/plugins/')) return r.fulfill({ contentType: 'text/javascript', body: plugins.find((x) => u.pathname.includes(x.id)).js });
-    if (u.pathname === '/api/calls') return J(st.calls || callsOf(st.recs, st.split));
+    if (u.pathname === '/api/calls') {
+      const list = st.calls || callsOf(st.recs, st.split), wait = st.callsDelay; st.callsAsked = (st.callsAsked || 0) + 1;
+      if (wait) await new Promise((q) => setTimeout(q, wait));
+      return J(list);
+    }
     if (u.pathname === '/api/day') {
       const d = u.searchParams.get('d'), snap = st.recs.filter((x) => dayOf(x.t) === d); st.reads.push(d);
       if (st.dayFail) return J({ error: 'x' }, 500);
@@ -69,6 +73,28 @@ const tests = [
     await h.send({ type: 'line', ...L('n1', noon, 'came in meanwhile') });      // (the read's copy was taken before it)
     await h.shows(1); await h.w(500);
     ok('a line that arrives while the day is first read is shown', (await h.feed()).includes('came in meanwhile'), await h.feed());
+  }),
+  () => page('a line while the list of calls is read', { recs: base() }, async (h) => {
+    await h.shows(2);
+    h.st.callsDelay = 600; h.st.callsAsked = 0;
+    await h.p.evaluate(() => { window.__read = loadCalls().then(() => showCall()); });
+    for (let i = 0; i < 100 && !h.st.callsAsked; i++) await h.w(20);
+    await h.line(L('n1', noon, 'said meanwhile'));                              // (the list was put together before it)
+    await h.p.evaluate(() => window.__read); await h.w(200);
+    ok('a line that arrives while the list of calls is read stays on screen', same(await h.feed(), ['old one', 'old two', 'said meanwhile']), await h.feed());
+    ok('and is counted once', await h.p.evaluate(() => currentCall().lines) === 3, await h.p.evaluate(() => currentCall().lines));
+    // a reply is in the list already; the long sentence it answered, and one said inside it, come in meanwhile
+    h.st.callsDelay = 600; h.st.callsAsked = 0; const at = noon + 20 * 60000;
+    h.st.recs.push(L('m2', at + 3000, 'the reply')); await h.p.evaluate(() => { window.__read = loadCalls().then(() => showCall(true)); });
+    for (let i = 0; i < 100 && !h.st.callsAsked; i++) await h.w(20);
+    await h.line({ ...L('m1', at, 'the long sentence'), end: at + 9000 }); await h.line(L('m3', at + 5000, 'said inside it'));
+    await h.p.evaluate(() => window.__read); await h.w(300);
+    ok('an earlier line that comes in late is shown and counted too', (await h.feed()).slice(-3).join() === 'the long sentence,the reply,said inside it' && await h.p.evaluate(() => currentCall().lines) === 6, [await h.feed(), await h.p.evaluate(() => currentCall().lines)]);
+    h.st.callsAsked = 0; h.st.callsDelay = 900; await h.p.evaluate(() => { window.__old = loadCalls(); });
+    for (let i = 0; i < 100 && !h.st.callsAsked; i++) await h.w(20);
+    h.st.callsDelay = 0; h.st.recs.push(L('n2', noon + 60000, 'in the later list', C2)); await h.p.evaluate(() => loadCalls());
+    await h.p.evaluate(() => window.__old);
+    ok('a slower, older list doesn\'t replace a newer one', await h.p.evaluate(() => calls.reduce((n, c) => n + c.lines, 0)) === 8, await h.p.evaluate(() => calls.map((c) => c.lines)));
   }),
   () => page('the first read fails', { recs: base() }, async (h) => {
     h.st.dayFail = true; await h.w(300); await h.p.evaluate(() => { dayCache.clear(); return showCall(); });
