@@ -377,7 +377,8 @@ const tests = [
     await h.p.keyboard.press('Shift+Tab'); await h.p.focus('#feed .who.link[tabindex="0"]'); const on = () => h.p.evaluate(() => { const r = document.activeElement.getBoundingClientRect(), f = document.querySelector('#feed').getBoundingClientRect(); return document.activeElement.matches('.who.link') && r.top > f.top - 5 && r.top < f.bottom - 5; });
     await add(60); ok('reached with Tab: it stays in view too', await on()); await h.p.focus('#q'); await h.w(100); ok('and following goes on after it', await gap() < 5, await gap());
     s = await stops(); ok('coming back starts at the newest name', await h.p.evaluate(() => { const w = [...document.querySelectorAll('#feed .who.link')]; return w.at(-1).tabIndex === 0; }) && s[1] === 1, s);
-    await h.p.focus('#feed .who.link[tabindex="0"]'); await h.p.keyboard.press('ArrowUp'); await h.p.evaluate(() => document.querySelector('#feed').dispatchEvent(new Event('scroll'))); await h.p.focus('#q'); await h.w(100); await add(5); ok('leaving from an older name, it stays there', await gap() > 5, await gap());
+    await h.p.focus('#feed .who.link[tabindex="0"]'); await h.p.keyboard.press('ArrowUp'); const late = () => h.p.evaluate(() => { document.querySelector('#feed').dispatchEvent(new Event('scroll')); }); await late(); await h.p.focus('#q'); await late(); await h.w(100); await late(); await add(5); ok('leaving from an older name, it stays there', await gap() > 5, await gap());
+    await h.p.hover('#feed'); await h.p.mouse.wheel(0, 100000); await h.w(400); await add(3); ok('scrolling to the end yourself, it follows again', await gap() < 5, await gap());
     await h.p.focus('#feed .who.link[tabindex="0"]'); await h.p.keyboard.press('End');
     await h.p.keyboard.press('Enter'); ok('Enter opens the person', await h.until(() => curView === 'people'));
   }),
