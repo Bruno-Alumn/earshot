@@ -299,7 +299,7 @@ function saveAccounts() {
       else if (credsEnc) o.credsEnc = credsEnc;
       return o;
     });
-    ok = writeJson(accountsFile(), out, { indent: 1, valid: Array.isArray, join: (saved) => (JSON.stringify(saved) === accountsCopy ? out : void (accountsHeld = true)) });
+    ok = writeJson(accountsFile(), out, { indent: 1, valid: Array.isArray, join: (saved) => (JSON.stringify(saved) === accountsCopy ? out : (accountsHeld = true, setTimeout(broadcast, 0), null)) });
     if (!ok) console.log('accounts: could not save the list');
   } catch (e) { console.log('accounts: could not save the list:', e && e.message); }
   return keepTrying(saveAccounts, ok);
@@ -1512,7 +1512,10 @@ function showMain() { if (!opened || quitting) return; if (!dash || dash.isDestr
 // ----------------------------------------------------------------- update relaunch
 async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps = false }) {
   if (updating) return;
-  if (!(await mayQuit('Restart')) || updating || quitting) { broadcast(); return; }        // (the button can be pressed again)
+  quitAsked = false;
+  const yes = await mayQuit('Restart'), leave = quitAsked;
+  if (!yes || updating || quitting) { broadcast(); return; }        // (the button can be pressed again)
+  if (leave) { agreed = true; quit(); return; }                     // you quit while it asked: the update is finished at the next start
   updating = true;
   noServer();
   try { await installUpdate({ rebuild, deps, appDeps }); }
@@ -1699,11 +1702,13 @@ async function mayQuit(word = 'Quit') {
   } finally { asking = false; }
 }
 const listed = (l) => (l.length < 2 ? l.join() : `${l.slice(0, -1).join(', ')} and ${l.at(-1)}`);
+let quitAsked = false, agreed = false;          // quitting while "Restart anyway" is asked: the answer goes for both
 let mayGo = false;                             // everything is stopped and saved: the app itself may quit
 async function quit() {
   if (quitting) return;
   try { noteKicksNow(); } catch {}
-  if (!(await mayQuit()) || quitting) return;
+  if (asking) { quitAsked = true; return; }
+  if ((!agreed && !(await mayQuit())) || quitting) return;
   quitting = true;
   try { syncer?.stop(); } catch {}
   try { await stopServer({ quiet: true }); } catch (e) { console.log('quit: the server:', e && e.message); }
