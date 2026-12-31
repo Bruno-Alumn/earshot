@@ -134,7 +134,9 @@ const P = (id) => ({ id, username: 'user' + id, password: 'pw' + id, proxy_addre
   r = await full(A, pair); ok('the other computer can\'t save the pairing: says so, and nobody is paired', /other computer couldn't save/i.test(r.error) && !A.x.view().peers.length && !B.x.view().peers.length, r);
   r = await full(B, pair); ok('this one can\'t: says so too', /on this computer/i.test(r.error) && !B.x.view().peers.length, r);
   r = await pair(); ok('with room again it works', r.ok && A.x.view().peers.length === 1 && B.x.view().peers.length === 1, r);
-  r = await full(A, pair); ok('a failed new pairing leaves the working one alone', !!r.error && A.x.view().peers.length === 1 && !(await B.x.syncNow())['1'.repeat(16)].error?.includes('Pair them again'), r);
+  // (pairing starts a round by itself a second later: on a slow computer that one can still be busy)
+  const synced = async (x) => { let s; while ((s = await x.syncNow()).busy) await new Promise((f) => setTimeout(f, 50)); return s; };
+  r = await full(A, pair); ok('a failed new pairing leaves the working one alone', !!r.error && A.x.view().peers.length === 1 && !(await synced(B.x))['1'.repeat(16)].error?.includes('Pair them again'), r);
   A.x.stop(); B.x.stop();
   for (const [x, s, d] of made) { x.stop(); s.close(); fs.rmSync(d, { recursive: true, force: true }); }
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');

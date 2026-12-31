@@ -944,15 +944,16 @@ def _deleted_stretches() -> list:
     return [x for e in sync_deletions() for x in e.get("ranges") or [] if isinstance(x, list) and len(x) == 3 and num(x[0]) and num(x[1])]
 
 
-def load_problem(mid: str, e: BaseException, again: bool = False) -> str:
-    """Why a speech model didn't load, in words for Settings."""
+def load_problem(mid: str, e: BaseException, again: bool = False, what: str = "speech model") -> str:
+    """Why a model didn't load, in words for the dashboard."""
+    mid = next((m["name"] for m in MODELS if m["id"] == mid), mid)
     kinds = {c.__name__ for c in type(e).__mro__}
     code = getattr(getattr(e, "response", None), "status_code", None)
     if isinstance(code, int) and 400 <= code < 500:
-        return f"{mid}: the download site refused the speech model (error {code}). Pick another model, or try again later."
+        return f"{mid}: the download site refused the {what} (error {code}). Pick another model, or try again later."
     if kinds & {"LocalEntryNotFoundError", "OfflineModeIsEnabled", "HfHubHTTPError", "ConnectionError", "ConnectError", "ConnectTimeout", "ReadTimeout", "Timeout"} or "cached snapshot" in str(e):
-        return f"{mid}: couldn't download the speech model. Check your internet connection." + (" Earshot keeps trying." if again else "")
-    return f"{mid}: {str(e)[:200]}"
+        return f"{mid}: couldn't download the {what}. Check your internet connection." + (" Earshot keeps trying." if again else "")
+    return f"{mid}: {str(e)[:200] or type(e).__name__}"
 
 
 def in_deleted_call(t: float, ch) -> bool:
@@ -2595,6 +2596,7 @@ def set_setting(key: str, raw: str) -> dict:
 # on first use, unloaded after 10 idle minutes.
 LLM_REPOS = {"mlx": "LiquidAI/LFM3-1.7B-MLX-8bit", "torch": "LiquidAI/LFM3-1.7B"}
 LLM_NAME = "LFM3 1.7B"
+READS_MODEL = "model that writes the reads"
 PERSONA_SYSTEM = """You read how one person comes across in a voice call between friends playing a game, using only things they said. This is an impression of how they talk with others, not a medical or psychological diagnosis.
 
 Rate each item from their lines. If the lines don't show something, give it a low score. Do not invent; base every rating and note on what they actually said, and quote short bits.
@@ -2905,7 +2907,7 @@ class PersonalityReader:
                 built = persona_build(raw)
                 job.update(status="done", text=built["text"], data=built["data"], seconds=round(time.time() - job["started"], 1))
             except Exception as e:
-                job.update(status="error", error=f"{type(e).__name__}: {e}"[:300])
+                job.update(status="error", error=load_problem(LLM_NAME, e, what=READS_MODEL))
         threading.Thread(target=run, daemon=True).start()
         for old in [k for k, v in self.jobs.items() if time.time() - v["started"] > 3600]:
             self.jobs.pop(old, None)
@@ -3987,12 +3989,13 @@ class PersonaBook:
             uid = self.queue.pop(0) if self.queue else self._due()
             if not uid:
                 break
+            eng = persona_engine()
             try:
                 self._read(uid)
             except PersonaError as e:
                 self._fail(uid, str(e), e.retry)
             except Exception as e:
-                self._fail(uid, f"{type(e).__name__}: {e}"[:300], True)
+                self._fail(uid, f"{type(e).__name__}: {e}"[:300] if eng == "claude" else load_problem(LLM_NAME, e, what=READS_MODEL), True)
 
     def _read(self, uid: str):
         self.status[uid] = {"state": "reading", "since": time.time()}
@@ -6362,20 +6365,20 @@ async def main():
                 return calls
             return respond(await asyncio.to_thread(calls_view))
         if path == "/api/models":
-            plan = model_plan()
+            plan = await asyncio.to_thread(model_plan)
             return respond({"current": hub.model_id, "loading": hub.loading or hub.refine_loading, "error": hub.model_error,
                             "selected": plan["selected"], "fallback": plan["fallback"], "refine": hub.refine_id,
-                            "models": [m for m in models_here() if not m.get("fallback") or plan["fallback"]]})
+                            "models": [m for m in await asyncio.to_thread(models_here) if not m.get("fallback") or plan["fallback"]]})
         if path == "/api/models/select":
             if request.headers.get("X-CT") != "1":
                 return respond({"error": "forbidden"}, status=403)
             from urllib.parse import unquote_plus
             ids = [x for x in unquote_plus(params.get("ids", params.get("id", ""))).split(",") if x]   # the dashboard encodes the comma
-            avail = {m["id"]: m for m in models_here() if m["available"] and m["id"] in GRANITE}
+            avail = {m["id"]: m for m in await asyncio.to_thread(models_here) if m["available"] and m["id"] in GRANITE}
             if not ids or any(x not in avail for x in ids):
                 return respond({"error": "Choose Granite 470M, 2B or both (at least one)."}, status=400)
             save_settings(models=[g for g in GRANITE if g in ids])
-            plan = model_plan()
+            plan = await asyncio.to_thread(model_plan)
             hub.want = (plan["live"]["id"], plan["live"]["engine"], plan["live"]["repo"])
             r = plan["refine"]
             hub.want_refine = (r["id"], r["engine"], r["repo"]) if r else None
@@ -6417,13 +6420,14 @@ async def main():
                 return respond({"error": "bad request"}, status=400)
             return respond(await asyncio.to_thread(qa_judge.request, days, t0, t1, unquote_plus(params.get("ch", "")), parse_parts(params.get("parts", ""))))
         if path == "/api/persona/info":
-            return respond(persona.info())
+            return respond(await asyncio.to_thread(persona.info))      # (the first time it loads a large library: calls go on meanwhile)
         if path == "/api/persona/start":
             if request.headers.get("X-CT") != "1":
                 return respond({"error": "forbidden"}, status=403)
             try:
                 from urllib.parse import unquote_plus
                 day_q = ",".join(d for d in unquote_plus(params.get("day", "")).split(",") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
+                await asyncio.to_thread(persona.engine_here)       # (see /api/persona/info)
                 res = persona.start(day_q, int(params.get("from", 0)), int(params.get("to", 0)),
                                     unquote_plus(params.get("ch", "")), unquote_plus(params.get("user", "")), unquote_plus(params.get("name", "")),
                                     fresh=params.get("fresh") == "1", parts=parse_parts(params.get("parts", "")))
@@ -6466,7 +6470,7 @@ async def main():
                 if why:
                     return respond({"error": why}, status=400)
             save_secret("anthropicKey", key or None)
-            return respond(persona.info())
+            return respond(await asyncio.to_thread(persona.info))      # (the first time it loads a large library: calls go on meanwhile)
         if path == "/api/persona":
             job = persona.jobs.get(params.get("id", ""))
             return respond(job or {"error": "unknown job"}, status=200 if job else 404)

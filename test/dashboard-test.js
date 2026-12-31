@@ -45,6 +45,7 @@ async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/'
       return J(snap);
     }
     if (u.pathname === '/api/settings') return J({ personality: false, qaLinks: false, ...st.settings });
+    if (u.pathname === '/api/persona/info' && st.infoDelay) await new Promise((q) => setTimeout(q, st.infoDelay));
     if (u.pathname.startsWith('/api/persona')) return J({ reads: null, error: 'Anthropic refused the API key. Check it in Settings.', lines: 5, first: 50 });
     if (u.pathname === '/api/people') return J([]);
     if (u.pathname === '/api/names') return J({});
@@ -393,6 +394,13 @@ const tests = [
     await h.p.keyboard.press('Escape'); await h.w(100); const side = () => h.p.evaluate(() => document.querySelector('#toggle-side').getAttribute('aria-label')), s = await side();
     await h.p.keyboard.press('Control+\\'); await h.w(400); ok('closed: Ctrl+\\ shows or hides the list', await h.p.evaluate(() => !window.dialogOpen()) && await side() !== s, [s, await side()]);
     ok('the open channel is marked for a screen reader', await h.p.evaluate(() => [...document.querySelectorAll('#calls [aria-current="true"]')].length === 1 && document.querySelector('#calls [aria-current]').classList.contains('on')));
+  }),
+  () => page('settings', { recs: base() }, async (h) => {
+    await h.shows(2); h.st.infoDelay = 1200; await h.p.evaluate(() => { showView('settings'); }); await h.w(150);
+    ok('says it is loading, not a blank page', /Loading settings/.test(await h.p.textContent('#view-settings')));
+    ok('then shows them', await h.until(() => document.querySelector('#view-settings .subnav') && !/Loading settings/.test(document.querySelector('#view-settings').textContent)));
+    const cuts = (...r) => h.p.evaluate((r) => insFindings({ people: r.map((o, i) => ({ id: 'p' + i, name: 'P' + i, lines: 300, share: 30, overRate: o })), totals: {}, pairs: [], hours: Array(24).fill(0), rising: [] }).filter((x) => /cuts in most/.test(x)).length, r);
+    ok('nobody "cuts in most" when all do it equally', await cuts(0, 0, 0) === 0 && await cuts(9, 4, 0) === 1);
   }),
   () => page('a plugin that never finishes starting', { recs: base(), plugins: [{ id: 'stuck', name: 'Stuck', enabled: true, main: 'main.js', js: 'export default () => new Promise(() => {});' }, { id: 'fine', name: 'Fine', enabled: true, main: 'main.js', js: 'export default () => { window.__fine = true; };' }] }, async (h) => {
     ok('doesn\'t hold up the next one', await h.p.waitForFunction(() => window.__fine, null, { timeout: 14000 }).then(() => true, () => false));

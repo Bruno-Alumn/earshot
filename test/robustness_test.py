@@ -593,6 +593,8 @@ said = S.load_problem("granite-470m", LocalEntryNotFoundError("Cannot find an ap
 check("internet" in said and "keeps trying" in said and "HF_HUB" not in said and "snapshot" not in said, f"a model that can't be downloaded: said in words ({said})")
 refused = type("HfHubHTTPError", (Exception,), {})("Unauthorized"); refused.response = types.SimpleNamespace(status_code=401)
 check("401" in S.load_problem("granite-2b", refused) and "internet" not in S.load_problem("granite-2b", refused), "a refused download doesn't blame the connection")
+check(S.load_problem("LFM3 1.7B", LocalEntryNotFoundError("x"), what="model that writes the reads") == "LFM3 1.7B: couldn't download the model that writes the reads. Check your internet connection." and "Granite Speech" in S.load_problem("granite-2b", LocalEntryNotFoundError("x")), "models are called by their names")
+check(S.load_problem("x", MemoryError()) == "x: MemoryError", "an error with no words still has a name")
 check("out of memory" in S.load_problem("granite-2b", RuntimeError("out of memory")), "any other reason is passed on")
 check(hub25.model_ready and hub25.model_error is None, "and the error goes away once it works")
 loads.clear(); bad = [0]

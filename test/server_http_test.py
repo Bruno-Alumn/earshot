@@ -37,7 +37,9 @@ root = Path(tempfile.mkdtemp()); atexit.register(shutil.rmtree, root, True)
 (root / "settings.json").write_text(json.dumps({"personality": False, "qaLinks": False}), encoding="utf-8")
 (root / "transcripts").mkdir(exist_ok=True)
 (root / "transcripts" / "2026-11-10.jsonl").write_text(json.dumps({"id": "a1", "t": 1794340800000, "end": 1794340801000, "user": "100000000000000012", "speaker": "Bo", "text": "hello", "ch": "900000000000000001"}) + "\n", encoding="utf-8")
-env = dict(os.environ, HF_HUB_OFFLINE="1", HF_HOME=str(root / "hf"), HF_HUB_CACHE=str(root / "hf"), PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+for lib in ("mlx_vlm", "torch"):                  # a large library that takes a while to load, and then isn't there
+    (root / "slow").mkdir(exist_ok=True); (root / "slow" / f"{lib}.py").write_text("import time; print('loading a slow library', flush=True); time.sleep(2.5); raise ImportError('not here')", encoding="utf-8")
+env = dict(os.environ, PYTHONPATH=str(root / "slow"), HF_HUB_OFFLINE="1", HF_HOME=str(root / "hf"), HF_HUB_CACHE=str(root / "hf"), PYTHONUTF8="1", PYTHONUNBUFFERED="1")
 srv = subprocess.Popen([sys.executable, SERVER, "--port", str(PORT), "--out", str(root / "transcripts")],
                        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
 log = []
@@ -46,6 +48,14 @@ try:
     end = time.time() + 40
     while time.time() < end and srv.poll() is None and not any("Dashboard:" in x for x in log):
         time.sleep(0.1)
+
+    for path, lib in (("/api/persona/info", "the reading model's library"), ("/api/models", "a speech library")):
+        said = sum("loading a slow library" in x for x in log); slow = threading.Thread(target=get, args=(path,)); slow.start()
+        end = time.time() + 10
+        while sum("loading a slow library" in x for x in log) <= said and time.time() < end:
+            time.sleep(0.02)
+        t0 = time.time(); status, _, _ = get("/api/settings"); took = time.time() - t0
+        check(status == 200 and took < 1.5 and slow.is_alive(), f"while {lib} loads, the rest goes on ({took:.1f} s)"); slow.join()
 
     # the live feed: this server's own page and the app only
     check(asyncio.run(ws(OWN)) is not None, "the dashboard gets the live feed")
