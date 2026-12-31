@@ -69,10 +69,11 @@ NEW="$DEST/.Earshot.new" OLD="$DEST/.Earshot.old"
 zmodload -F zsh/files b:zf_mv
 move() { zf_mv -f "$1" "$2"; }
 failed() {
+  local left=''; rm -rf "$NEW" build || left=1       # (first: what rm says doesn't belong between the lines below, which the app shows)
   echo "Couldn't put the new app in $DEST."
   if [[ -d "$DEST/Earshot.app" ]]; then echo "The one you had is still there."
   elif [[ -d "$OLD" ]]; then echo "The one you had is in $OLD. The next build puts it back, or rename it to Earshot.app yourself."; fi
-  if ! rm -rf "$NEW" build; then echo "Some files of the new one couldn't be deleted either. They are in $NEW or $MAC/build."; fi
+  if [[ -n "$left" ]]; then echo "Some files of the new one couldn't be deleted either. They are in $NEW or $MAC/build."; fi
   exit 1
 }
 if [[ -d "$OLD" && ! -d "$DEST/Earshot.app" ]]; then move "$OLD" "$DEST/Earshot.app" || failed; fi      # (broken off between two moves)

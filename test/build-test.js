@@ -9,8 +9,10 @@ const electron = (v = '9.9.9') => { put(path.join(E, 'dist', 'version'), v); put
   put(path.join(E, 'dist', 'Electron.app', 'Contents', 'Info.plist'), '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleName</key><string>Electron</string></dict></plist>'); };
 const version = (v) => put(path.join(repo, 'VERSION'), v + '\n');
 const installed = () => { try { return JSON.parse(fs.readFileSync(path.join(dest, 'Earshot.app', 'Contents', 'Resources', 'app', 'package.json'), 'utf8')).version; } catch { return null; } };
-const build = (env = {}) => new Promise((r) => { let out = ''; const p = spawn('/bin/zsh', [path.join(repo, 'app', 'mac', 'build.sh')], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CT_INSTALL_DIR: dest, ...env } });
-  for (const s of [p.stdout, p.stderr]) s.on('data', (d) => (out += d)); p.on('exit', (code) => r({ code, out })); });
+// (both kinds of output go to one file, in order, as in the app; said: what the app would show of it)
+const cut = fs.readFileSync(path.join(ROOT, 'app', 'desktop', 'main.js'), 'utf8').match(/^function buildSaid[^]*?^}/m)[0], buildSaid = new Function('fs', cut + '; return buildSaid;')(fs); let logs = 0;
+const build = (env = {}) => new Promise((r) => { const log = path.join(tmp, `log${++logs}`), fd = fs.openSync(log, 'w'); const p = spawn('/bin/zsh', [path.join(repo, 'app', 'mac', 'build.sh')], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CT_INSTALL_DIR: dest, ...env }, stdio: ['ignore', fd, fd] });
+  fs.closeSync(fd); p.on('exit', (code) => r({ code, out: fs.readFileSync(log, 'utf8'), said: buildSaid(log) })); });
 const tool = (name, script) => { put(path.join(bin, name), '#!/bin/sh\n' + script); fs.chmodSync(path.join(bin, name), 0o755); };
 (async () => {
   for (const f of ['build.sh', 'icon-1024.png']) { fs.mkdirSync(path.join(repo, 'app', 'mac'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'app', 'mac', f), path.join(repo, 'app', 'mac', f)); }
@@ -39,10 +41,11 @@ const tool = (name, script) => { put(path.join(bin, name), '#!/bin/sh\n' + scrip
   r = await build(); ok('it can\'t be moved into place: the old one stays, and nothing is left over', r.code !== 0 && /still there/.test(r.out) && installed() === '1.0.2' && only() === 'Earshot.app', [r, installed(), only()]);
   but({ swap: 'false;', move: 'if [[ "$1" == *.Earshot.new ]]; then return 1; fi; zf_mv -f "$1" "$2";' }); r = await build(); ok('only the second move fails: the old one is put back', r.code !== 0 && installed() === '1.0.2' && only() === 'Earshot.app', [r, installed(), only()]);
   but({ swap: 'false;', move: 'if [[ "$1" != */Earshot.app ]]; then return 1; fi; zf_mv -f "$1" "$2";' }); r = await build();
-  ok('nor can the old one be put back: it says where it is', r.code !== 0 && /is in .*\.Earshot\.old\. The next build puts it back/.test(r.out) && !/still there/.test(r.out) && only() === '.Earshot.old', [r, only()]);
+  ok('nor can the old one be put back: it says where it is', /Couldn't put.*The next build puts it back/.test(r.said) && r.code !== 0 && /is in .*\.Earshot\.old\. The next build puts it back/.test(r.out) && !/still there/.test(r.out) && only() === '.Earshot.old', [r, only()]);
   but({ swap: 'false;' }); tool('cp', `for a; do last="$a"; done\ncase "$last" in "${dest}"*) exit 1;; esac\nexec /bin/cp "$@"\n`); r = await build(); ok('and the next build does', installed() === '1.0.2' && /still there/.test(r.out), [r, installed()]);
-  tool('cp', `for a; do last="$a"; done\ncase "$last" in "${dest}"*) mkdir "$last"; touch "$last/x"; chflags uchg "$last/x"; exit 1;; esac\nexec /bin/cp "$@"\n`); r = await build(); execFileSync('/usr/bin/chflags', ['-R', 'nouchg', dest]);
-  ok('what can\'t be deleted afterwards is said too, after the reason', r.code !== 0 && /^Couldn't put[^]*still there[^]*couldn't be deleted either\. They are in .*\.Earshot\.new/m.test(r.out) && installed() === '1.0.2', r); fs.unlinkSync(path.join(bin, 'cp'));
+  tool('cp', `for a; do last="$a"; done\ncase "$last" in "${dest}"*) mkdir -p "$last/Contents/Resources/app"; for n in 1 2 3 4 5 6; do touch "$last/Contents/Resources/app/$n"; chflags uchg "$last/Contents/Resources/app/$n"; done; exit 1;; esac\nexec /bin/cp "$@"\n`); r = await build(); execFileSync('/usr/bin/chflags', ['-R', 'nouchg', dest]);
+  ok('what can\'t be deleted afterwards is said too, after the reason', r.code !== 0 && /^Couldn't put the new app in .*\.\nThe one you had is still there\.\nSome files of the new one couldn't be deleted either\. They are in .*\.Earshot\.new or .*\n$/m.test(r.out) && installed() === '1.0.2', r);
+  ok('and the app shows all of that, and nothing of what rm said', /rm: /.test(r.out) && /^Couldn't put the new app in .*\. The one you had is still there\. Some files of the new one couldn't be deleted either\. They are in .*\.Earshot\.new or .*\/build\.$/.test(r.said) && !/rm:/.test(r.said), [r.said, r.out]); fs.unlinkSync(path.join(bin, 'cp'));
   but({ swap: 'false;' }); r = await build(); ok('and with two moves it works too', r.code === 0 && installed() === '1.0.3' && only() === 'Earshot.app', [r, installed(), only()]);
   but(); execFileSync('/usr/bin/chflags', ['uchg', path.join(dest, 'Earshot.app')]); version('1.0.31'); r = await build(); execFileSync('/usr/bin/chflags', ['nouchg', path.join(dest, 'Earshot.app')]);
   ok('a locked app is left as it is, and it says so', r.code !== 0 && /still there/.test(r.out) && installed() === '1.0.3' && only() === 'Earshot.app', [r, installed(), only()]);

@@ -137,19 +137,22 @@ async function stopStrays() {
 let startGen = 0;                  // the latest start or stop asked for: an older start still waiting gives way
 const noServer = () => (updating ? splash('Installing the update…') : splash('The server is stopped. Nothing is being transcribed.', { offerStart: true }));
 let starting = null, slowStart = false;      // the server that hasn't answered yet, and whether it has taken minutes
+let launching = 0;                 // the start that waits for an earlier server to go, before it has one of its own
 const startingSplash = () => (slowStart ? splash('The server is taking longer than usual to start. The dashboard opens as soon as it is ready.', { offerLog: true }) : splash('Starting the transcription server…'));
 async function startServer() {
   if (updating) return noServer();   // the update starts it again itself
   const gen = ++startGen;
   if (server && stopping === server) {      // Start pressed while it is still stopping: wait for it to go
-    splash('Starting the transcription server…');
+    launching = gen; slowStart = false; splash('Starting the transcription server…');
     for (const old = server; server === old && gen === startGen;) await sleep(100);
+    if (launching === gen) launching = 0;
     if (gen !== startGen || updating) return;
   }
   stoppedByUser = false;
   if (server && server.exitCode === null) { if (starting !== server) showDashboard(); return; }      // (still starting: the dashboard opens by itself)
-  splash('Starting the transcription server…');
+  launching = gen; slowStart = false; splash('Starting the transcription server…');
   await stopStrays();
+  if (launching === gen) launching = 0;
   if (gen !== startGen || (server && server.exitCode === null)) return;   // started again, or stopped, meanwhile
   const py = serverPython();
   if (!fs.existsSync(py) || !fs.existsSync(path.join(SERVER_DIR, 'server.py'))) {
@@ -242,19 +245,21 @@ async function restartServer() {
 
 // The dashboard, or what there is to say while it can't be shown.
 function openDashboard() {
+  if (!updating && launching && launching === startGen) return startingSplash();
   if (!server || updating) return noServer();
   if (stopping === server) return splash('Stopping the server…');
   if (starting === server) return startingSplash();
   showDashboard();
 }
 // Its page didn't load though the server runs (a very busy computer): asked for until the server answers.
-let lost = null;                   // the server it is being asked of
+let lost = null;                   // the search that goes on; over as soon as the dashboard is there, whoever opened it
 async function dashboardLost() {
-  const p = server, gone = () => server !== p || stopping === p || updating || quitting;
+  if (quitting) return;
+  const p = server, me = { p }, gone = () => lost !== me || server !== p || stopping === p || updating || quitting;
   const say = () => splash("The server isn't answering. The dashboard comes back as soon as it does.", { offerLog: true });
-  if (!p || gone() || starting === p) return openDashboard();
-  if (lost === p) return say();
-  lost = p;
+  if (!p || stopping === p || updating || starting === p) return openDashboard();
+  if (lost?.p === p) return say();
+  lost = me;
   for (let i = 0; !gone(); i++) {
     await sleep(i < 60 ? 1000 : 3000);
     if (gone()) break;
@@ -263,7 +268,7 @@ async function dashboardLost() {
     if (up) { lost = null; showDashboard(); return; }
     if (!i) say();
   }
-  if (lost === p) lost = null;
+  if (lost === me) lost = null;
 }
 
 // ----------------------------------------------------------------- accounts
@@ -755,9 +760,12 @@ function createDashboard() {
   dash.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
   dash.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
     if (!isMain || code === -3 || !url.startsWith(BASE)) return;      // -3: aborted by our own navigation
-    if (!server) splash(stoppedByUser ? 'The server is stopped. Nothing is being transcribed.' : 'Server not running.', { offerStart: true, error: !stoppedByUser });
+    if (quitting) return;
+    if (updating || (launching && launching === startGen)) openDashboard();
+    else if (!server) splash(stoppedByUser ? 'The server is stopped. Nothing is being transcribed.' : 'Server not running.', { offerStart: true, error: !stoppedByUser });
     else dashboardLost();
   });
+  dash.webContents.on('did-navigate', (_e, url) => { if (url.startsWith(BASE)) lost = null; });       // (an error page doesn't count: that is did-fail-load)
   // The dashboard's page crashed (out of memory, say): bring it back, waiting longer each time.
   let crashes = [];
   dash.webContents.on('render-process-gone', (_e, det) => {
@@ -1608,8 +1616,8 @@ const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${
 // What the Mac build itself said went wrong (what its tools say is only in the log).
 function buildSaid(file) {
   try {
-    const l = fs.readFileSync(file, 'utf8').split('\n').map((x) => x.trim()).filter(Boolean), i = l.findIndex((x) => /^(Couldn't|Another build) /.test(x));
-    return i < 0 ? '' : l.slice(i).join(' ').slice(0, 400).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+    const l = fs.readFileSync(file, 'utf8').split('\n').map((x) => x.trim()).filter(Boolean), i = l.findLastIndex((x) => /^(Couldn't put the new app in |Another build is still running\.)/.test(x));
+    return i < 0 ? '' : [...l.slice(i).join(' ')].slice(0, 2000).join('').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
   } catch { return ''; }
 }
 async function installUpdate({ rebuild, deps, appDeps }) {

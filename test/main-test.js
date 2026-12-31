@@ -200,6 +200,7 @@ async function updating() {
   { const was = c.fs; let text = 'npm noise\nCouldn\'t put the new app in /A & <B>.\nThe one you had is still there.\n', io = null; const fails = async () => { Object.assign(c, { quitting: false, updating: false, IS_MAC: true, TEST: false, said: null, run: async (_c, _a, o) => { io = o?.stdio; return 1; } }); await c.go({ rebuild: true }); return c.said; };
     c.fs = { ...was, openSync: () => 7, closeSync() {}, readFileSync: () => text }; const a = await fails(); text = 'npm error ENOTFOUND\n'; const b = await fails(), wrote = io?.join(); c.fs = { ...was, openSync() { throw new Error('full'); } }; const d = await fails();
     ok('a failed rebuild says why, in the build\'s own words', /rebuild failed\. Couldn't put the new app in \/A &amp; &lt;B&gt;\. The one you had is still there\. The details are in app-build\.log/.test(a?.[0]) && a[1].offerStart && wrote === 'ignore,7,7', [a, wrote]);
+    text = "Couldn't resolve the address\nCouldn't put the new app in /" + 'a'.repeat(1968) + '😀😀😀😀.\n'; c.fs = { ...was, openSync: () => 7, closeSync() {}, readFileSync: () => text }; const e = await fails(); ok('not a tool\'s line that begins alike, and a long one is never cut through a character', /failed\. Couldn't put/.test(e?.[0]) && e[0].isWellFormed() && e[0].includes('😀'), e?.[0].slice(-120)); c.fs = was;
     ok('or where to look when only its tools said something', /app-build\.log in Earshot's folder says why/.test(b?.[0]) && !/npm/.test(b[0]) && /in a terminal/.test(d?.[0]), [b, d]); c.fs = was; c.IS_MAC = false; c.left = null; }
   c.quitting = false;
   c.updating = false; c.app.relaunch = () => { throw new Error('disk full'); }; did.length = 0; await c.go({}).catch(() => {});
@@ -461,7 +462,7 @@ async function restart() {
     sleep: (ms) => new Promise((f) => quick(f, ms)), serverUp: async () => !!owner, listeningPids: async () => [],
     request: async () => { const p = owner; quick(() => { if (owner === p) owner = null; if (p) { p.exitCode = 0; p.emit('exit', 0); } }, 700); },
     spawn: () => { const p = Object.assign(new EventEmitter(), { pid: ++n, exitCode: null }); quick(() => { if (p.exitCode !== null) return; if (owner) { p.exitCode = 1; p.emit('exit', 1); } else owner = p; }, 300); return p; } };
-  vm.createContext(c); vm.runInContext(cut('function serverPython', '// ----------------------------------------------------------------- accounts') + '\nthis.start = startServer; this.again = restartServer; this.stop = stopServer; this.now = () => server; this.upd = (v) => { updating = v; };', c);
+  vm.createContext(c); vm.runInContext(cut('function serverPython', '// ----------------------------------------------------------------- accounts') + '\nthis.start = startServer; this.again = restartServer; this.stop = stopServer; this.open = openDashboard; this.now = () => server; this.upd = (v) => { updating = v; };', c);
   const settled = async (f) => { for (let i = 0; i < 300 && !f(); i++) await sleep(20); await sleep(100); };
   await c.start(); c.again(); await sleep(200 / SPEED); c.again(); await sleep(6000 / SPEED); await settled(() => owner && c.now()?.pid === owner.pid);
   ok('Restart pressed twice: one server runs, and the app knows it', !!owner && c.now()?.pid === owner.pid, [owner?.pid, c.now()?.pid]);
@@ -477,6 +478,9 @@ async function restart() {
   c.upd(false); await sleep(1500 / SPEED); const before = n; owner = Object.assign(new EventEmitter(), { pid: 99, exitCode: null });   // one left over on the port
   const starting = c.start(); await sleep(100 / SPEED); await c.stop(); await starting; await sleep(1500 / SPEED);
   ok('Stop pressed while Start clears a leftover server: none is started', n === before && !owner && !c.now(), [n - before, owner?.pid]);
+  owner = Object.assign(new EventEmitter(), { pid: 98, exitCode: null }); const s2 = c.start(); await sleep(100 / SPEED); said.length = 0; c.open(); ok('Reload Dashboard while it does that: still starting', said.join() === 'Starting the transcription server…', said);
+  await s2; c.stop(); await sleep(200 / SPEED); c.start(); await sleep(50 / SPEED); said.length = 0; c.open(); ok('and while Start waits for the old one to stop', said.join() === 'Starting the transcription server…', said);
+  await c.stop(); await sleep(3000 / SPEED); said.length = 0; c.open(); ok('but not after Stop', /is stopped/.test(said.join()), said);
 }
 // The server crashes: started again by itself, unless you (or the app) decided otherwise meanwhile.
 async function crashed() {
@@ -643,7 +647,7 @@ function picking() {
 // Our own windows: a page that crashed or didn't load comes back.
 async function windows() {
   const made = [];
-  const c = { updating: false, stopping: null, starting: null, startingSplash: () => c.splash('Starting'), sleep: (ms) => new Promise((f) => quick(f, ms)), noServer: () => c.splash('The server is stopped.'), quitting: false, dash: null, server: {}, shareWins: new Map(), BASE: 'http://127.0.0.1:1/', path, __dirname: '/x', shell: {}, Math, Date, Promise, encodeURIComponent, URL, setTimeout: quick, windowBg: () => '', icon: () => undefined, openExternal() {}, isDashUrl: () => true, appState: () => ({}), serverUp: async () => true, stoppedByUser: false,
+  const c = { updating: false, stopping: null, starting: null, launching: 0, startGen: 1, startingSplash: () => c.splash('Starting'), sleep: (ms) => new Promise((f) => quick(f, ms)), noServer: () => c.splash('The server is stopped.'), quitting: false, dash: null, server: {}, shareWins: new Map(), BASE: 'http://127.0.0.1:1/', path, __dirname: '/x', shell: {}, Math, Date, Promise, encodeURIComponent, URL, setTimeout: quick, windowBg: () => '', icon: () => undefined, openExternal() {}, isDashUrl: () => true, appState: () => ({}), serverUp: async () => true, stoppedByUser: false,
     shown: 0, splash: (t) => { c.said = t; }, showDashboard: () => { c.shown++; }, up: true,
     BrowserWindow: class extends EventEmitter { constructor() { super(); this.dead = false; this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send() {} }); made.push(this); } show() {} hide() {} showInactive() {} isDestroyed() { return this.dead; } destroy() { this.dead = true; this.emit('closed'); }
       async loadURL() { quick(() => this.webContents.emit('did-finish-load'), 50); if (!c.up) throw new Error('refused'); } } };
@@ -655,12 +659,18 @@ async function windows() {
   c.said = null; lose(); lose(); await sleep(1500 / SPEED); const meanwhile = [c.shown, c.said]; await later();
   ok('a dashboard that didn\'t load: it says that the server isn\'t answering, and comes back once it does', meanwhile[0] === 1 && /isn't answering/.test(meanwhile[1]) && c.shown === 2 && asks === 5, [meanwhile, c.shown, asks]);
   asks = 0; from = 1; c.said = null; lose(); await later(); ok('a short hiccup: it comes back without a word', c.shown === 3 && !c.said, [c.shown, c.said]);
+  // Reload Dashboard gets there first: the search ends, and doesn't load it once more over what you do there.
+  asks = 0; from = 1; { const n = c.shown; lose(); c.open(); c.dash.webContents.emit('did-navigate', {}, c.BASE); await later(); ok('you reload it yourself meanwhile: it isn\'t loaded a second time', c.shown === n + 1 && !asks, [c.shown - n, asks]);
+    lose(); c.dash.webContents.emit('did-navigate', {}, 'data:text/html,x'); await later(); ok('the message itself doesn\'t end the search', c.shown === n + 2, c.shown - n); }
+  { c.quitting = true; c.stopping = c.server; c.said = null; lose(); const a = c.said, s = c.server; c.server = null; lose(); const b = c.said; Object.assign(c, { quitting: false, stopping: null, updating: true }); lose(); const u = c.said; Object.assign(c, { updating: false, launching: 1 }); lose(); const l = c.said; c.launching = 0; c.server = s;
+    ok('a page that fails to load while it quits says nothing; during an update or a start, what goes on', !a && !b && u === 'The server is stopped.' && l === 'Starting', [a, b, u, l]); }
   for (const [name, set, back] of [['stopped', () => { c.stopping = c.server; }, () => { c.stopping = null; }], ['updated', () => { c.updating = true; }, () => { c.updating = false; }], ['quit', () => { c.quitting = true; }, () => { c.quitting = false; }], ['replaced', () => { c.server = {}; }, () => {}]]) {
     asks = 0; from = 2; const n = c.shown, was = c.serverUp; c.serverUp = async () => { const up = await was(); if (up) set(); return up; }; lose(); await later(); const tries = asks; await later(); c.serverUp = was; back();
     ok(`${name} meanwhile: it stops asking, and nothing opens over it`, c.shown === n && asks === tries, [c.shown, n, asks, tries]); }
   // Reload Dashboard, and a page that crashed, while there is nothing to load yet
   const n = c.shown, open = (o) => { Object.assign(c, { stopping: null, starting: null, updating: false, said: null }, o); c.open(); return [c.shown - n, c.said]; };
-  const o = [open({ starting: c.server }), open({ stopping: c.server }), open({ updating: true }), open({})];
+  const o = [open({ starting: c.server }), open({ stopping: c.server }), open({ updating: true }), open({})], s0 = c.server; c.server = null; const wait = open({ launching: 1 }), gave = open({ launching: 0 }), old = open({ launching: 7 }); c.launching = 0; c.server = s0;
+  ok('also before the new server is there; not once that start has given way', wait.join() === '1,Starting' && /stopped/.test(gave[1]) && /stopped/.test(old[1]), [wait, gave, old]);
   ok('Reload Dashboard while the server starts, stops or is updated: what it says stays', o[0].join() === '0,Starting' && o[1].join() === '0,Stopping the server…' && o[2][0] === 0 && !!o[2][1] && o[3].join() === '1,', o);
   c.starting = c.server; c.dash.webContents.emit('render-process-gone', {}, { reason: 'oom' }); await sleep(3000 / SPEED); ok('a page that crashes meanwhile: the same', c.shown === n + 1 && c.said === 'Starting', [c.shown - n, c.said]); c.starting = null; c.make();
   c.shown = 1; c.server = null; c.dash.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); await sleep(3000 / SPEED);
