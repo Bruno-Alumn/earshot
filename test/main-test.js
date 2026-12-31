@@ -181,9 +181,21 @@ async function updating() {
   // You quit while the update installs: it isn't opened again, and what is missing is still noted.
   const quits = async (opts, code, mac = false) => { const was = c.IS_MAC; Object.assign(c, { quitting: false, updating: false, said: null, left: null, IS_MAC: mac, TEST: false, path, process: { env: {} }, run: async () => { did.push('install'); c.quitting = true; return code; } }); c.spawn = () => { did.push('open'); return { unref() {} }; }; did.length = 0; await c.go(opts); c.IS_MAC = was; return [did.join(), c.left, c.said]; };
   const again1 = (d) => /relaunch|exit|open/.test(d);
+  const stop = c.stopServer; for (const [name, opts, mac, win] of [['the Mac', { deps: true, rebuild: true, app: true }, true, false], ['Windows', { deps: true, app: true }, false, true], ['an update of the code only', {}, false, false]]) {
+    c.stopServer = async () => { did.push('stop'); c.quitting = true; }; c.IS_WIN = win; const p = await quits(opts, 0, mac); c.stopServer = stop; c.IS_WIN = false;
+    ok(`quitting while the server stops for an update (${name}): nothing is installed, all of it is noted`, p[0] === 'stop' && Object.keys(opts).every((k) => p[1]?.[k]) && !p[2] && !!p[1] === !!Object.keys(opts).length, p); }
+  { const w = c.IS_WIN; c.IS_WIN = true; const p = await quits({ deps: true, app: true }, 1); c.IS_WIN = w; ok('Windows, quitting while the parts fail to install: both are still noted', p[0] === 'stop,install' && p[1]?.deps && p[1]?.app && !p[2], p); }
   let q = await quits({ deps: true, app: true }, 0); ok('quitting while the server\'s parts install: not opened again, the rest is noted', !again1(q[0]) && q[1]?.app && !q[1]?.deps, q);
   q = await quits({ deps: true }, 1); ok('quitting while they fail to: nothing is said over the closing window, and they are still noted', !again1(q[0]) && !q[2] && q[1]?.deps, q);
   q = await quits({ rebuild: true }, 0, true); ok('quitting while the Mac app is rebuilt: the new one isn\'t opened', !again1(q[0]) && q[0].includes('install'), q);
+  q = await quits({ rebuild: true, app: true }, 1, true); ok('quitting while the rebuild fails: nothing is said, and it is still noted', !again1(q[0]) && !q[2] && q[1]?.rebuild && q[1]?.app, q);
+  // Both the Mac app and its packages changed, with the same Electron: only the app's own version says that it was rebuilt.
+  { const was = [c.IS_MAC, c.fs, c.dialog]; let shown = 0; c.dialog = { showMessageBox: async () => { shown++; return { response: 1 }; } }; c.process = { versions: { electron: '9' } }; c.require = () => ({ devDependencies: { electron: '9' } }); c.fs = { ...c.fs, readFileSync: () => '1.2.3\n' };
+    const start = async (mac, built, left) => { Object.assign(c, { quitting: false, updating: false, IS_MAC: mac, parts: null, left }); c.app.getVersion = () => built; shown = 0; await c.finish(); return [shown, !!c.left]; };
+    const s = [await start(true, '1.2.2', { rebuild: true, app: true }), await start(true, '1.2.3', { rebuild: true, app: true }), await start(true, '1.2.3', { rebuild: true, app: true, deps: true }), await start(false, '1.2.2', { app: true })];
+    ok('the rebuild broke off: it asks to finish it, though Electron is the right one', s[0].join() === '1,true', s); ok('it finished after you quit: nothing to ask', s[1].join() === '0,false', s);
+    ok('but the server\'s parts are still asked for', s[2].join() === '1,true', s); ok('Windows: the right Electron is enough', s[3].join() === '0,false', s);
+    [c.IS_MAC, c.fs, c.dialog] = was; c.left = null; delete c.require; }
   c.quitting = false;
   c.updating = false; c.app.relaunch = () => { throw new Error('disk full'); }; did.length = 0; await c.go({}).catch(() => {});
   const threw = [c.state(), [...did], c.said];

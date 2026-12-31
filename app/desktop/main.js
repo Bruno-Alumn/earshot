@@ -1549,7 +1549,9 @@ let askingUpdate = false;           // (asked at the start and again when the se
 async function finishUpdate() {
   const left = updateLeft();
   if (!left) return false;
-  if (left.app && !left.deps && !left.untouched && process.versions.electron === require('./package.json').devDependencies.electron) { noteUpdate({}); return false; }
+  // Finished after the app had quit: the Mac app carries the version it was built for, Windows only gets a new Electron.
+  const done = () => { try { return left.rebuild ? app.getVersion() === fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim() : left.app && process.versions.electron === require('./package.json').devDependencies.electron; } catch { return false; } };
+  if (!left.deps && !left.untouched && done()) { noteUpdate({}); return false; }
   if (askingUpdate) return false;
   askingUpdate = true;
   const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Finish the update', 'Later'], defaultId: 0, cancelId: 1,

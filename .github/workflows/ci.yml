@@ -17,7 +17,7 @@ jobs:
         with: { node-version: 22 }
       - name: App + dashboard JavaScript
         run: |
-          for f in app/desktop/*.js test/app-test.js test/multi-test.js test/proxy-app-test.js test/proxy-test.js test/autojoin-test.js test/autojoin-app-test.js test/sync-test.js test/sync-app-test.js test/dashboard-helpers-test.js test/dashboard-test.js test/hook-test.js test/store-test.js test/main-test.js test/net-test.js test/socks-test.js test/ports.js test/quiet.js test/webshare-app-test.js test/export-test.js; do node --check "$f"; done
+          for f in app/desktop/*.js test/app-test.js test/multi-test.js test/proxy-app-test.js test/proxy-test.js test/autojoin-test.js test/autojoin-app-test.js test/sync-test.js test/sync-app-test.js test/dashboard-helpers-test.js test/dashboard-test.js test/hook-test.js test/store-test.js test/main-test.js test/net-test.js test/socks-test.js test/ports.js test/quiet.js test/webshare-app-test.js test/export-test.js test/build-test.js; do node --check "$f"; done
           node -e "const s=require('fs').readFileSync('server/dashboard/index.html','utf8'); new Function(s.slice(s.indexOf('<script>')+8, s.lastIndexOf('</script>'))); console.log('dashboard ok')"
       - name: Proxy parsing test
         run: node test/proxy-test.js
@@ -194,6 +194,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Build script test (the installed app is replaced whole or not at all)
+        run: node test/build-test.js
       - name: Build Earshot.app
         run: zsh app/mac/build.sh
       - name: Build Windows package

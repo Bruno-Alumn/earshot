@@ -1,0 +1,35 @@
+// app/mac/build.sh with a small stand-in for Electron: the installed app is replaced whole or not at all.
+//   node test/build-test.js        (Mac only; installs to a temporary folder, opens nothing)
+const fs = require('fs'), os = require('os'), path = require('path'), { spawn } = require('child_process');
+if (process.platform !== 'darwin') { console.log('only on a Mac'); process.exit(0); }
+let failed = 0; const ok = (n, c, x) => { console.log(c ? `  ok   ${n}` : `  FAIL ${n} ${JSON.stringify(x) ?? ''}`); if (!c) failed++; };
+const ROOT = path.join(__dirname, '..'), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'build test-')), repo = path.join(tmp, 'repo'), dest = path.join(tmp, 'Applications'), bin = path.join(tmp, 'bin');
+const E = path.join(repo, 'app', 'desktop', 'node_modules', 'electron'), put = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
+const electron = (v = '9.9.9') => { put(path.join(E, 'dist', 'version'), v); put(path.join(E, 'dist', 'Electron.app', 'Contents', 'Resources', 'default_app.asar'), ''); put(path.join(E, 'path.txt'), 'x');
+  put(path.join(E, 'dist', 'Electron.app', 'Contents', 'Info.plist'), '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleName</key><string>Electron</string></dict></plist>'); };
+const version = (v) => put(path.join(repo, 'VERSION'), v + '\n');
+const installed = () => { try { return JSON.parse(fs.readFileSync(path.join(dest, 'Earshot.app', 'Contents', 'Resources', 'app', 'package.json'), 'utf8')).version; } catch { return null; } };
+const build = (env = {}) => new Promise((r) => { let out = ''; const p = spawn('/bin/zsh', [path.join(repo, 'app', 'mac', 'build.sh')], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CT_INSTALL_DIR: dest, ...env } });
+  for (const s of [p.stdout, p.stderr]) s.on('data', (d) => (out += d)); p.on('exit', (code) => r({ code, out })); });
+const tool = (name, script) => { put(path.join(bin, name), '#!/bin/sh\n' + script); fs.chmodSync(path.join(bin, name), 0o755); };
+(async () => {
+  for (const f of ['build.sh', 'icon-1024.png']) { fs.mkdirSync(path.join(repo, 'app', 'mac'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'app', 'mac', f), path.join(repo, 'app', 'mac', f)); }
+  put(path.join(repo, 'app', 'desktop', 'package.json'), JSON.stringify({ devDependencies: { electron: '9.9.9' } })); electron(); version('1.0.0');
+  tool('npm', `echo npm >> "${tmp}/npm"; exit 1\n`);
+  let r = await build(); ok('it builds and installs the app', r.code === 0 && installed() === '1.0.0', r);
+  const only = () => fs.readdirSync(dest).join(); ok('and leaves nothing else there', only() === 'Earshot.app', only());
+  // The disk fills up while the new app is copied in.
+  version('1.0.1'); tool('cp', `for a; do last="$a"; done\ncase "$last" in "${dest}"*) mkdir -p "$last/half"; exit 1;; esac\nexec /bin/cp "$@"\n`);
+  r = await build(); ok('no room for the new app: the old one is still there, whole', r.code !== 0 && installed() === '1.0.0' && only() === 'Earshot.app', [r, installed(), only()]);
+  // Another build is broken off while it copies.
+  tool('cp', `for a; do last="$a"; done\ncase "$last" in "${dest}"*) mkdir -p "$last/half"; kill -9 $PPID; exit 1;; esac\nexec /bin/cp "$@"\n`);
+  r = await build(); ok('broken off while copying: the old one is still there', installed() === '1.0.0', [r, installed()]);
+  fs.unlinkSync(path.join(bin, 'cp')); r = await build(); ok('and the next build clears up after it', r.code === 0 && installed() === '1.0.1' && only() === 'Earshot.app', [r, only()]);
+  fs.renameSync(path.join(dest, 'Earshot.app'), path.join(dest, '.Earshot.old')); tool('cp', `for a; do last="$a"; done\ncase "$last" in "${dest}"*) exit 1;; esac\nexec /bin/cp "$@"\n`);
+  r = await build(); ok('broken off just before the new one was in place: the old one comes back', installed() === '1.0.1', [r, installed()]); fs.unlinkSync(path.join(bin, 'cp'));
+  version('1.0.2'); const two = await Promise.all([build(), build()]);
+  ok('two at once: one waits for the other', two.every((x) => x.code === 0) && installed() === '1.0.2' && only() === 'Earshot.app', [two, only()]);
+  ok('nothing is downloaded when the right Electron is there', !fs.existsSync(path.join(tmp, 'npm')));
+  fs.unlinkSync(path.join(E, 'path.txt')); version('1.0.3'); r = await build();
+  ok('an Electron that was only partly unpacked is fetched again, not built in', r.code !== 0 && fs.existsSync(path.join(tmp, 'npm')) && installed() === '1.0.2', [r, installed()]);
+})().catch((e) => ok('ran', false, e.message)).finally(() => { fs.rmSync(tmp, { recursive: true, force: true }); console.log(failed ? `\n${failed} FAILED` : '\nPASS'); process.exit(failed ? 1 : 0); });

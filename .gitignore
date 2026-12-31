@@ -7,6 +7,7 @@ archive.json
 # Build output / environments
 dist/
 app/mac/build/
+app/mac/build.lock
 server/.venv/
 .webview/
 node_modules/

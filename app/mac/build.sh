@@ -11,10 +11,16 @@ MAC="$PWD"
 REPO="$(cd ../.. && pwd)"
 DESKTOP="$REPO/app/desktop"
 
+# One build at a time: quitting Earshot during an update lets the build finish, and the next start can ask for another.
+zmodload zsh/system
+: >> build.lock
+zsystem flock -t 900 build.lock || { echo "Another build is still running. Try again when it is done."; exit 1; }
+
 # 1. Electron (pinned in app/desktop/package.json)
 want=$(node -p "require('$DESKTOP/package.json').devDependencies.electron")
 have=$(cat "$DESKTOP/node_modules/electron/dist/version" 2>/dev/null || true)
-if [[ "$have" != "$want" ]]; then
+# (path.txt is written last: without it, Electron was only partly unpacked)
+if [[ "$have" != "$want" || ! -f "$DESKTOP/node_modules/electron/path.txt" ]]; then
   echo "Installing Electron $want…"
   (cd "$DESKTOP" && npm ci --no-audit --no-fund --loglevel=error && node node_modules/electron/install.js)
 fi
@@ -56,8 +62,14 @@ node -e "require('fs').writeFileSync(process.argv[1], 'require(' + JSON.stringif
 codesign --force --deep -s - "$APP" 2>/dev/null
 DEST="${CT_INSTALL_DIR:-$HOME/Applications}"     # (tests install elsewhere)
 mkdir -p "$DEST"
-rm -rf "$DEST/Earshot.app" "$DEST/Call Transcriber.app"      # (the app's name before Earshot)
-cp -R "$APP" "$DEST/"
+# The old app stays until the new one is there whole (the disk can be full, or the build be broken off).
+NEW="$DEST/.Earshot.new" OLD="$DEST/.Earshot.old"
+if [[ -d "$OLD" && ! -d "$DEST/Earshot.app" ]]; then mv "$OLD" "$DEST/Earshot.app"; fi      # (broken off between the two moves below)
+rm -rf "$NEW" "$OLD"
+cp -R "$APP" "$NEW" || { rm -rf "$NEW"; echo "Couldn't copy the new app to $DEST. The one you had is still there."; exit 1; }
+if [[ -d "$DEST/Earshot.app" ]]; then mv "$DEST/Earshot.app" "$OLD"; fi
+mv "$NEW" "$DEST/Earshot.app" || { [[ -d "$OLD" ]] && mv "$OLD" "$DEST/Earshot.app"; exit 1; }
+rm -rf "$OLD" "$DEST/Call Transcriber.app"      # (the app's name before Earshot)
 # "Update now" notes what is still to be installed: this was the app's part of it (the server's Python packages may be left)
 NOTE="$REPO/update-parts.json"
 if [ -f "$NOTE" ] && [ -z "${CT_INSTALL_DIR:-}" ]; then
