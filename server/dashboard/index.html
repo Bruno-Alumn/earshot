@@ -575,6 +575,11 @@ body.compact #feedmeta { display: none; }
 @media (max-width: 640px) {
   body.compact .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   body.compact .kpi:nth-child(n+4) { display: none; }
+  body.compact .kpi { flex-direction: column; gap: 0; }       /* the label over its number: side by side it was cut to a letter */
+  .srow:has(> span > small):has(> button) { flex-wrap: wrap; }
+  .srow:has(> span > small):has(> button) > span { flex: 1 1 200px; }
+  .pctl { flex-wrap: wrap; }
+  .pctl .grip { flex: 1 0 100%; }                             /* the panel's whole name, over its buttons */
   .app { padding: 10px; }
 }
 /* ---------- shared view (?view=share): what other people in the call see */
@@ -1078,7 +1083,8 @@ body.compact .bar-row .read .rl-long { display: none; } body.compact .bar-row .r
 #talkmeta { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #talkmeta .linkbtn { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; vertical-align: bottom; }
 /* layout editor: the hint gives way, Reset and Done stay together at the right of the first row */
-#layout-bar .lb-hint { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#layout-bar .lb-hint { flex: 1 0 100%; order: 9; }        /* a line of its own: next to the controls it was cut off */
+@media (hover: none) { .with-mouse { display: none; } }
 #layout-bar .lb-end { margin-left: auto; display: inline-flex; gap: 8px; flex-shrink: 0; }
 /* call list: time on the bold line, short calls folded, names with a date when two channels share one */
 .call .t3 { min-width: 0; flex-wrap: wrap; row-gap: 2px; column-gap: 8px; }
@@ -2307,6 +2313,8 @@ function modelsHtml(where) {
       <input type="checkbox" data-mrewrite ${rewrite ? 'checked' : ''} ${busy || live === M2B ? 'disabled' : ''}></label>` : '';
   return `${head}<div class="hint mstat">${status}</div>
     ${st.modelError ? `<div class="hint" style="color:var(--bad)">${esc(st.modelError)}</div>` : ''}
+    ${{ waiting: '<div class="hint">Voice detection isn\'t downloaded yet, so noise can turn into lines. Earshot keeps trying.</div>',
+      failed: '<div class="hint">Voice detection can\'t run on this computer, so noise can turn into lines.</div>' }[st.voiceDetection] || ''}
     <div class="mlabel" id="mlive-${where}-l">Live model</div>
     <div class="models" role="radiogroup" aria-labelledby="mlive-${where}-l">${rows || '<div class="hint">Loading list…</div>'}</div>
     ${rw}
@@ -3399,7 +3407,7 @@ function decorateLayout() {
   if (!bar) { bar = document.createElement('div'); bar.id = 'layout-bar'; $('#layout').before(bar); }
   const hidden = [...panels.keys()].filter((id) => !panelShown(id) && !((SHARE || editingShare) && PRIVATE_PANELS.has(id)));
   bar.innerHTML = `<select data-l="which" aria-label="Which screen to arrange"><option value="mine" ${editingShare ? '' : 'selected'}>Arranging this window</option><option value="share" ${editingShare ? 'selected' : ''}>Arranging the shared view</option></select>
-    ${((h) => `<span class="lb-hint" title="${h}">${h}</span>`)(editingShare ? 'What others see when you share Earshot in a call. An open shared view changes as you edit.' : 'Drag a panel by its title to move it. Normal and compact view each keep their own layout.')}
+    ${((h) => `<span class="lb-hint">${h}</span>`)(editingShare ? 'What others see when you share Earshot in a call. An open shared view changes as you edit.' : 'Drag a panel by its title to move it. Normal and compact view each keep their own layout.')}
     <label>Columns <button data-l="col-" aria-label="Remove a column" title="Remove a column">−</button><span>${curLayout.cols.length}</span><button data-l="col+" aria-label="Add a column" title="Add a column">+</button></label>
     <label><input type="checkbox" data-l="kpis" ${curLayout.kpis !== false ? 'checked' : ''}> Stats strip</label>
     <select data-l="add" aria-label="Add a panel"><option value="">Add a panel…</option>${hidden.filter((id) => !id.startsWith('spot:')).map((id) => `<option value="${esc(id)}">${esc(panels.get(id).title || id)}</option>`).join('')}
@@ -4393,7 +4401,7 @@ function insTalk(I) {
   const rows = I.people.slice().sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * insSort.dir; });
   const pmax = Math.max(1, ...I.pairs.map((p) => p.ab + p.ba));
   return `${insControls(I)}
-    <p class="hint" style="margin-top:0">The 40 people who talk most, each with at least 30 lines in this span. Select a heading to sort by it; hover a heading to see what it counts.</p>
+    <p class="hint" style="margin-top:0">The 40 people who talk most, each with at least 30 lines in this span. Select a heading to sort by it.<span class="with-mouse"> Point at one to see what it counts.</span></p>
     <div class="itable-wrap"><table class="stable itable"><tr>${cols.map(([k, l, d]) => `<th title="${esc(d)}"><button class="isort${k === insSort.k ? ' on' : ''}" data-sort="${k}">${esc(l)}${k === insSort.k ? (insSort.dir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('')}</tr>
       ${rows.map((p) => `<tr>${cols.map((c) => `<td>${c[3](p)}</td>`).join('')}</tr>`).join('')}</table></div>
     <h2 class="sh2">Who replies to whom <small>a line said within 3 seconds of someone else's counts as a reply</small></h2>
@@ -4495,7 +4503,7 @@ async function renderStudyPage() {
   function codeTable() {
     const cb = S.codebook || {}, a = S.agreeByCode || {};
     const rows = Object.keys(cb).map((k) => ({ k, a: a[k] })).sort((x, y) => (y.a?.[1] || 0) - (x.a?.[1] || 0));
-    if (!rows.some((z) => z.a && z.a[1])) return '<div class="hint">No tags yet.</div>';
+    if (!rows.some((z) => z.a && z.a[1])) return '<div class="empty-box">No tags yet.</div>';
     return `<table class="stable"><tr><th>Code</th><th>Tags</th><th title="Tags both coding passes gave, out of tags either gave">Both passes agreed</th></tr>${rows.map(({ k, a: x }) => `<tr><td><code>${esc(k)}</code></td><td>${x ? x[1].toLocaleString() : 0}</td><td title="${x ? `${x[0].toLocaleString()} of ${x[1].toLocaleString()} tags` : 'No tags yet'}">${!x || x[1] < 10 ? '–' : Math.round(100 * x[0] / x[1]) + '%'}</td></tr>`).join('')}</table>
       <p class="hint">Over everyone's latest current read. A code with fewer than 10 tags shows –.</p>`;
   }

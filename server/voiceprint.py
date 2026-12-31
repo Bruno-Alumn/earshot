@@ -94,11 +94,12 @@ class Embedder:
     def __init__(self):
         self.sess = None
         self.error = None
+        self.retry_at, self.wait = 0.0, 30      # when it couldn't be loaded: tried again after 30 s, 60 s… up to 5 min
         self.lock = threading.Lock()
         self.loading = False
 
     def load(self, wait: bool = False):
-        if self.sess is not None or self.error:
+        if self.sess is not None or time.monotonic() < self.retry_at:
             return
         with self.lock:
             if self.loading:
@@ -111,11 +112,22 @@ class Embedder:
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = 2               # leave the cores to speech recognition
                 opts.inter_op_num_threads = 1
-                self.sess = ort.InferenceSession(hf_hub_download(REPO, FILE), opts, providers=["CPUExecutionProvider"])
+                try:
+                    self.sess = ort.InferenceSession(hf_hub_download(REPO, FILE), opts, providers=["CPUExecutionProvider"])
+                except OSError:
+                    raise                                   # (it couldn't be downloaded)
+                except Exception:                           # the saved copy is damaged: it would fail at every start
+                    self.sess = ort.InferenceSession(hf_hub_download(REPO, FILE, force_download=True), opts, providers=["CPUExecutionProvider"])
+                self.error = None
                 print("Own-voice detection ready.", flush=True)
             except Exception as e:
+                if self.error is None:                      # (said once, not at every try)
+                    print("Own-voice detection unavailable:", str(e)[:200], flush=True)
                 self.error = str(e)[:200]
-                print("Own-voice detection unavailable:", self.error, flush=True)
+                self.retry_at = float("inf") if isinstance(e, ImportError) else time.monotonic() + self.wait
+                self.wait = min(self.wait * 2, 300)
+            finally:
+                self.loading = False
         if wait:
             go()
         else:

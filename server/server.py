@@ -93,11 +93,24 @@ VAD_MIN_VOICED_MS = 160             # an utterance needs this much speech-scored
 
 class Vad:
     model = None                    # the shared scoring function once loaded
-    state = "off"                   # off -> loading -> ready | failed
+    state = "off"                   # off -> loading -> ready | waiting (couldn't be loaded; tried again) | failed (can't work here)
+    again = staticmethod(time.sleep)
 
     @classmethod
-    def load(cls):
-        cls.state = "loading"
+    def keep_loading(cls):
+        """Until it is there: a first start without internet must not leave the whole session on loudness only."""
+        wait = 30
+        while True:
+            cls.load(quiet=wait > 30)
+            if cls.state != "waiting":
+                return
+            cls.again(wait)
+            wait = min(wait * 2, 300)
+
+    @classmethod
+    def load(cls, quiet=False):
+        if cls.state != "waiting":
+            cls.state = "loading"
         try:
             import onnxruntime as ort
             from huggingface_hub import hf_hub_download
@@ -108,7 +121,11 @@ class Vad:
             opts = ort.SessionOptions()
             # One thread: a 32 ms window is tiny, and threads would cost more than the math.
             opts.intra_op_num_threads = opts.inter_op_num_threads = 1
-            sess = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
+            try:
+                sess = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
+            except Exception:               # the saved copy is damaged: it would fail at every start
+                path = hf_hub_download(VAD_REPO, VAD_FILE, force_download=True)
+                sess = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
             sr = np.array(SR, dtype=np.int64)
 
             def score(x, state):
@@ -118,14 +135,16 @@ class Vad:
             cls.model, cls.state = score, "ready"
             print("  Speech detection: Silero VAD ready", flush=True)
         except Exception as e:
-            cls.state = "failed"
-            print(f"  Speech detection: Silero VAD unavailable ({type(e).__name__}: {e}); using loudness only", flush=True)
+            cls.state = "failed" if isinstance(e, ImportError) else "waiting"      # (a missing package won't appear by itself)
+            if not quiet:
+                print(f"  Speech detection: Silero VAD unavailable ({type(e).__name__}: {e}); using loudness only"
+                      + (" until it can be loaded" if cls.state == "waiting" else ""), flush=True)
 
     @classmethod
     def load_async(cls):
         if cls.state == "off":
             cls.state = "loading"
-            threading.Thread(target=cls.load, daemon=True, name="vad-load").start()
+            threading.Thread(target=cls.keep_loading, daemon=True, name="vad-load").start()
 
 
 class VadStream:
@@ -292,6 +311,33 @@ def read_lines(path: Path) -> list[str]:
     if lines and lines[-1] == "":
         lines.pop()
     return lines
+
+
+def still_there(days, ids) -> bool:
+    """Are these lines all in those days' data files, and not rewritten since? Only the lines that mention
+    them are read: this is asked for every rewritten utterance, and a day can hold thousands of lines."""
+    left = set(ids)
+    for d in days:
+        try:
+            raw = (TRANSCRIPTS / f"{d}.jsonl").read_bytes()
+        except FileNotFoundError:
+            continue
+        for i in ids:
+            key, at = json.dumps(i).encode(), 0
+            while (at := raw.find(key, at)) >= 0:
+                end = raw.find(b"\n", at)
+                end = len(raw) if end < 0 else end
+                try:
+                    r = json.loads(raw[raw.rfind(b"\n", 0, at) + 1:end])
+                except ValueError:
+                    r = None                       # (a write that was cut off)
+                if good_rec(r):
+                    if i in (r.get("replaces") or ()):
+                        return False
+                    if r.get("id") == i and not r.get("tomb"):
+                        left.discard(i)
+                at = end
+    return not left
 
 
 def swap_in(tmp: Path, path: Path):
@@ -526,8 +572,7 @@ class Writer:
         with JSONL_LOCK:
             # Deleted (or archived away) since? Then there is nothing to rewrite.
             days = {dt.datetime.fromtimestamp(r["t"] / 1000).strftime("%Y-%m-%d") for r in old}
-            alive = {r.get("id") for d in days for r in load_day(d)}
-            if not all(i in alive for i in ids):
+            if not still_there(days, ids):
                 return
             new = []
             for i, (t_ms, end_ms, text) in enumerate(parts):
@@ -720,11 +765,15 @@ def md_clock(day: str, found: list, recs: list[dict]):
     off, votes = {}, {}                              # line -> how far off it can be; distance -> lines that fit it
     for m in found:
         secs, times = said.get(md_text(m), ()), here(m)
-        if any(abs(s - t // 1000) <= 1 for s in secs for t in times):
+        if any(t // 1000 + k in secs for t in times for k in (0, -1, 1)):      # (not each of the many "Yeah." against all the others)
             continue
         near = off.setdefault(m.string, set())
+        t = times[0] // 1000
+        if len(secs) > 600:                          # said very often: fewer distances to try than times it was said
+            near.update(q for q in range(-26 * 3600, 26 * 3600 + 1, 900) if q and any(t + q + k in secs for k in (0, -1, 1)))
+            continue
         for s in secs:
-            d = s - times[0] // 1000; q = round(d / 900) * 900
+            d = s - t; q = round(d / 900) * 900
             if q and abs(d - q) <= 1 and abs(q) <= 26 * 3600:
                 near.add(q)
     for near in off.values():
@@ -2375,7 +2424,7 @@ class Hub:
                "lastReport": int(at * 1000) if at else None}
         return {"type": "state", "model": self.model, "engine": getattr(self, "engine", None), "modelReady": self.model_ready,
                 "modelId": getattr(self, "model_id", None), "modelLoading": getattr(self, "loading", None),
-                "modelError": getattr(self, "model_error", None),
+                "modelError": getattr(self, "model_error", None), "voiceDetection": Vad.state,
                 "refine": getattr(self, "refine_id", None), "refineLoading": getattr(self, "refine_loading", None),
                 "refineQueue": len(getattr(self, "refine_q", ()) or ()), "refined": getattr(self, "refined", 0),
                 "extensions": self.extensions, "ext": ext, "people": ppl,

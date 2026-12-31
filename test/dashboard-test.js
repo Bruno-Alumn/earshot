@@ -122,6 +122,18 @@ const tests = [
     await h.p.evaluate(() => { const d = document.createElement('div'); d.id = 'mm'; d.innerHTML = '<input type="radio" data-mlive="x">'; document.body.append(d); wireModels(d); d.firstChild.click(); });
     await told(); ok('a speech model the server refuses says why', /at least one model/.test(await toast()));
   }),
+  () => page('a phone', { recs: base() }, async (h) => {
+    await h.shows(2); await h.p.setViewportSize({ width: 390, height: 800 }); await h.p.evaluate(() => setCompact(true)); await h.w(200);
+    const cut = (sel) => h.p.evaluate((sel) => [...document.querySelectorAll(sel)].filter((x) => x.getClientRects().length && x.scrollWidth > x.clientWidth + 1).map((x) => x.textContent), sel);
+    ok('Compact: the counters\' names are whole', !(await cut('.kpi .label')).length && await h.p.evaluate(() => document.querySelector('.kpi .label').offsetWidth > 40), await cut('.kpi .label'));
+    await h.p.evaluate(() => setCompact(false)); await h.p.click('#customize'); await h.w(200);
+    ok('Edit layout: so are the panels\' names and what to do', !(await cut('.pctl .grip, .lb-hint')).length && await h.p.isVisible('.lb-hint'), await cut('.pctl .grip, .lb-hint'));
+    await h.p.click('#layout-bar [data-l="done"]'); await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('#view-settings .mstat'));
+    ok('nothing about voice detection while it works', !/Voice detection/.test(await h.p.textContent('#set-models')));
+    await h.send({ type: 'state', now: noon, people: [], accounts: [], ext: {}, res: {}, model: 'm', modelReady: true, voiceDetection: 'waiting' });
+    ok('Settings says when voice detection is still missing', await h.until(() => /isn't downloaded yet.*keeps trying/.test(document.querySelector('#set-models').textContent)), await h.p.textContent('#set-models'));
+    ok('the page is no wider than the phone', await h.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }),
   () => page('a line the read already had', { recs: base() }, async (h) => {
     await h.shows(2);
     const calls = await h.p.evaluate(() => JSON.stringify(calls));
