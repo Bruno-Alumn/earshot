@@ -9,35 +9,38 @@ function put(file, text, mode) {
   try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, file);
 }
+const held = new Set();             // files that couldn't be opened, see readJson
 // Returns whether it was saved. The copy (.bak) holds the same as the file, never older
 // data (a removed account's saved sign-in must not live on in it).
 function writeJson(file, data, { mode, indent } = {}) {
+  if (held.has(file)) return false;
   try {
     const text = JSON.stringify(data, null, indent);
     put(file, text, mode);
-    try { put(file + '.bak', text, mode); } catch {}
+    try { put(file + '.bak', text, mode); } catch { try { fs.unlinkSync(file + '.bak'); } catch {} }      // (better none than an old one)
     return true;
   } catch { return false; }
 }
 // { data, state }: 'ok', 'missing' (nothing saved yet), 'backup' (the file was damaged,
 // its copy was good) or 'damaged' (neither reads; the bad file is kept as .damaged).
 // `locked`: the file itself may be fine, but another program (a virus scanner, a backup) didn't
-// let go of it. Nothing may be saved over it then.
+// let go of it. With no copy to go by, nothing is saved over it until it has been read.
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function readJson(file, valid = (d) => !!d && typeof d === 'object') {
   const read = (f) => { const d = JSON.parse(fs.readFileSync(f, 'utf8')); if (!valid(d)) throw new Error('not what was saved'); return d; };
   let locked = false;
   for (let i = 0; i < 5; i++) {
-    try { return { data: read(file), state: 'ok' }; }
+    try { const data = read(file); held.delete(file); return { data, state: 'ok' }; }
     catch (e) {
-      if (e.code === 'ENOENT') return { data: null, state: 'missing' };
+      if (e.code === 'ENOENT') { held.delete(file); return { data: null, state: 'missing' }; }
       locked = !!e.code;                               // (bad JSON has no code: asking again won't help)
-      if (!locked) break;
+      if (!locked) { held.delete(file); break; }
       if (i < 4) pause(60);
     }
   }
   try { if (!fs.existsSync(file + '.damaged')) fs.copyFileSync(file, file + '.damaged'); } catch {}
-  try { return { data: read(file + '.bak'), state: 'backup' }; } catch {}
+  try { return { data: read(file + '.bak'), state: 'backup', locked }; } catch {}
+  if (locked) held.add(file);
   return { data: null, state: 'damaged', locked };
 }
 const isObject = (d) => !!d && typeof d === 'object' && !Array.isArray(d);

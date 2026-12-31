@@ -326,6 +326,13 @@ back = T9 + 7 * 15_000 - H1
 for i in range(1, 41): obs(lobby(back + i * 15_000, {C1: [person(A)]}), back + i * 15_000)
 now9 = back + 40 * 15_000
 check(A in P.open and now9 - 20_000 <= P.open[A]["e"] <= now9 and P.open[A]["e"] - P.open[A]["s"] >= 39 * 15_000, f"clock set back: time in voice goes on counting ({(P.open[A]['e'] - P.open[A]['s']) / 1000:.0f} s)")
+P = S.Presence()
+for i in range(81): obs(lobby(T9 + i * 15_000, {C1: [person(A), person(B)]}), T9 + i * 15_000)
+b9 = T9 + 80 * 15_000 - H1
+for i in range(321): obs(lobby(b9 + i * 15_000, {C1: [person(A), person(B)]}), b9 + i * 15_000)
+P.recompute(b9 + 320 * 15_000); both9 = P.pairs[A][B]
+check(4700 <= both9 <= 6000, f"100 minutes together over a clock set back: never counted as more ({both9} s)")
+P = S.Presence(); obs(lobby(now9, {C1: [person(A)]}), now9)
 P.check(now9 + 60_000); check(not P.open, "and someone is no longer shown once the reports stop")
 obs(lobby(T9, {C1: [person(A)]}), T9); P.check(T9 - H1); check(not P.open, "also when the clock changes after the last report")
 obs(lobby(T9 + 1000, {C1: [person(A)]}), T9 + 1000); obs(lobby(T9 - 5000, {C1: [person(A)]}), T9 - 5000); check(A in P.open and not P.open[A]["cut"], "another window's slightly older report changes nothing")

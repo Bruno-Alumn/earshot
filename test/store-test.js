@@ -36,7 +36,9 @@ const holding = (n, fn) => { held = n; fs.readFileSync = (p, ...a) => { if (p ==
 fs.writeFileSync(g, '{"a":1}');
 ok('a file held for a moment is read once it is free', holding(2, () => readJson(g)).data?.a === 1);
 const lk = holding(99, () => readJson(g)); ok('one that stays held says so', lk.state === 'damaged' && lk.locked === true && !lk.data);
-fs.writeFileSync(g, '{"a'); ok('a cut-off one isn\'t "held"', !readJson(g).locked);
+ok('and nothing is saved over it, not even once it is free', writeJson(g, { b: 2 }) === false && text(g) === '{"a":1}');
+ok('until it has been read', readJson(g).data.a === 1 && writeJson(g, { a: 1, b: 2 }) && holding(99, () => readJson(g)).state === 'backup' && holding(99, () => readJson(g)).locked);
+fs.rmSync(g + '.bak'); fs.writeFileSync(g, '{"a'); ok('a cut-off one isn\'t "held"', !readJson(g).locked);
 const { createSync } = require('../app/desktop/sync');
 const peer = { id: 'b'.repeat(16), name: 'PC', addrs: ['127.0.0.1'], keyStore: { key: Buffer.alloc(32).toString('base64') } };
 const saved0 = JSON.stringify({ installId: 'a'.repeat(16), name: 'Mac', peers: [peer], last: {} });
@@ -45,7 +47,12 @@ fs.writeFileSync(g, saved0); fs.rmSync(g + '.bak', { force: true });
 const y = holding(99, () => { const s = mk(); s.rename('X'); return s; });
 ok('sync: settings that can\'t be opened are left as they are', text(g) === saved0 && !!y.view().unread);
 ok('and read again later, with the pairing', !y.rename('Mac 2').error && y.view().peers.length === 1 && y.installId === 'a'.repeat(16) && !y.view().unread && JSON.parse(text(g)).peers.length === 1);
-y.stop(); fs.writeFileSync(g, text(g).slice(0, 40)); const y2 = mk();
+// unpaired while the copy couldn't be written: held at the next start, that computer must not be back
+const renameReal = fs.renameSync; fs.renameSync = (a, b) => { if (b.endsWith('.bak')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return renameReal(a, b); };
+y.unpair('b'.repeat(16)); fs.renameSync = renameReal; y.stop();
+const y3 = holding(99, () => mk()); ok('an unpaired computer doesn\'t come back', !y3.view().peers.length && !JSON.parse(text(g)).peers.length); y3.stop();
+fs.writeFileSync(g, saved0); mk().rename('Mac 2');
+fs.writeFileSync(g, text(g).slice(0, 40)); const y2 = mk();
 ok('a cut-off one: the copy keeps the pairing', y2.view().peers.length === 1 && y2.installId === 'a'.repeat(16)); y2.stop();
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? `\n${failed} FAILED` : '\nPASS');

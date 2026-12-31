@@ -764,15 +764,29 @@ bad = [n for n, f in {"study": lambda: S.save_test(O2, dict(five)), "settings": 
 check(not bad, f"a save is refused instead of wiping the file ({bad})")
 check(refused(S._study_sync), "sync doesn't tell the other computer every score is gone")
 h28.learn_name(ME, "New"); h28.learn_account(ME, {"u": "new"}); b28.data[ME] = {"reads": [{"at": 9, "lines": 60}]}; refused(b28._save)
+# the file comes free halfway through a change: what it held is still not lost
+for n, f, slow in (("archive", lambda: S.set_archived("call:c", True), "_call_lookup"), ("merges", lambda: S.unmerge_call("zz"), "kept_groups"), ("settings", lambda: S.save_settings(boost="off"), None)):
+    if slow:
+        real_slow = getattr(S, slow); setattr(S, slow, lambda *a, **k: (held.discard(r28 / f"{n}.json"), real_slow(*a, **k))[1])
+    refused(f); held.add(r28 / f"{n}.json")
+    if slow: setattr(S, slow, real_slow)
 names = lambda n: json.loads(real_open(r28 / f"{n}.json", encoding="utf-8"))
 check(all(names(n) == d for n, d in disk.items()), f"every file is as it was ({[n for n, d in disk.items() if names(n) != d]})")
 check(not list(r28.glob("*.tmp")), f"no half-saved file left ({list(r28.glob('*.tmp'))})")
-held.clear(); h28.save_names(); h28._save_people(); b28._save()
+held.clear(); [S.settle(f, save=True) for f in list(S.WAITING)]
 check(set(names("names")) == {O1, O2, ME} and set(names("people")) == {O1, ME} and set(names("personas")) == {O1, ME}, "free again: what was there and what came since are both kept")
-refused(lambda: S.save_test(O2, dict(five))); S.save_test(O2, dict(five)); refused(lambda: S.save_settings(boost="off")); S.save_settings(boost="off")
+S.save_test(O2, dict(five)); S.save_settings(boost="off")
 check(set(names("study")["tests"]) == {O1, O2} and names("settings") == {"boost": "off", "nameStyle": "username"}, "and scores and settings save again")
 held.add(r28 / "settings.json"); naps.clear(); check(S.load_settings().get("nameStyle") == "username" and not naps, "held while in use: the last known settings stay, without a wait")
-S.save_settings(nameStyle="nick"); check(names("settings") == {"boost": "off", "nameStyle": "nick"} and S.load_settings()["nameStyle"] == "nick", "and a change keeps the rest")
+check(refused(lambda: S.save_settings(nameStyle="nick")), "but nothing is saved from them"); held.clear()
+S.save_settings(nameStyle="nick"); check(names("settings") == {"boost": "off", "nameStyle": "nick"}, "and a change keeps the rest once it is free")
+# held since the start, and meanwhile: a deletion, an odd entry, a read that raced the join
+(r28 / "people.json").write_text(json.dumps({O1: {"username": "old", "usernames": 5}, O2: {"username": "two", "usernames": ["two"]}}), encoding="utf-8")
+held.update({r28 / "personas.json", r28 / "people.json"}); real_del, S.sync_deletions = S.sync_deletions, lambda: [{"id": "d", "forgets": [[O1, 0, 100]]}]
+h31 = S.Hub("m"); b31 = S.PersonaBook(h31, None); b31.data[ME] = {"reads": [{"at": 11, "lines": 70}]}; h31.learn_account(ME, {"u": "newer"}); held.clear()
+[S.settle(f, save=True) for f in list(S.WAITING)]; S.sync_deletions = real_del
+check(not names("personas").get(O1, {}).get("reads") and {r["at"] for r in names("personas")[ME]["reads"]} == {9, 11}, f"a read whose lines were deleted meanwhile stays gone; the others are put together ({names('personas')})")
+check(set(names("people")) == {O2, ME} or set(names("people")) == {O1, O2, ME}, f"an odd entry doesn't cost the others ({set(names('people'))})")
 held.clear(); S.PersonaBook._loop = loop28; Path.read_text, S.time = real_open, time
 
 # ---- one person, two of your accounts; the clock is set back
@@ -785,10 +799,12 @@ check(one == (True, False) and two, f"heard through one account at a time, and t
 r30 = fresh({f"2026-10-{d:02d}": [{**rec(d * 100 + i, int(S.dt.datetime(2026, 10, d, 20, 0, i).timestamp() * 1000), f"line {i}"), "user": str(500000000000000000 + i % 40)} for i in range(40)] for d in range(1, 6)})
 h30 = S.Hub("m"); ids = [str(500000000000000000 + i) for i in range(40)]
 for i, u in enumerate(ids): h30.people_dir[u] = {"username": f"u{i}", "usernames": [], "names": [], "nicks": []}
-asked, real_day30 = [], S.day_data
-S.day_data = lambda d: (asked.append(d), real_day30(d))[1]
-S.write_people_files(h30, ids); n30 = len(asked); f30 = r30 / "people" / "u7.md"; body = f30.read_text(encoding="utf-8")
-check(n30 < 40 * 5 + 30, f"40 people over 5 days: the days are gone through once, not once each ({n30})")
+walks, real_day30 = [0], S.day_data
+class Walked(list):
+    def __iter__(self): walks[0] += 1; return list.__iter__(self)
+S.day_data = lambda d: (lambda recs, calls: (Walked(recs), calls))(*real_day30(d))
+S.write_people_files(h30, ids); n30 = walks[0]; f30 = r30 / "people" / "u7.md"; body = f30.read_text(encoding="utf-8")
+check(n30 <= 20, f"40 people over 5 days: the days are gone through once, not once each ({n30})")
 check(body.count("line 7") == 5 and "Lines: 5" in body and body == S.person_markdown(h30, ids[7]), "the file has all their lines")
 S.os.utime(f30, (1, 1)); S.write_people_files(h30, ids); check(f30.stat().st_mtime == 1, "one that hasn't changed isn't written again"); S.day_data = real_day30
 

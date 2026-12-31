@@ -3044,7 +3044,7 @@ async function renderPeoplePage(focusId) {
     drawLines();
   };
   drawList();
-  if (peopleSel) showPerson(peopleSel); else host.querySelector('#pdetail').innerHTML = '<div class="empty-box">Once someone has spoken in a call, every line they said is here, and how they come across.</div>';
+  if (peopleSel) showPerson(peopleSel); else host.querySelector('#pdetail').innerHTML = '<div class="empty-box">After the first call, pick a person to see everything they said.</div>';
 }
 
 // People detail, "In voice": time seen in voice channels, who they are there with, recent sessions.
@@ -3755,7 +3755,7 @@ async function renderSync(v) {
   on('unpair', async (e) => {
     const p = S.peers.find((x) => x.id === e.currentTarget.dataset.id);
     if (!p || !await confirmBox(`Unpair ${p.name}?`, `This computer stops syncing with ${p.name}. What has synced already stays on both.`, `Unpair it on ${p.name} too, or it keeps asking to be paired again. Pair them again any time with a new code.`, 'Unpair')) return;
-    await desk.syncUnpair(p.id); syncMsg = `Unpaired ${p.name}.`; renderSync();
+    const r = await desk.syncUnpair(p.id); syncMsg = r?.error || `Unpaired ${p.name}.`; renderSync();
   });
   const input = root.querySelector('[data-s="code"]');
   on('join', async (e) => {

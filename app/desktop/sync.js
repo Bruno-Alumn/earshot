@@ -163,7 +163,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     return writeJson(stateFile, state, { indent: 1 });
   };
   const ready = () => { if (unread) { load(); if (!unread) { save(); if (state.peers.length) listen(); onChange(); } } return !unread; };
-  const UNREAD = 'Earshot can\'t open its sync settings right now, because another program is using them. It keeps trying.';
+  const UNREAD = 'Earshot can\'t open its sync settings right now. Another program may be using them. It keeps trying.';
   load(); save();
   let pairing = null;                                  // { secret, key, until, fails: Map(ip -> n) }
   let server = null, listening = false, listenError = null;
@@ -493,8 +493,11 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       return { ok: true, name: msg.name };
     },
     unpair(id) {
-      state.peers = state.peers.filter((p) => p.id !== id); delete state.last[id]; keys.delete(id);
-      save(); closeIfIdle(); onChange(); return { ok: true };
+      if (!ready()) return { error: UNREAD };
+      const was = state.peers;
+      state.peers = was.filter((p) => p.id !== id);
+      if (!save()) { state.peers = was; return { error: 'Couldn\'t save that. Is the disk full? Try again.' }; }      // it would be back after a restart
+      delete state.last[id]; keys.delete(id); save(); closeIfIdle(); onChange(); return { ok: true };
     },
     rename(n) { if (!ready()) return { error: UNREAD }; state.name = String(n || '').trim().slice(0, 60) || os.hostname(); save(); onChange(); return { ok: true }; },
   };

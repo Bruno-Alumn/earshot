@@ -347,10 +347,9 @@ def still_there(days, ids) -> bool:
 def swap_in(tmp: Path, path: Path):
     """Put a finished temporary file in place of the real one, safely on disk first:
     after a power cut the old file or the new one is there, never an empty one."""
-    if path in UNREAD:                               # what is saved was put together without what is in the file
+    if path in WAITING:                              # what is being saved was put together without what is in the file
         tmp.unlink(missing_ok=True)
-        settle(path)
-        raise OSError(f"{path.name} couldn't be opened a moment ago. Try again.")
+        raise held(path)
     with open(tmp, "rb+") as f:
         os.fsync(f.fileno())
         text = f.read().decode("utf-8") if path in SAVED else None
@@ -361,58 +360,94 @@ def swap_in(tmp: Path, path: Path):
 
 # Another program (a virus scanner, a backup) can hold a file for a moment. That must not read as
 # "nothing saved yet": the next save would wipe it.
-SAVED: dict[Path, str] = {}       # what each small file held when it was last read or written
-UNREAD: dict = {}                 # files that couldn't be opened, not even once -> what to do with their contents when they can
+SAVED: dict[Path, str] = {}       # what each small file held when it was last read or written (shown while it is held, never saved from)
+HELD: set[Path] = set()           # couldn't be opened, not even once: said, and not waited for again
+WAITING: dict[Path, tuple] = {}   # files kept in memory that couldn't be read at the start -> (join, save)
+_settling = threading.RLock()
+_strict = threading.local()
+held = lambda path: OSError(f"{path.name} couldn't be opened. Another program may be using it. Try again in a moment.")
 
 
-def settle(path: Path):
-    """Read a file again that couldn't be opened before, and put its contents with what came since.
-    OSError while it still can't be."""
-    if path not in UNREAD:
-        return
-    d = read_saved(path)
-    if path in UNREAD:
-        raise OSError(f"{path.name} can't be opened right now: another program is using it.")
-    return d
+@contextmanager
+def changing():
+    """Around reading a small file, changing it and saving it: one that can't be opened now is an
+    error in here, so nothing is ever saved over what couldn't be read."""
+    was, _strict.on = getattr(_strict, "on", False), True
+    try:
+        yield
+    finally:
+        _strict.on = was
 
 
-def read_saved(path: Path, later=None) -> dict:
+def in_changing(f):
+    @functools.wraps(f)
+    def g(*a, **k):
+        with changing():
+            return f(*a, **k)
+    return g
+
+
+def read_kept(path: Path, join, save) -> dict:
+    """read_saved for a file that is kept in memory from the start on. If it can't be opened, nothing
+    is saved to it until it was read: then join(contents) adds it to what came since."""
+    try:
+        with changing():
+            return read_saved(path)
+    except OSError as e:
+        print(f"{path.name} can't be opened ({type(e).__name__}); it is left as it is and read again later", flush=True)
+        WAITING[path] = (join, save)
+        return {}
+
+
+def settle(path: Path, save=False):
+    """Before saving a file kept in memory: what was in it is there too. OSError while it can't be read."""
+    with _settling:
+        if path not in WAITING:
+            return
+        join, saver = WAITING[path]
+        with changing():
+            join(read_saved(path))
+        del WAITING[path]
+    if save:
+        saver()
+
+
+def read_saved(path: Path) -> dict:
     """A small JSON file this app keeps ({} when there is none yet). One that makes no sense
     is copied to <name>.damaged first: the next save replaces it, and it may hold things
     that can still be rescued (names, personality reads, test scores). One that can't be opened
-    reads as it was last time; `later` gets the contents if that was never."""
-    text = None
+    reads as it was last time (inside changing(): OSError)."""
+    strict, text = getattr(_strict, "on", False), None
     for i in range(6):
         try:
             text = path.read_text(encoding="utf-8")
+            HELD.discard(path)
             break
         except FileNotFoundError:
-            SAVED.pop(path, None); UNREAD.pop(path, None)
+            SAVED.pop(path, None); HELD.discard(path)
             return {}
         except OSError as e:
-            text = SAVED.get(path)
-            if text is not None:
-                break
-            if path in UNREAD or i == 5:
-                if path not in UNREAD:
-                    print(f"{path.name} can't be opened ({type(e).__name__}); it is left as it is and read again later", flush=True)
-                UNREAD[path] = later or UNREAD.get(path)
-                return {}
-            time.sleep(0.1)
+            if not strict and path in SAVED:
+                return json.loads(SAVED[path])
+            if i < 5 and (strict or path not in HELD):
+                time.sleep(0.1)
+                continue
+            if strict:
+                raise held(path) from e
+            if path not in HELD:
+                print(f"{path.name} can't be opened ({type(e).__name__}); it is left as it is", flush=True)
+            HELD.add(path)
+            return {}
         except ValueError:
             break
-    d = None
     try:
         d = json.loads(text) if text is not None else None
     except ValueError:
-        pass
+        d = None
     if isinstance(d, dict):
         SAVED[path] = text
-        put_together = UNREAD.pop(path, None)
-        if put_together:
-            put_together(d)
         return d
-    UNREAD.pop(path, None)
+    SAVED.pop(path, None)
     try:
         dst = path.with_suffix(path.suffix + ".damaged")
         if path.exists() and not dst.exists():
@@ -1051,17 +1086,21 @@ def merge_groups() -> list[list[str]]:
     try:
         groups = read_saved(merges_path()).get("groups", [])
         return [[str(i) for i in g] for g in groups if isinstance(g, list) and len(g) >= 2]
+    except OSError:                                  # (only inside changing())
+        raise
     except Exception:
         return []
 
 
+@in_changing
 def save_merge_groups(groups: list[list[str]]):
-    merge_groups(); keep_damaged(merges_path(), "groups")
+    read_saved(merges_path()); keep_damaged(merges_path(), "groups")      # (held: OSError, before anything is written)
     tmp = merges_path().with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"groups": [g for g in groups if len(g) >= 2]}, indent=1), encoding="utf-8")
     swap_in(tmp, merges_path())
 
 
+@in_changing
 def merge_calls(ids: list[str]) -> dict:
     """Merge these calls (and any merged calls they already belong to) into one."""
     with JSONL_LOCK:                       # (runs off the event loop: two changes at once must not undo each other)
@@ -1087,6 +1126,7 @@ def _merge_calls(ids: list[str]) -> dict:
     return {"ok": True, "id": here[0], "parts": len(here)}
 
 
+@in_changing
 def unmerge_call(cid: str) -> dict:
     with JSONL_LOCK:
         groups = kept_groups()
@@ -1199,6 +1239,7 @@ def merged_before() -> dict:
     return {i: (c["id"], c["ch"]) for g in merge_groups() for i in g if (c := find(i))}
 
 
+@in_changing
 def prune_merges(before: dict):
     """after a delete: take the calls it removed out of their groups; keep groups that still have two."""
     with JSONL_LOCK:
@@ -1253,10 +1294,13 @@ def archive_path() -> Path:
 def archived_keys() -> set[str]:
     try:
         return set(read_saved(archive_path()).get("keys", []))
+    except OSError:
+        raise
     except Exception:
         return set()
 
 
+@in_changing
 def set_archived(key: str, on: bool):
     """A merged call is archived with every call in it, so they stay archived if it is split later
     (here, or on the other computer meanwhile). It shows as archived when its first call is."""
@@ -1278,8 +1322,9 @@ def archived_now() -> set[str]:
     return {"call:" + (find(k[5:]) or {"id": k[5:]})["id"] if k.startswith("call:") else k for k in archived_keys()}
 
 
+@in_changing
 def save_archived(keys: set):
-    archived_keys(); keep_damaged(archive_path(), "keys")
+    read_saved(archive_path()); keep_damaged(archive_path(), "keys")
     tmp = archive_path().with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"keys": sorted(keys)}, indent=1), encoding="utf-8")
     swap_in(tmp, archive_path())
@@ -1432,9 +1477,11 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
         raise
     # The lines are gone. Tidying the lists that named those calls can't undo that, so it can't fail the delete either.
     try:
-        rest = archived - {f"{kind}:{key}"} - dead
-        if rest != archived and not json_unreadable(archive_path(), "keys"):       # (a damaged list is left for a person to replace, not emptied here)
-            save_archived(rest)
+        with changing():
+            archived = archived_keys()
+            rest = archived - {f"{kind}:{key}"} - dead
+            if rest != archived and not json_unreadable(archive_path(), "keys"):       # (a damaged list is left for a person to replace, not emptied here)
+                save_archived(rest)
         prune_merges(before)              # (first: once its calls are gone, their ids could be taken for another channel's)
         if kind == "call" and not json_unreadable(merges_path(), "groups"):
             unmerge_call(key)
@@ -1948,6 +1995,15 @@ class Presence:
             t = totals.setdefault(u, [0, 0]); t[0] += max(0, e - s) // 1000; t[1] += 1
             if not is_own and u not in own and e > s:
                 by_ch.setdefault(c, []).append((s, e, u))
+        for lst in by_ch.values():               # someone's own stints can overlap (the clock was set back): each minute counts once
+            lst.sort(key=lambda x: (x[2], x[0]))
+            one: list[tuple] = []
+            for s, e, u in lst:
+                if one and one[-1][2] == u and s <= one[-1][1]:
+                    one[-1] = (one[-1][0], max(e, one[-1][1]), u)
+                else:
+                    one.append((s, e, u))
+            lst[:] = one
         pairs: dict[str, dict[str, int]] = {}
         for lst in by_ch.values():
             lst.sort()
@@ -2361,7 +2417,7 @@ class Hub:
         self.presence: "Presence | None" = None      # voice channel members over time (see Presence)
         self.load_people()
         self.names_file = TRANSCRIPTS.parent / "names.json"
-        self.names: dict[str, str] = read_saved(self.names_file, lambda d: [self.names.setdefault(u, n) for u, n in d.items()])
+        self.names: dict[str, str] = read_kept(self.names_file, lambda d: [self.names.setdefault(u, n) for u, n in d.items()], self.save_names)
 
     # ---- people: everyone's Discord account, with every name they have used
     def load_people(self):
@@ -2369,9 +2425,13 @@ class Hub:
         self.people_dirty: set = set()
         self.people_dir: dict = {}
         def join(d):
-            for u, p in sync.merge_people(self.people_dir, d)[0].items():
-                self.people_dir[u] = p
-        self.people_dir.update({u: p for u, p in read_saved(self.people_file, join).items() if isinstance(p, dict)})
+            for u, p in d.items():
+                try:
+                    here = {u: self.people_dir[u]} if u in self.people_dir else {}
+                    self.people_dir.update(sync.merge_people(here, {u: p})[0])
+                except (TypeError, ValueError, AttributeError):
+                    pass                                   # (one odd entry must not cost the others)
+        self.people_dir.update({u: p for u, p in read_kept(self.people_file, join, self._save_people).items() if isinstance(p, dict)})
 
     def username_of(self, uid: str) -> str | None:
         return (self.people_dir.get(uid) or {}).get("username") if uid else None
@@ -2763,6 +2823,7 @@ def load_settings() -> dict:
     return read_saved(settings_path())
 
 
+@in_changing
 def save_settings(**kw):
     st = load_settings(); st.update(kw)
     tmp = settings_path().with_suffix(".json.tmp")      # write then rename: a read never sees half a file
@@ -3184,6 +3245,7 @@ def load_secrets() -> dict:
     return read_saved(secrets_path())
 
 
+@in_changing
 def save_secret(key: str, val: str | None):
     st = load_secrets()
     if val:
@@ -3672,8 +3734,8 @@ def study_path() -> Path:
 
 def load_study() -> dict:
     d = read_saved(study_path())
-    if study_path() in UNREAD:                       # (sync would tell the other computer every score was removed)
-        raise OSError("study.json can't be opened right now: another program is using it.")
+    if study_path() in HELD:                         # (sync would tell the other computer every score was removed)
+        raise held(study_path())
     return d
 
 
@@ -3712,6 +3774,7 @@ def study_data(hub, book) -> dict:
 STUDY_LOCK = threading.Lock()         # a sync puts the test scores together on another thread
 
 
+@in_changing
 def save_test(uid: str, params: dict) -> dict:
     with STUDY_LOCK:
         return _save_test(uid, params)
@@ -4097,9 +4160,17 @@ class PersonaBook:
         self.lock = threading.Lock()
         self.data: dict = {}
         def join(d):
-            for u, b in sync.merge_personas(self.data, d, [])[0].items():
-                self.data[u] = b
-        self.data.update({u: b for u, b in read_saved(self.file, join).items() if isinstance(b, dict)})
+            forgets = [f for e in sync_deletions() for f in e.get("forgets") or []]        # (lines deleted meanwhile: not the reads made from them)
+            for u, b in d.items():
+                try:
+                    b = sync.merge_personas({}, {u: b}, forgets)[0][u]
+                    here = self.data.setdefault(u, b)
+                    if here is not b:                      # (added to in place: a read can be going on)
+                        ats = {r.get("at") for r in here.setdefault("reads", [])}
+                        here["reads"][:0] = [r for r in b["reads"] if r.get("at") not in ats]
+                except (TypeError, ValueError, AttributeError, KeyError):
+                    pass
+        self.data.update({u: b for u, b in read_kept(self.file, join, self._save).items() if isinstance(b, dict)})
         if self._rescore():
             self._save()
         self.queue: list[str] = []            # asked for now (opened with no read yet, or Read again)
@@ -6335,7 +6406,7 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
             if n:
                 out["qa"] = n
     resolve = None
-    with JSONL_LOCK:                       # merging, splitting and archiving calls happen on other threads
+    with JSONL_LOCK, changing():           # merging, splitting and archiving calls happen on other threads
         with one_part("merges"):
             if isinstance(parts.get("merges"), list) and not json_unreadable(merges_path(), "groups"):   # (unreadable here: skipped, never merged as empty)
                 resolve = resolve or _call_resolver()
@@ -6372,7 +6443,7 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                 if keys != archived_keys():
                     save_archived(keys); out["archive"] = len(keys)
                 newbase["archive"] = sorted(norm_keys(parts["archive"]) if mode == "push" else keys)
-    with one_part("study"), STUDY_LOCK:
+    with one_part("study"), STUDY_LOCK, changing():
         if isinstance(parts.get("study"), dict):
             local = _study_sync()
             tests, cleared = sync.merge_tests(base.get("study") or {}, local, parts["study"])
@@ -6462,7 +6533,7 @@ async def sync_import(name: str, peer: str, mode: str) -> dict:
         if HUB:
             HUB.publish({"type": "sync", "days": days, "deleted": res["deleted"]})
     if refused:                                      # (the lines are in; the round stops here and is run again)
-        return {"error": "The archived and merged calls couldn't be saved. Is the disk full?"}
+        return {"error": "The archived and merged calls couldn't be saved. Is the disk full, or is another program using the files?"}
     return {"ok": True, "added": res["added"], "dupes": res["dupes"], "deleted": res["deleted"], "days": days, "parts": parts}
 
 
@@ -6544,10 +6615,10 @@ async def main():
         person's whole history written again, so every 5 minutes (and at each start, and when lines are deleted)."""
         dirty = set(hub.people_dir)                            # everyone known, once at start
         while True:
-            for f in list(UNREAD):
+            for f in list(WAITING):
                 try:
-                    settle(f)
-                except OSError:
+                    settle(f, save=True)
+                except Exception:
                     pass
             try:
                 if dirty:
@@ -6555,7 +6626,7 @@ async def main():
             except Exception as e:                             # one bad moment must not end this for good
                 print("people files:", type(e).__name__, e, flush=True)
                 hub.people_dirty |= dirty
-            PEOPLE_FILES_NOW.wait(30 if hub.people_dirty & dirty else 300)      # (one the disk refused is tried again sooner)
+            PEOPLE_FILES_NOW.wait(30 if hub.people_dirty & dirty or WAITING else 300)      # (one the disk refused is tried again sooner)
             PEOPLE_FILES_NOW.clear()
             dirty, hub.people_dirty = hub.people_dirty, set()
     threading.Thread(target=people_files_loop, daemon=True).start()
@@ -6655,7 +6726,7 @@ async def main():
                                 dict(x.split(":", 1) for x in unquote_plus(params.get("hashes", "")).split(",") if ":" in x)); return respond({"ok": True})
             except Exception as e:
                 print("sync:", type(e).__name__, e, flush=True)
-                return respond({"error": f"Sync failed here: {type(e).__name__}"}, status=500)
+                return respond({"error": f"Sync failed here: {e if isinstance(e, OSError) and not e.errno else type(e).__name__}"}, status=500)
             return respond({"error": "not found"}, status=404)
         if path == "/api/voice":
             try:
