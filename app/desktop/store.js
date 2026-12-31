@@ -13,13 +13,14 @@ const held = new Set();             // files that couldn't be opened, see readJs
 // Returns whether it was saved, copy included. The copy (.bak) holds the same as the file, never
 // older data (a removed account's saved sign-in must not live on in it, nor a call you left).
 // A file that couldn't be opened is read again first: join(what is in it) returns what to save.
-// Without a join it stays as it is.
-function writeJson(file, data, { mode, indent, join } = {}) {
+// Without a join, or when that returns nothing, it stays as it is.
+function writeJson(file, data, { mode, indent, join, valid = isObject } = {}) {
   if (held.has(file)) {
     if (!join) return false;
-    const got = readJson(file, isObject, 1);
+    const got = readJson(file, valid);
     if (held.has(file)) return false;
     if (got.data) data = join(got.data);
+    if (!data) { held.add(file); return false; }
   }
   try {
     const text = JSON.stringify(data, null, indent);
@@ -31,10 +32,11 @@ function writeJson(file, data, { mode, indent, join } = {}) {
 // { data, state }: 'ok', 'missing' (nothing saved yet), 'backup' (the file was damaged,
 // its copy was good) or 'damaged' (neither reads; the bad file is kept as .damaged).
 // `locked`: the file itself may be fine, but another program (a virus scanner, a backup) didn't
-// let go of it. With no copy to go by, nothing is saved over it until it has been read.
+// let go of it. Nothing is saved over it until it has been read; the copy can be an older one.
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-function readJson(file, valid = (d) => !!d && typeof d === 'object', tries = 5) {
+function readJson(file, valid = (d) => !!d && typeof d === 'object') {
   const read = (f) => { const d = JSON.parse(fs.readFileSync(f, 'utf8')); if (!valid(d)) throw new Error('not what was saved'); return d; };
+  const tries = held.has(file) ? 1 : 5;             // (known to be held: one look, this is the thread that draws the windows)
   let locked = false;
   for (let i = 0; i < tries; i++) {
     try { const data = read(file); held.delete(file); return { data, state: 'ok' }; }
@@ -46,8 +48,8 @@ function readJson(file, valid = (d) => !!d && typeof d === 'object', tries = 5) 
     }
   }
   try { if (!fs.existsSync(file + '.damaged')) fs.copyFileSync(file, file + '.damaged'); } catch {}
-  try { return { data: read(file + '.bak'), state: 'backup', locked }; } catch {}
   if (locked) held.add(file);
+  try { return { data: read(file + '.bak'), state: 'backup', locked }; } catch {}
   return { data: null, state: 'damaged', locked };
 }
 const isObject = (d) => !!d && typeof d === 'object' && !Array.isArray(d);

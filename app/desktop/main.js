@@ -247,12 +247,15 @@ const keepTrying = (save, ok) => { if (ok) unsaved.delete(save); else unsaved.ad
 setInterval(() => { for (const save of [...unsaved]) save(); }, 30000);
 const accountsFile = () => path.join(app.getPath('userData'), 'accounts.json');
 let accountsLost = false;          // accounts.json couldn't be read at start (a copy is kept as accounts.json.damaged)
+let accountsHeld = false;          // it couldn't be opened at start, and what is in it is needed: nothing is saved until the next start
+let accountsCopy = null;           // it couldn't be opened, and this is the copy used instead
 let proxiesReady = false;          // every account's proxy is in place: Discord windows may open
 let accounts = [];                 // persisted: { id, role, partition, label, userId, muted, directory, directoryAt }
 const rt = new Map();              // runtime per account id: { win, ws, wsOpen, capturing, status, statusAt, hint }
 
 function loadAccounts() {
   const got = readJson(accountsFile(), Array.isArray);
+  if (got.locked) { if (got.data) accountsCopy = JSON.stringify(got.data); else accountsHeld = true; }
   const seen = new Set();
   let list = (got.data || []).filter((a) => isObject(a) && typeof a.id === 'string' && a.id && typeof a.partition === 'string' && a.partition
     && !seen.has(a.id) && seen.add(a.id));
@@ -288,11 +291,12 @@ function saveAccounts() {
       else if (credsEnc) o.credsEnc = credsEnc;
       return o;
     });
-    ok = writeJson(accountsFile(), out, { indent: 1 });
+    ok = writeJson(accountsFile(), out, { indent: 1, valid: Array.isArray, join: (saved) => (JSON.stringify(saved) === accountsCopy ? out : void (accountsHeld = true)) });
     if (!ok) console.log('accounts: could not save the list');
   } catch (e) { console.log('accounts: could not save the list:', e && e.message); }
   return keepTrying(saveAccounts, ok);
 }
+const notSaved = (what) => (accountsHeld ? `${what} Another program was using Earshot's list of accounts when it started. Quit Earshot and open it again, then try once more.` : `${what} Is the disk full?`);
 const acct = (id) => accounts.find((a) => a.id === id);
 const mainAccount = () => accounts.find((a) => a.role === 'main') || accounts[0];
 
@@ -305,8 +309,8 @@ const channelsFile = () => path.join(app.getPath('userData'), 'channels.json');
 function loadChannelFlags() {
   channelFlags = {};
   const got = readJson(channelsFile(), isObject);
-  takeFlags(got.data || {});
-  if (got.locked && !got.data) keepTrying(saveChannelFlags, false);          // read again until it opens
+  if (got.locked) keepTrying(saveChannelFlags, false);          // read again until it opens (the copy could still flag a channel you unflagged)
+  else takeFlags(got.data || {});
 }
 const flagsSet = new Set();        // channels you flagged or unflagged since the start: that counts, not the file
 function takeFlags(saved) {
@@ -336,11 +340,14 @@ const autoStopsFile = () => path.join(app.getPath('userData'), 'autojoin-stops.j
 function loadAutoStops() {
   const got = readJson(autoStopsFile(), isObject);
   for (const a of accounts) R(a.id).autoStop = {};
+  if (got.locked) { stopsUnread = true; keepTrying(saveAutoStops, false); console.log("auto-join: the list of where it stopped can't be opened; Auto waits for it"); return; }
   takeStops(got.data || {});
-  if (got.state === 'damaged') {               // (also when Auto looks off: the settings may be held too, and come back with it on)
-    console.log("auto-join: the list of where it stopped can't be read, so Auto is turned off");
-    setAppSetting('autoJoin', false);          // else accounts could go back where they were taken out
-  }
+  if (got.state === 'damaged') stopsLost();
+}
+let stopsUnread = false;           // another program holds the list (its copy could miss a kick): Auto is off until it opens
+function stopsLost() {
+  console.log("auto-join: the list of where it stopped can't be read, so Auto is turned off");
+  setAppSetting('autoJoin', false);            // else accounts could go back where they were taken out
 }
 let stopsElsewhere = {};           // of accounts missing from the list because it couldn't be read: they are back at the next start
 function takeStops(saved) {
@@ -357,7 +364,13 @@ function allStops() {
   return out;
 }
 function saveAutoStops() {
-  keepTrying(saveAutoStops, writeJson(autoStopsFile(), allStops(), { join: (saved) => { takeStops(saved); setTimeout(broadcast, 0); return allStops(); } }));
+  let read = false;
+  const ok = writeJson(autoStopsFile(), allStops(), { join: (saved) => { takeStops(saved); read = true; return allStops(); } });
+  keepTrying(saveAutoStops, ok);
+  if (!stopsUnread || !(ok || read)) return;
+  stopsUnread = false; setTimeout(broadcast, 0);
+  if (!read) stopsLost();                      // (it opened, but there was nothing in it to read)
+
 }
 const R = (id) => { if (!rt.has(id)) rt.set(id, { win: null, ws: null, wsOpen: false, capturing: true, status: null, statusAt: 0 }); return rt.get(id); };
 const winOf = (id) => { const w = rt.get(id)?.win; return w && !w.isDestroyed() ? w : null; };
@@ -435,18 +448,23 @@ const appState = () => {
 // App settings that persist (userData/settings.json).
 const APP_DEFAULTS = { openAtLogin: false, showCallWindowOnStart: true, autoJoin: false };
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-let settingsWaiting = null;            // changed, but the disk refused them: used as they are, and saved again later
-function loadSettings() { return settingsWaiting || readJson(settingsFile(), isObject).data || {}; }
+let settingsWaiting = null;            // what you changed, but the disk refused: used as it is, and saved again later
+let settingsSeen = null;               // as last read: used while another program holds the file
+function loadSettings() {
+  const got = readJson(settingsFile(), isObject);
+  if (!got.locked) settingsSeen = got.data || {};
+  // (at the start there is only the copy, and that can be from before you turned Auto off)
+  return { ...(got.locked ? settingsSeen || { ...got.data, autoJoin: false } : settingsSeen), ...settingsWaiting };
+}
 function saveSettings() {
-  let s = loadSettings();
-  const ok = writeJson(settingsFile(), s, { join: (saved) => (s = { ...saved, ...s }) });
-  settingsWaiting = ok ? null : s;
+  const ok = writeJson(settingsFile(), loadSettings(), { join: (saved) => ({ ...saved, ...settingsWaiting }) });
+  if (ok) settingsWaiting = null;
   return keepTrying(saveSettings, ok);
 }
-function appSettings() { const s = loadSettings(); return Object.fromEntries(Object.entries(APP_DEFAULTS).map(([k, v]) => [k, k in s ? !!s[k] : v])); }
+function appSettings() { const s = loadSettings(); return Object.fromEntries(Object.entries(APP_DEFAULTS).map(([k, v]) => [k, k === 'autoJoin' && stopsUnread ? false : k in s ? !!s[k] : v])); }
 function setAppSetting(key, value) {
   if (!(key in APP_DEFAULTS)) return appSettings();
-  settingsWaiting = { ...loadSettings(), [key]: !!value }; saveSettings();
+  settingsWaiting = { ...settingsWaiting, [key]: !!value }; saveSettings();
   if (key === 'autoJoin') { for (const r of rt.values()) { r.autoStop = {}; r.lastIn = null; r.noShow = []; } saveAutoStops(); setTimeout(broadcast, 0); }
   if (key === 'openAtLogin' && !TEST) {
     // Windows runs the app as electron.exe <app folder>; the Mac bundle starts itself.
@@ -761,7 +779,7 @@ async function changeProxy(id, value) {
     saveAccounts();
   };
   // Not saved: after a restart the account would load without it, on your own address.
-  if (!saveAccounts()) { putBack(); return { error: 'Couldn\'t save the proxy, so nothing was changed. Is the disk full?' }; }
+  if (!saveAccounts()) { putBack(); return { error: notSaved('Couldn\'t save the proxy, so nothing was changed.') }; }
   const r = await applyProxy(a);
   if (!r.ok) {
     putBack();
@@ -1087,7 +1105,7 @@ function setAccountDetails(id, c) {
   if (v) a.creds = v; else delete a.creds;
   delete a.credsEnc;
   const saved = saveAccounts(); broadcast();
-  return saved ? { ok: true } : { error: 'Couldn\'t save the details. Is the disk full?' };
+  return saved ? { ok: true } : { error: notSaved('Couldn\'t save the details.') };
 }
 
 // proxy (optional), chosen before the window opens so Discord never sees the account without it:
@@ -1118,10 +1136,10 @@ async function addAccount(mode = 'signin', proxy = null, creds = null) {
   }
   const c = cleanCreds(creds); if (c) a.creds = c;
   accounts.push(a);
-  if (!saveAccounts() && a.proxy) {    // it would come back after a restart without its proxy
+  if (!saveAccounts() && (a.proxy || accountsHeld)) {    // it would come back after a restart without its proxy, or not at all
     accounts = accounts.filter((x) => x !== a); saveAccounts(); useRelay(id, null);
     await session.fromPartition(a.partition).setProxy({ mode: 'system' }).catch(() => {}); proxyApplied.delete(a.partition);
-    return { error: 'Couldn\'t save the new account and its proxy. Is the disk full?' };
+    return { error: notSaved(a.proxy ? 'Couldn\'t save the new account and its proxy.' : 'Couldn\'t save the new account.') };
   }
   buildMenu();
   const w = createDiscord(a, { show: true, url: discordUrl(a, mode === 'create' ? '/register' : '/login') });
@@ -1716,7 +1734,7 @@ app.whenReady().then(async () => {
   }
   createDashboard(); opened = true;
   if (accountsLost && !HIDDEN) dialog.showMessageBox(dash, { type: 'warning', message: "Earshot couldn't read its list of accounts",
-    detail: `It started with your main account only, and keeps that account offline until you set its proxy again (or choose no proxy) in Settings > Accounts. The unreadable list is saved as ${accountsFile()}.damaged.` }).catch(() => {});
+    detail: accountsHeld ? 'Another program was using the file. Earshot started with your main account only and keeps it offline. Quit Earshot and open it again to get your accounts back.' : `It started with your main account only, and keeps that account offline until you set its proxy again (or choose no proxy) in Settings > Accounts. The unreadable list is saved as ${accountsFile()}.damaged.` }).catch(() => {});
   createDiscord(mainAccount(), { show: appSettings().showCallWindowOnStart });
   // Listener accounts load when you use them; the test harness loads every account.
   if (TEST) for (const a of accounts) if (a.role !== 'main') createDiscord(a);
