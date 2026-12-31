@@ -1063,6 +1063,10 @@ body.compact .lcol { overflow-x: hidden; overflow-y: auto; overscroll-behavior: 
 .pers .pnm { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* the status button's popover */
 #pop.st { width: 330px; }
+@media (max-width: 640px) {      /* beside the bar on the left, not under it; and the banner's text on a line of its own */
+  #pop.st, #pop.wide { max-width: calc(100vw - var(--rail) - 24px); }
+  .banner { flex-wrap: wrap; } .banner > span:first-child { flex: 1; } .banner .notes { order: 1; flex: 1 0 100%; white-space: normal; }
+}
 .pop .st-h { margin: 14px 0 6px; font-size: 12px; font-weight: 650; color: var(--text-muted); }
 .pop .st-calls { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
 .pop .st-calls li { overflow-wrap: anywhere; }
