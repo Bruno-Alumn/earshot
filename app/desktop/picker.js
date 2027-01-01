@@ -5,14 +5,14 @@ let chosen = null;
 
 function card(src) {
   const b = document.createElement('button');
-  b.className = 'src';
+  b.className = 'src'; b.setAttribute('aria-pressed', 'false');
   const th = document.createElement('div'); th.className = 'th';
   if (src.thumb) { const img = document.createElement('img'); img.src = src.thumb; img.alt = ''; th.appendChild(img); }
   else th.textContent = src.placeholder || '';
   const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = src.name;
   if (src.note) { const sm = document.createElement('small'); sm.textContent = src.note; nm.appendChild(sm); }
   b.append(th, nm);
-  b.onclick = () => { document.querySelectorAll('.src').forEach((x) => x.classList.remove('on')); b.classList.add('on'); chosen = src.id; go.disabled = false; };
+  b.onclick = () => { document.querySelectorAll('.src').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); }); chosen = src.id; go.disabled = false; };
   b.ondblclick = () => window.picker.choose(src.id);
   return b;
 }
@@ -35,4 +35,10 @@ window.picker.sources().then((s) => {
 });
 go.onclick = () => chosen && window.picker.choose(chosen);
 document.getElementById('cancel').onclick = () => window.picker.choose(null);
-addEventListener('keydown', (e) => { if (e.key === 'Escape') window.picker.choose(null); if (e.key === 'Enter' && chosen) window.picker.choose(chosen); });
+// Enter shares what is chosen. On any other button (Cancel, another picture) it only presses that one,
+// so nothing is shared that isn't marked as chosen. (Held down since Discord's own window: not meant for this one.)
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') window.picker.choose(null);
+  const at = e.target.closest?.('button');
+  if (e.key === 'Enter' && !e.repeat && chosen && (!at || at.classList.contains('on'))) { e.preventDefault(); window.picker.choose(chosen); }
+});

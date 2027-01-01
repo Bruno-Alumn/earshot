@@ -1,0 +1,59 @@
+// The window that asks what to share in Discord: what gets shared is always the picture marked as
+// chosen, and only when asked to. The real page with made-up sources, in a hidden browser.
+//   node test/picker-test.js        (PICKER=<folder> tests another copy of picker.html and picker.js)
+const path = require('path');
+const { pathToFileURL } = require('url');
+const { chromium } = require('playwright');
+const PAGE = pathToFileURL(path.join(path.resolve(process.env.PICKER || path.join(__dirname, '..', 'app', 'desktop')), 'picker.html')).href;
+let failed = 0;
+const ok = (name, cond, extra) => { console.log((cond ? '  ok   ' : '  FAIL ') + name + (cond || extra === undefined ? '' : ' ' + JSON.stringify(extra))); if (!cond) failed++; };
+const SOURCES = { app: [{ id: 'app:share', name: 'Earshot (compact view)', placeholder: 'Earshot' }, { id: 'app:dash', name: 'Earshot dashboard', placeholder: 'Earshot' }],
+  screens: [{ id: 'screen:1', name: 'Entire screen' }], windows: [{ id: 'window:7', name: 'Notes' }], note: '' };
+const NONE = { app: [], screens: [], windows: [], note: 'No windows to share.' };
+
+(async () => {
+  const browser = await chromium.launch({ args: require('./quiet') });
+  // what was shared (null: cancelled) after `does` ran, and the picture marked as chosen
+  async function open(does, sources = SOURCES) {
+    const p = await browser.newPage();
+    await p.addInitScript((s) => { window.got = []; window.picker = { sources: async () => s, choose: (id) => window.got.push(id) }; }, sources);
+    await p.goto(PAGE); await p.waitForFunction(() => !document.querySelector('#list').textContent.includes('Loading'));
+    await does(p, (id) => p.locator('.src', { hasText: id }));
+    const r = await p.evaluate(() => { const names = (q) => [...document.querySelectorAll(q)].map((x) => x.querySelector('.nm').textContent); return { got: window.got, on: names('.src.on'), pressed: names('.src[aria-pressed="true"]'), off: document.querySelector('#go').disabled }; });
+    await p.close(); return r;
+  }
+  const key = (k) => (p) => p.keyboard.press(k);
+  const is = (r, got, on) => JSON.stringify(r.got) === JSON.stringify(got) && r.on.join() === on;
+  const FIRST = 'Earshot (compact view)';
+
+  let r = await open(async () => {});
+  ok('the first one is chosen to begin with, and nothing is shared yet', is(r, [], FIRST) && !r.off, r);
+  ok('and a screen reader hears which one that is', r.pressed.join() === FIRST, r);
+  r = await open(key('Enter')); ok('Enter shares it, once', is(r, ['app:share'], FIRST), r);
+  r = await open(key('Escape')); ok('Escape shares nothing', is(r, [null], FIRST), r);
+
+  r = await open(async (p) => { await p.locator('#cancel').focus(); await p.keyboard.press('Enter'); });
+  ok('Enter on Cancel cancels: nothing is shared', is(r, [null], FIRST), r);
+  r = await open(async (p, src) => { await src('Notes').focus(); await p.keyboard.press('Enter'); });
+  ok('Enter on another picture chooses it and shares nothing yet', is(r, [], 'Notes') && r.pressed.join() === 'Notes', r);
+  r = await open(async (p, src) => { await src('Notes').focus(); await p.keyboard.press('Enter'); await p.keyboard.press('Enter'); });
+  ok('and once more shares that one', is(r, ['window:7'], 'Notes'), r);
+  r = await open(async (p, src) => { await src('Entire screen').focus(); await p.keyboard.press('Space'); await p.keyboard.press('Enter'); });
+  ok('the same with the space bar first', is(r, ['screen:1'], 'Entire screen'), r);
+  r = await open(async (p) => { await p.locator('#go').focus(); await p.keyboard.press('Enter'); });
+  ok('Enter on Share shares once', is(r, ['app:share'], FIRST), r);
+
+  r = await open(async (p) => {
+    const c = await p.context().newCDPSession(p), held = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', autoRepeat: true };
+    for (let i = 0; i < 3; i++) await c.send('Input.dispatchKeyEvent', { type: 'keyDown', ...held });
+  });
+  ok('Enter still held down from Discord\'s own window shares nothing', is(r, [], FIRST), r);
+
+  r = await open(async (p, src) => { await src('Notes').click(); await p.locator('#go').click(); });
+  ok('a click and Share', is(r, ['window:7'], 'Notes'), r);
+  r = await open((p, src) => src('dashboard').dblclick()); ok('a double click shares it', is(r, ['app:dash'], 'Earshot dashboard'), r);
+  r = await open(key('Enter'), NONE); ok('nothing to share: Enter does nothing and Share is off', is(r, [], '') && r.off, r);
+
+  await browser.close();
+  console.log(failed ? `\n${failed} FAILED` : '\nPASS'); process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
