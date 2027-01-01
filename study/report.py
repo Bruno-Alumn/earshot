@@ -189,6 +189,12 @@ def habits_summary(habits: dict) -> dict:
 
 
 # -------------------------------------------------------------------- writers
+def _name_cell(name: str) -> str:
+    """A display name for the table. Excel would run one that starts like a formula, so it
+    gets an apostrophe in front (as in the app's own CSV export)."""
+    return "'" + name if name[:1] in ("=", "+", "-", "@", "\t", "\r") else name
+
+
 def _people_csv(people_features: dict, scores: dict, cis: dict,
                 habits: dict, names: dict, labelled_share: dict) -> str:
     roles = (habits or {}).get("roles") or {}
@@ -221,7 +227,7 @@ def _people_csv(people_features: dict, scores: dict, cis: dict,
                     and _num(lo_hi[1]) - _num(lo_hi[0]) > WIDE_CI:
                 flags.append("wide_ci")
                 break
-        row = [u, names.get(u, ""),
+        row = [u, _name_cell(str(names.get(u) or "")),
                _fmt(feats.get("words"), 0), _fmt(feats.get("lines"), 0), _fmt(feats.get("calls"), 0),
                _fmt(_num(feats.get("talk_s")) / 60, 1), roles.get(u, ""), degree.get(u, "")]
         for t in TRAITS:

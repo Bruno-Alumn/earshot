@@ -463,6 +463,14 @@ def main() -> int:
         return users <= expected and len(users) >= 5, f"{len(users)} people"
 
     # -- checks added with the review fixes --------------------------------------
+    @check("people.csv: a name that starts like a formula isn't one")
+    def _():
+        import io
+        feats = {"1": {"words": 9}, "2": {"words": 5}}
+        text = mod("report")._people_csv(feats, {}, {}, {}, {"1": '=HYPERLINK("http://x.example","a")', "2": "Bo-Ann"}, {})
+        got = [r["name"] for r in csv.DictReader(io.StringIO(text))]
+        return got == ['\'=HYPERLINK("http://x.example","a")', "Bo-Ann"], str(got)
+
     @check("split-half keeps every call whole (all its speakers in the same half)")
     def _():
         traits = mod("traits")
