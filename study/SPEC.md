@@ -28,7 +28,8 @@ server\.venv\Scripts\python.exe -m study <command> [options] # Windows
 "text": "...", "ch": "<channel id>", "chName": "...", "guild": "<server id>",
 "guildName": "..."}`. `ch`/`guild` may be missing on old lines (skip those
 lines: they can't be attributed to a server). `user` may be empty on very old
-lines (skip). Lines are sorted by `t` after loading (files are append-order).
+lines (skip). `"bg": true` marks a voice in the background (a video, someone in
+their room): not that person's words (skip). Lines are sorted by `t` after loading (files are append-order).
 
 ## Package layout (each module owned by one author; keep to these interfaces)
 
@@ -45,7 +46,7 @@ class Line:
 def load_lines(transcripts_dir: Path, guild: str, since: str | None = None, until: str | None = None,
                exclude: set[str] = frozenset(), stats: dict | None = None) -> list[Line]
     # only lines with line.guild == guild; dates are 'YYYY-MM-DD' inclusive (by file name);
-    # drops excluded users FIRST; drops lines whose text has < 2 words or is in HALLUCINATIONS
+    # drops excluded users FIRST; drops background voices ("bg") and lines whose text has < 2 words or is in HALLUCINATIONS
     # (import HALLUCINATIONS from nowhere: define a local copy {"thank you.", "thanks for watching.", "you", "bye.", ""});
     # sorts by t; sets idx and key. stats (optional) gets {"excluded_lines": {id: lines dropped}}.
 def load_exclude(path: Path | None) -> set[str]   # one user id per line, '#' comments allowed; missing file -> empty set

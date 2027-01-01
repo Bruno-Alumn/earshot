@@ -100,8 +100,9 @@ def load_lines(transcripts_dir: Path, guild: str, since: str | None = None, unti
 
     Order of filters matters: excluded users are removed first, before any
     other check, so their text is never even inspected further. Then lines
-    from other servers, lines without a user or server, too-short lines
-    (< 2 words) and known Whisper hallucinations are dropped.
+    from other servers, lines without a user or server, background voices
+    ("bg"), too-short lines (< 2 words) and known Whisper hallucinations are
+    dropped.
 
     stats: optional dict; if given, stats["excluded_lines"] is filled with
     excluded id -> number of raw lines of THIS server (in the date range) that
@@ -125,7 +126,11 @@ def load_lines(transcripts_dir: Path, guild: str, since: str | None = None, unti
                 continue
             if str(rec.get("guild")) != guild:
                 continue
-            # 3. Content filters.
+            # 3. Someone else's voice through their microphone (a video, another person
+            #    in the room), as the app marked it: not their words.
+            if rec.get("bg"):
+                continue
+            # 4. Content filters.
             text = str(rec.get("text") or "").strip()
             if text.lower() in HALLUCINATIONS or len(text.split()) < 2:
                 continue

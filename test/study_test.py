@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -123,7 +124,7 @@ EXCLUDED_MARKER = "zarquonblue"
 def make_transcripts(tdir: Path) -> list[dict]:
     """Write three days of transcripts, two calls a day, plus lines that must be
     skipped (other server, missing guild, empty user, hallucinations, one-word
-    lines). Returns all raw rows of the target server (including the excluded
+    lines, a voice in the background). Returns all raw rows of the target server (including the excluded
     person) for leak checks."""
     rng = random.Random(1234)
     pool = list(PEOPLE.values()) + [EXCLUDED]
@@ -172,6 +173,10 @@ def make_transcripts(tdir: Path) -> list[dict]:
                      "guild": GUILD, "guildName": GUILD_NAME})
         # Files are append-order, not necessarily sorted: shuffle a little.
         rng.shuffle(rows)
+        # A voice in the background of someone's microphone: not their words.
+        rows.append({"t": t0 + 4, "end": t0 + 900, "user": PEOPLE["quiet"][0], "speaker": "Caddoc Ferrisdale",
+                     "text": "a video playing in the room behind them", "bg": True, "ch": CH, "chName": CH_NAME,
+                     "guild": GUILD, "guildName": GUILD_NAME})
         with open(tdir / f"{date}.jsonl", "w", encoding="utf-8") as f:
             for r in rows:
                 f.write(json.dumps(r) + "\n")
@@ -332,6 +337,8 @@ def main() -> int:
             problems.append("foreign or unattributed lines loaded")
         if any(ln.text.strip().lower() in ("thank you.", "yes") for ln in lines):
             problems.append("hallucination / one-word lines loaded")
+        if any("video playing" in ln.text for ln in lines):
+            problems.append("a background voice loaded as the person's own words")
         if [ln.t for ln in lines] != sorted(ln.t for ln in lines):
             problems.append("not sorted by t")
         if users != {p[0] for p in PEOPLE.values()}:
@@ -621,7 +628,9 @@ def main() -> int:
         return not problems, "; ".join(problems)
 
     failed = [n for n, ok, _ in RESULTS if not ok]
-    print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed; output kept in {tmp}")
+    print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed" + (f"; output kept in {tmp}" if failed else ""))
+    if not failed:
+        shutil.rmtree(tmp, ignore_errors=True)
     return 1 if failed else 0
 
 
