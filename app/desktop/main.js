@@ -1195,6 +1195,7 @@ function askNewAccount(mode) {
   } else addAccount(mode);          // no dashboard yet: open it without a proxy, as before
 }
 async function addAccount(mode = 'signin', proxy = null, creds = null) {
+  if (quitting) return { error: 'Earshot is quitting.' };
   const id = 'acct-' + Date.now().toString(36);
   const a = { id, role: accounts.some((x) => x.role === 'main') ? 'listener' : 'main', partition: 'persist:discord-' + id, muted: true };
   if (proxy && typeof proxy === 'object') {
@@ -1212,7 +1213,7 @@ async function addAccount(mode = 'signin', proxy = null, creds = null) {
       if (!r.ok) { await session.fromPartition(a.partition).setProxy({ mode: 'system' }).catch(() => {}); proxyApplied.delete(a.partition); return { error: r.error }; }
     }
   }
-  if (quitting) return { error: 'Earshot is quitting.' };      // (meanwhile: it isn't added, and no window opens for it)
+  if (quitting) { useRelay(id, null); return { error: 'Earshot is quitting.' }; }      // (meanwhile: it isn't added, and no window opens for it)
   const c = cleanCreds(creds); if (c) a.creds = c;
   accounts.push(a);
   if (!saveAccounts() && (a.proxy || accountsHeld)) {    // it would come back after a restart without its proxy, or not at all
@@ -1616,7 +1617,7 @@ async function finishUpdate() {
   // Finished after the app had quit: the Mac app carries the version it was built for, Windows only gets a new Electron.
   const done = () => { try { return left.rebuild ? app.getVersion() === fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim() : left.app && process.versions.electron === require('./package.json').devDependencies.electron; } catch { return false; } };
   if (!left.deps && !left.untouched && done()) { noteUpdate({}); return false; }
-  if (askingUpdate) return false;
+  if (askingUpdate || quitting) return false;
   askingUpdate = true;
   const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Finish the update', 'Later'], defaultId: 0, cancelId: 1,
     message: "The last update didn't finish", detail: 'Some of its parts still have to be installed. Until then Earshot may not work properly.' })
@@ -1699,7 +1700,7 @@ function buildMenu() {
   const t = [];
   if (IS_MAC) t.push({ label: 'Earshot', submenu: [
     { role: 'about' }, { type: 'separator' },
-    { label: 'Settings…', accelerator: 'Cmd+,', click: () => { showMain(); dash?.webContents.executeJavaScript('window.dialogOpen?.() || window.openSettings?.()').catch(() => {}); } },
+    { label: 'Settings…', accelerator: 'Cmd+,', click: openSettings },
     { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' },
     { label: 'Quit Earshot (stops transcribing)', accelerator: 'Cmd+Q', click: quit },
   ] });
@@ -1708,7 +1709,7 @@ function buildMenu() {
     ...accounts.filter((a) => a.role === 'listener').map((a) => ({ label: `Show ${nameOf(a)} (listener)`, click: () => showDiscord(a.id) })),
     { label: 'Show Dashboard', accelerator: 'CmdOrCtrl+1', click: openAgain },
     { type: 'separator' },
-    { label: 'Transcribe a Channel…', accelerator: 'CmdOrCtrl+Shift+T', click: () => { showMain(); dash?.webContents.executeJavaScript('window.openTranscribe?.()').catch(() => {}); } },
+    { label: 'Transcribe a Channel…', accelerator: 'CmdOrCtrl+Shift+T', click: inDash('window.openTranscribe?.()') },
     { label: 'Add Account…', click: () => askNewAccount('signin') },
     { label: 'Create a New Discord Account…', click: () => askNewAccount('create') },
     { label: 'Open Shared View (for screen sharing)', click: () => openShareView() },
@@ -1739,10 +1740,13 @@ function buildMenu() {
   ] });
   t.push({ role: 'editMenu' });
   t.push({ label: 'Window', submenu: [{ role: 'minimize' }, { label: 'Close Window (keeps transcribing)', accelerator: 'CmdOrCtrl+W', role: 'close' },
-    ...(IS_WIN ? [{ type: 'separator' }, { label: 'Settings…', accelerator: 'Ctrl+,', click: () => { showMain(); dash?.webContents.executeJavaScript('window.dialogOpen?.() || window.openSettings?.()').catch(() => {}); } },
+    ...(IS_WIN ? [{ type: 'separator' }, { label: 'Settings…', accelerator: 'Ctrl+,', click: openSettings },
       { label: 'Quit (stops transcribing)', click: quit }] : [])] });
   Menu.setApplicationMenu(Menu.buildFromTemplate(t));
 }
+// (nothing while Earshot quits: its page is closing, or gone)
+const inDash = (code) => () => { showMain(); if (!quitting && dash && !dash.isDestroyed()) dash.webContents.executeJavaScript(code).catch(() => {}); };
+const openSettings = inDash('window.dialogOpen?.() || window.openSettings?.()');
 
 function updateTray() {
   if (!tray) return;
@@ -1758,7 +1762,7 @@ function updateTray() {
     { label: 'Restart server', click: restartServer },
     { label: server ? 'Stop server' : 'Start server', click: () => (server ? stopServer() : startServer()) },
     { label: 'Open transcripts folder', click: () => shell.openPath(path.join(ROOT, 'transcripts')) },
-    { label: 'Settings…', click: () => { showMain(); dash?.webContents.executeJavaScript('window.dialogOpen?.() || window.openSettings?.()').catch(() => {}); } },
+    { label: 'Settings…', click: openSettings },
     { type: 'separator' },
     { label: 'Quit (stops transcribing)', click: quit },
   ]));
@@ -1868,7 +1872,8 @@ app.whenReady().then(async () => {
   startSync();
   loadChannelFlags();
   loadAutoStops();
-  for (const a of accounts) await applyProxy(a);    // before any Discord window loads
+  for (const a of accounts) { if (quitting) return; await applyProxy(a); }    // before any Discord window loads
+  if (quitting) return;                                    // (you quit meanwhile: no window, question or server any more)
   proxiesReady = true;
   buildMenu();
   powerSaveBlocker.start('prevent-app-suspension');        // keep transcribing at full speed in the background

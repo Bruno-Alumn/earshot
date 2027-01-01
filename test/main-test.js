@@ -300,7 +300,7 @@ async function openedAgain() {
 // The menus and the Windows tray, built and clicked as they are, before and while Earshot quits.
 async function menusWhileQuitting() {
   const did = [], menus = {}, made = [], settled = () => did.splice(0).join();
-  class Win extends EventEmitter { constructor(name) { super(); this.name = typeof name === 'string' ? name : 'new'; made.push(this); this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send: (_c, x) => did.push(x), isLoading: () => false, getURL: () => 'http://127.0.0.1:1/', executeJavaScript: async () => {} }); }
+  class Win extends EventEmitter { constructor(name) { super(); this.name = typeof name === 'string' ? name : 'new'; made.push(this); this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send: (_c, x) => did.push(x), isLoading: () => false, getURL: () => 'http://127.0.0.1:1/', executeJavaScript: (j) => { if (this.dead) throw new TypeError('Object has been destroyed'); did.push(/openSettings/.test(j) ? 'settings' : /openTranscribe/.test(j) ? 'channels' : 'js'); return Promise.resolve(); } }); }
     isDestroyed() { return !!this.dead; } destroy() { this.dead = true; } show() { did.push('show ' + this.name); } showInactive() { did.push('show ' + this.name); } focus() {} hide() {} async loadURL() {} async loadFile() {} }
   const main = { id: 'm', role: 'main' }, disc = new Win('discord'), dash = new Win('dash'), tray = { on: (n, f) => { menus[n] = f; }, setToolTip() {}, setContextMenu: (m) => { menus.tray = m; } };
   const c = { BrowserWindow: Win, IS_MAC: false, IS_WIN: true, TEST: false, process: { env: {} }, quitting: false, opened: true, dash, tray: null, server: {}, paused: false, accounts: [main], BASE: 'http://127.0.0.1:1/', path, __dirname: '/x', ROOT: '/r', ICON_PNG: 'i.png', fs: { existsSync: () => true }, shell: {}, rt: new Map(), setTimeout, encodeURIComponent,
@@ -311,18 +311,42 @@ async function menusWhileQuitting() {
   const item = (m, label) => m.flatMap((x) => x.submenu || [x]).find((x) => x.label === label).click({}), tried = (f) => { f(); return settled(); }, again = () => { vm.runInContext('reopening = false', c); };
   const run = [tried(() => menus.click()), tried(() => item(menus.tray, 'Open Earshot')), tried(() => item(menus.app, 'Show Dashboard')), tried(() => item(menus.app, 'Show Discord')), tried(() => item(menus.tray, 'Open Discord'))];
   ok('the tray icon and both menus bring up their window', run.join() === 'show dash,show dash,show dash,show discord,show discord', run);
+  const pages = [tried(() => item(menus.tray, 'Settings…')), tried(() => item(menus.app, 'Settings…')), tried(() => item(menus.app, 'Transcribe a Channel…'))];
+  ok('Settings and Transcribe a Channel open in the dashboard', pages.join() === 'show dash,settings,show dash,settings,show dash,channels', pages);
   // windows that were opened just before, and finish loading only now
   c.make(); const late = made.at(-1); c.pick(main); const picker = made.at(-1); c.share(); const share = made.at(-1); const before = made.length; c.dash = dash;
   c.quitting = true; late.emit('ready-to-show'); picker.emit('ready-to-show'); share.webContents.emit('did-finish-load'); const popped = settled(); ok('a window that finishes loading while Earshot quits doesn\'t pop up again', !popped, popped); vm.runInContext('picker = null; shareWins.clear()', c);
   for (const [name, f] of [['a click on the tray icon', () => menus.click()], ['Open Earshot in its menu', () => item(menus.tray, 'Open Earshot')], ['Show Dashboard', () => item(menus.app, 'Show Dashboard')]]) { again(); f(); f(); const d = settled(); ok(`${name} while Earshot quits: it starts again afterwards, once`, d === 'relaunch', d); }
   for (const l of ['Show Discord', 'Add Account…', 'Create a New Discord Account…', 'Open Shared View (for screen sharing)']) item(menus.app, l); item(menus.tray, 'Open Discord'); c.disc = null; item(menus.tray, 'Open Discord');
   const nothing = [await Promise.race([c.pick(main), sleep(50)]), await Promise.race([c.share(), sleep(50)])], d = settled(); ok('nothing else opens a window then, which would hold up quitting', !d && made.length === before && nothing.every((x) => x === null), [d, made.length - before, nothing]);
+  for (const gone of [false, true]) { dash.dead = gone; item(menus.tray, 'Settings…'); item(menus.app, 'Settings…'); item(menus.app, 'Transcribe a Channel…'); }
+  dash.dead = false; const left = settled(); ok('Settings and Transcribe a Channel do nothing then, also once the dashboard is gone', !left, left);
   c.quitting = false; c.make(); made.at(-1).emit('ready-to-show'); ok('and otherwise a new window comes up once it has loaded', settled() === 'show new');
   const shows = src.split('\n').filter((l) => /\.show(Inactive)?\(\)/.test(l) && !/^function showMain|^  notice\.show/.test(l)); ok('no window is shown past that check', !shows.length, shows);
   // an account whose proxy is still being set when you quit
-  let set; const a = { quitting: false, Date, accounts: [main], String, parseProxy: () => ({ ok: true }), applyProxy: () => new Promise((r) => { set = r; }), saveAccounts: () => did.push('saved'), createDiscord: () => did.push('window'), mainAccount: () => main };
+  let set; const a = { quitting: false, Date, accounts: [main], String, parseProxy: () => ({ ok: true }), applyProxy: () => new Promise((r) => { set = r; }), saveAccounts: () => did.push('saved'), createDiscord: () => did.push('window'), mainAccount: () => main, useRelay: (id, r) => did.push(r === null && /^acct-/.test(id) ? 'relay closed' : 'relay?') };
   vm.createContext(a); vm.runInContext(cut('async function addAccount', '  const c = cleanCreds') + '}\nthis.add = addAccount;', a); const adding = a.add('signin', { value: 'h:1' }); await settle(); a.quitting = true; set({ ok: true }); const res = await adding;
-  ok('an account being added when you quit isn\'t added half', /quitting/.test(res?.error) && a.accounts.length === 1 && !did.length, [res, did]);
+  const after = settled(); ok('an account being added when you quit isn\'t added half, and its proxy connection is closed', /quitting/.test(res?.error) && a.accounts.length === 1 && after === 'relay closed', [res, after]);
+  set = null; const no = await Promise.race([a.add('signin', { value: 'h:1' }), sleep(50)]); ok('one added after that isn\'t even started', /quitting/.test(no?.error) && !set && !did.length, [no, did]);
+  const tc = { quitting: true, accounts: [main], accountSummary: () => ({}), R: () => { did.push('planned'); return {}; }, noteKick() {}, discordUrl: () => '', winOf: () => disc, createDiscord: () => did.push('window'), showJoinHint() {}, showDiscord: () => did.push('window'), reveal: () => did.push('window'), broadcast() {}, nameOf: () => 'L', Date, setTimeout };
+  main.directory = [{ id: 'g' }]; vm.createContext(tc); vm.runInContext(cut('function transcribeChannel', 'const JOIN_CSS') + '\nthis.go = transcribeChannel;', tc);
+  const t1 = tc.go('g', 'c'), none = settled(); tc.quitting = false; const t2 = tc.go('g', 'c'); ok('Transcribe a Channel opens nothing while Earshot quits, and otherwise its window', /quitting/.test(t1.error) && !none && t2.account === 'm' && settled() === 'planned,window', [t1, none, t2]);
+}
+// You quit while Earshot is still starting: no window, question or server comes after that.
+async function quitWhileStarting() {
+  const start = async (when) => {
+    const did = []; let free = [], ready; const note = (n) => () => did.push(n), two = [{ id: 'm', role: 'main' }, { id: 'l', role: 'listener' }];
+    const c = { app: { whenReady: () => ({ then: (f) => { ready = f(); } }) }, session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } }, powerMonitor: { on() {} }, afterSleep() {}, powerSaveBlocker: { start() {} }, loadAccounts: () => two, accounts: [], saveAccounts() {}, startSync() {}, loadChannelFlags() {}, loadAutoStops() {},
+      applyProxy: (a) => { did.push('proxy ' + a.id); return new Promise((r) => free.push(r)); }, proxiesReady: false, opened: false, quitting: false, IS_WIN: false, TEST: false, HIDDEN: false, accountsLost: true, accountsHeld: false, accountsFile: () => 'f', dash: {}, dialog: { showMessageBox: async () => { did.push('question'); return { response: 1 }; } }, appSettings: () => ({}), mainAccount: () => two[0], winOf: () => null, connect() {}, console,
+      buildMenu: note('menu'), createDashboard: note('dashboard'), createDiscord: note('discord'), startServer: async () => did.push('server'), updateLeft: () => ({ deps: true }), fs: {}, path: {}, updating: false };
+    vm.createContext(c); vm.runInContext(cut('let askingUpdate = false;', '// Windows: the new Electron') + src.slice(src.indexOf('app.whenReady().then(')) + '\nthis.finish = finishUpdate;', c);
+    for (let i = 0; i < 2; i++) { await settle(); if (when === i) c.quitting = true; free.splice(0).forEach((f) => f()); }
+    await ready; await settle(); return { did, c };
+  };
+  const first = await start(0), second = await start(1), not = await start(-1);
+  ok('quitting while the first or last proxy is set: nothing comes after it', first.did.join() === 'proxy m' && second.did.join() === 'proxy m,proxy l', [first.did, second.did]);
+  ok('otherwise it starts as usual', not.did.join() === 'proxy m,proxy l,menu,dashboard,question,discord,server,question', not.did);
+  first.did.length = 0; const fin = await first.c.finish(); ok('an unfinished update isn\'t asked about while Earshot quits', fin === false && !first.did.length, [fin, first.did]);
 }
 async function closing() {
   const did = [], c = { BrowserWindow: { getAllWindows: () => [] }, quitting: false, setTimeout() {}, console, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
@@ -775,7 +799,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();
