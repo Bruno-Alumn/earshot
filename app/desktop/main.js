@@ -726,6 +726,10 @@ ipcMain.handle('ct:channel-flags', (e) => (fromDash(e) ? channelFlags : null));
 ipcMain.handle('ct:set-channel-flag', (e, id, key, on) => (fromDash(e) ? setChannelFlag(String(id), String(key), !!on) : null));
 
 function setPaused(on) { paused = on; broadcast(); buildMenu(); }
+// Nothing is transcribed "until you resume", and a restart for an update isn't you resuming: it is noted for
+// the next start. (Opened again after you quit it, Earshot transcribes.)
+const keepPause = (on) => { settingsWaiting = { ...settingsWaiting, stayPaused: on }; saveSettings(); };
+function stillPaused() { if (loadSettings().stayPaused) { paused = true; keepPause(false); } }
 
 // ----------------------------------------------------------------- windows
 const SPLASH = ({ text, spin, error, offerStart, offerLog, offerUpdate }) => `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><style>
@@ -1690,6 +1694,7 @@ async function installUpdate(todo) {
     app.relaunch();
   }
   try { noteKicksNow(); } catch {}      // (no checks ran while the server was stopped)
+  if (paused) keepPause(true);
   saveAgain();
   quitting = true;
   app.exit(0);
@@ -1872,6 +1877,7 @@ app.whenReady().then(async () => {
   startSync();
   loadChannelFlags();
   loadAutoStops();
+  stillPaused();
   for (const a of accounts) { if (quitting) return; await applyProxy(a); }    // before any Discord window loads
   if (quitting) return;                                    // (you quit meanwhile: no window, question or server any more)
   proxiesReady = true;

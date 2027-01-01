@@ -157,9 +157,11 @@ function windowsUpdate() {
   fs.rmSync(root, { recursive: true, force: true });
 }
 async function updating() {
-  const noted = [], did = [], c = { updating: false, mayQuit: async () => true, asking: false, stayed: 0, agreed: false, quitAsked: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = { ...d }; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
+  const noted = [], did = [], c = { updating: false, mayQuit: async () => true, asking: false, stayed: 0, agreed: false, quitAsked: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = { ...d }; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, paused: false, keepPause: (on) => did.push('paused ' + on), saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
   vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.retry = retryUpdate; this.state = () => updating;', c);
   await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
+  const going = did.join(); c.updating = c.quitting = false; c.paused = true; did.length = 0; await c.go({}); c.paused = false;
+  ok('transcribing is paused: that is noted before it restarts', !/paused/.test(going) && /paused true,saved,exit$/.test(did.join()), [going, did]);
   // no internet: the server's new parts can't be downloaded
   c.updating = c.quitting = false; did.length = 0; c.run = async () => 1; await c.go({ deps: true });
   ok('parts that can\'t be downloaded: it says so and doesn\'t restart', !did.includes('relaunch') && !did.includes('exit') && /internet/.test(c.said?.[0]) && c.said[1].offerStart && c.left?.deps, [did, c.said, c.left]);
@@ -229,6 +231,21 @@ async function updating() {
   ok('so does a failed rebuild', !did.includes('exit') && c.state() === false && /rebuild failed/.test(c.said?.[0]) && c.said[1].offerStart, [did, c.said]);
   did.splice(0, 9, ...threw[1]); c.said = threw[2];
   ok('an update that fails says so, and Start works again', !did.includes('exit') && c.state() === false && /didn't finish: disk full\. You can also start the server and go on without it\.$/.test(c.said?.[0]) && c.said[1].offerStart && c.said[1].offerUpdate, [did, c.said]);
+}
+// Paused means nothing is transcribed until you resume: an update that restarts the app doesn't resume it.
+async function pauseKept() {
+  let disk = null;
+  const start = (was) => {
+    const c = { path, app: { getPath: () => '/u' }, isObject: (x) => !!x, readJson: () => ({ data: disk && { ...disk } }), writeJson: (f, d) => { disk = { ...d }; return true; }, keepTrying: (_s, done) => done,
+      stopsUnread: false, rt: new Map(), saveAutoStops() {}, setTimeout() {}, broadcast() {}, buildMenu() {}, TEST: true, IS_WIN: false, paused: false };
+    vm.createContext(c); vm.runInContext(cut('const APP_DEFAULTS', '// An account is in a call while Auto waits') + cut('function setPaused', '// ----------------------------------------------------------------- windows')
+      + '\nthis.pause = setPaused; this.keep = keepPause; this.still = stillPaused; this.set = setAppSetting; this.shown = appSettings;', c);
+    c.still(); return c;
+  };
+  let c = start(); ok('a first start transcribes, and nothing is written for it', !c.paused && !disk, disk);
+  c.set('autoJoin', true); c.pause(true); c = start(); ok('paused, quit and opened again by you: it transcribes', !c.paused, disk);
+  c.pause(true); c.keep(true); c = start(); ok('paused when an update restarts it: it stays paused', c.paused && c.shown().autoJoin && !('stayPaused' in c.shown()), disk);
+  c = start(); ok('only over that one restart', !c.paused && c.shown().autoJoin, disk);
 }
 // Changes the disk refuses: the dashboard names them, and quitting asks first.
 async function unsavedQuit() {
@@ -336,7 +353,7 @@ async function menusWhileQuitting() {
 async function quitWhileStarting() {
   const start = async (when) => {
     const did = []; let free = [], ready; const note = (n) => () => did.push(n), two = [{ id: 'm', role: 'main' }, { id: 'l', role: 'listener' }];
-    const c = { app: { whenReady: () => ({ then: (f) => { ready = f(); } }) }, session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } }, powerMonitor: { on() {} }, afterSleep() {}, powerSaveBlocker: { start() {} }, loadAccounts: () => two, accounts: [], saveAccounts() {}, startSync() {}, loadChannelFlags() {}, loadAutoStops() {},
+    const c = { app: { whenReady: () => ({ then: (f) => { ready = f(); } }) }, session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } }, powerMonitor: { on() {} }, afterSleep() {}, powerSaveBlocker: { start() {} }, loadAccounts: () => two, accounts: [], saveAccounts() {}, startSync() {}, loadChannelFlags() {}, loadAutoStops() {}, stillPaused: () => { c.pauseAt = did.length; },
       applyProxy: (a) => { did.push('proxy ' + a.id); return new Promise((r) => free.push(r)); }, proxiesReady: false, opened: false, quitting: false, IS_WIN: false, TEST: false, HIDDEN: false, accountsLost: true, accountsHeld: false, accountsFile: () => 'f', dash: {}, dialog: { showMessageBox: async () => { did.push('question'); return { response: 1 }; } }, appSettings: () => ({}), mainAccount: () => two[0], winOf: () => null, connect() {}, console,
       buildMenu: note('menu'), createDashboard: note('dashboard'), createDiscord: note('discord'), startServer: async () => did.push('server'), updateLeft: () => ({ deps: true }), fs: {}, path: {}, updating: false };
     vm.createContext(c); vm.runInContext(cut('let askingUpdate = false;', '// Windows: the new Electron') + src.slice(src.indexOf('app.whenReady().then(')) + '\nthis.finish = finishUpdate;', c);
@@ -345,6 +362,7 @@ async function quitWhileStarting() {
   };
   const first = await start(0), second = await start(1), not = await start(-1);
   ok('quitting while the first or last proxy is set: nothing comes after it', first.did.join() === 'proxy m' && second.did.join() === 'proxy m,proxy l', [first.did, second.did]);
+  ok('whether it was paused is known before any window or menu', not.c.pauseAt === 0, not.c.pauseAt);
   ok('otherwise it starts as usual', not.did.join() === 'proxy m,proxy l,menu,dashboard,question,discord,server,question', not.did);
   first.did.length = 0; const fin = await first.c.finish(); ok('an unfinished update isn\'t asked about while Earshot quits', fin === false && !first.did.length, [fin, first.did]);
 }
@@ -799,7 +817,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();
