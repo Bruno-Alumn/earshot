@@ -124,8 +124,9 @@ const lines = (dir, d) => { try { return fs.readFileSync(path.join(dir, 'transcr
 
   // B was behind: it writes its own copy of speech A already sent; B keeps one
   fs.appendFileSync(path.join(A, 'transcripts', `${day1}.jsonl`), jl([{ id: 'a000000004', t: Date.now() - 60000, end: Date.now() - 58000, user: U3, speaker: 'Carol', text: 'the late copy test line', ...ch }]));
-  const today = new Date(); const dToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  fs.appendFileSync(path.join(A, 'transcripts', `${dToday}.jsonl`), jl([{ id: 'a000000005', t: Date.now() - 30000, end: Date.now() - 28000, user: U3, speaker: 'Carol', text: 'said just now on the call', ...ch }]));
+  // (in the file of the day it was said: right after midnight that is yesterday's)
+  const said = Date.now() - 30000, today = new Date(said); const dToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  fs.appendFileSync(path.join(A, 'transcripts', `${dToday}.jsonl`), jl([{ id: 'a000000005', t: said, end: said + 2000, user: U3, speaker: 'Carol', text: 'said just now on the call', ...ch }]));
   await yB.syncNow();
   ok(lines(B, dToday).some((x) => x.id === 'a000000005'), 'a line from just now arrives');
 

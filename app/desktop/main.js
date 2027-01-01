@@ -1551,6 +1551,14 @@ function openExternal(url) {
 let opened = false;                // startup has made the dashboard: opening Earshot again before that must not make another
 function showMain() { if (!opened || quitting) return; if (!dash || dash.isDestroyed()) createDashboard(); dash.show(); dash.focus(); }
 
+// Opened again while it is still quitting (the server saves its last lines): it starts anew once this copy is gone.
+let reopening = false;
+function openAgain() {
+  if (!quitting) return showMain();
+  if (reopening) return;                 // (each call would start one more)
+  reopening = true; app.relaunch();
+}
+
 // ----------------------------------------------------------------- update relaunch
 async function relaunchAfterUpdate({ rebuild = false, deps = false, app: appDeps = false }) {
   if (updating || quitting) return;
@@ -1782,6 +1790,8 @@ async function quit() {
   if (asking) { quitAsked = true; return; }
   if ((!agreed && !(await mayQuit())) || quitting) return;
   quitting = true;
+  // Out of sight at once: what is left to do needs no window. (A full-screen one would leave an empty space.)
+  for (const w of BrowserWindow.getAllWindows()) try { if (!w.isFullScreen()) w.hide(); } catch {}
   try { syncer?.stop(); } catch {}
   try { await stopServer({ quiet: true }); } catch (e) { console.log('quit: the server:', e && e.message); }
   try { noteKicksNow(); } catch {}      // (the calls go on until the windows close)
@@ -1792,8 +1802,8 @@ async function quit() {
 }
 
 // ----------------------------------------------------------------- lifecycle
-app.on('second-instance', showMain);
-app.on('activate', showMain);
+app.on('second-instance', openAgain);
+app.on('activate', openAgain);
 app.on('window-all-closed', () => {});                    // closing windows keeps transcribing
 app.on('before-quit', (e) => {
   if (mayGo) return;
@@ -1866,7 +1876,7 @@ app.whenReady().then(async () => {
   }
   if (IS_WIN && fs.existsSync(ICON_PNG)) {
     tray = new Tray(nativeImage.createFromPath(ICON_PNG).resize({ width: 16, height: 16 }));
-    tray.on('click', showMain);
+    tray.on('click', openAgain);
     tray.on('balloon-click', showMain);
     updateTray();
   }

@@ -216,7 +216,7 @@ async function updating() {
     ok('the server\'s parts are in and the rebuild failed: only the rebuild is tried again', l1.join() === 'stop,uv,build,rebuild,app' && l2.join() === 'stop,build,rebuild,app' && /^stop,build,open/.test(did.join()) && !left(), [l1, l2, did]);
     let throws = true; c.spawn = () => { if (throws) throw new Error('no'); did.push('open'); return { unref() {} }; }; c.app.relaunch = () => did.push('relaunch'); await go({ rebuild: true }, mac); const o1 = left(); did.length = 0; await c.retry();
     ok('the app is rebuilt but couldn\'t be opened: it isn\'t built again', !o1 && !/build/.test(did.join()) && did.includes('relaunch'), [o1, did]);
-    Object.assign(c, { IS_MAC: false, IS_WIN: true, app: { ...c.app, getPath: () => '/t' }, fs: { ...c.fs, writeFileSync() { if (throws) throw new Error('full'); } }, WIN_UPDATE: () => '' }); await go({ deps: true, app: true }, mac); const w1 = [did.join(), left()]; throws = false; did.length = 0; await c.retry();
+    Object.assign(c, { IS_MAC: false, IS_WIN: true, app: { ...c.app, getPath: () => '/t' }, fs: { ...c.fs, writeFileSync() { if (throws) throw new Error('full'); } } }); await go({ deps: true, app: true }, mac); const w1 = [did.join(), left()]; throws = false; did.length = 0; await c.retry();
     ok('Windows: the same', w1.join() === 'stop,uv,app' && /^stop,open/.test(did.join()), [w1, did]);
     Object.assign(c, { IS_WIN: false }); throws = true; c.app.relaunch = () => { if (throws) throw new Error('Really? \n'); did.push('relaunch'); }; await go({ deps: true }, mac); const r1 = [did.join(), left(), c.said[0]]; throws = false; did.length = 0; await c.retry();
     ok('all is in, only the restart failed: only that is tried again', r1[0] === 'stop,uv' && !r1[1] && /finish: Really\? You can also start the server and go on without it/.test(r1[2]) && /^stop,relaunch/.test(did.join()) && !left(), [r1, did]);
@@ -235,7 +235,7 @@ async function unsavedQuit() {
   // answers: a button, or 'wait' (nobody answers: the question ends as Electron does it, with cancelId, when its signal fires)
   const go = async (answers, { freeAt = 99, hidden = false, during = () => {}, held = false, then = 'go', stopping = null } = {}) => {
     const asked = [], did = [], on = {}; let full = true;
-    const c = { HIDDEN: hidden, quitting: false, updating: false, accountsHeld: held, setInterval() {}, setTimeout: (f, ms) => (ms >= 10000 ? (ms === 60000 ? quick(f, 1000) : 0) : setTimeout(f, 0)), clearTimeout, broadcast: () => did.push('told'), console: { log() {} }, AbortController,
+    const c = { HIDDEN: hidden, BrowserWindow: { getAllWindows: () => [] }, quitting: false, updating: false, accountsHeld: held, setInterval() {}, setTimeout: (f, ms) => (ms >= 10000 ? (ms === 60000 ? quick(f, 1000) : 0) : setTimeout(f, 0)), clearTimeout, broadcast: () => did.push('told'), console: { log() {} }, AbortController,
       noteKicksNow() {}, noServer: () => did.push('noServer'), syncer: null, stopServer: async () => { did.push('stop'); c.stopping?.(); }, installUpdate: async () => did.push('install'), splash() {}, showMain: () => did.push('shown'), dash: { isDestroyed: () => false, isMinimized: () => false },
       app: { quit: () => did.push('quit'), exit() {}, on: (n, f) => { on[n] = f; } },
       dialog: { showMessageBox: (w, o) => { asked.push({ parent: w === c.dash, quitting: c.quitting, ...o }); during(c, on, did); if (asked.length >= freeAt) full = false; const a = answers.shift();
@@ -272,7 +272,7 @@ async function unsavedQuit() {
 }
 // While it quits, nothing new appears in the window, and no server is started.
 async function closingWindow() {
-  const loads = [], sent = {}, c = { quitting: false, stoppedByUser: true, updating: false, startGen: 0, BASE: 'http://127.0.0.1:1/', BG: {}, encodeURIComponent, dash: { isDestroyed: () => false, loadURL: async (u) => { loads.push(decodeURIComponent(u)); } } };
+  const loads = [], c = { quitting: false, stoppedByUser: true, updating: false, startGen: 0, BASE: 'http://127.0.0.1:1/', BG: {}, encodeURIComponent, dash: { isDestroyed: () => false, loadURL: async (u) => { loads.push(decodeURIComponent(u)); } } };
   vm.createContext(c); vm.runInContext(cut('const SPLASH = ', 'function windowBg') + cut('const noServer = ', 'let starting = null') + cut('// The dashboard, or what there', '// Its page didn')
     + '\nlet server = null, stopping = null, launching = 0, starting = null; this.set = (s) => { server = s; stopping = s; }; this.open = openDashboard; this.show = showDashboard; this.splash = splash;', c);
   c.set({}); c.open(); ok('Reload Dashboard while the server stops: it says so', loads.length === 1 && /Stopping the server/.test(loads[0]), loads.length);
@@ -284,8 +284,21 @@ async function closingWindow() {
   vm.createContext(h); vm.runInContext(cut("ipcMain.on('ct:server'", "ipcMain.handle('ct:save'"), h); for (const a of ['start', 'log', 'try-update', 'build-log', 'constructor']) on['ct:server'](1, a); on['ct:server'](2, 'try-update');
   ok('and each does what it says, for the dashboard only', did.join() === 'start,log,again,/r/app-build.log', did);
 }
+// Quit, and opened again before it was gone: it comes back by itself, once.
+async function openedAgain() {
+  const on = {}, did = []; let free; const win = (name, full) => ({ isFullScreen: () => full, hide: () => did.push('hide ' + name) });
+  const c = { quitting: false, opened: true, IS_WIN: false, setTimeout() {}, console, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, saveAgain: () => did.push('saved'), noteKicksNow() {}, syncer: null, stopServer: () => { did.push('stop'); return new Promise((r) => { free = r; }); },
+    BrowserWindow: { getAllWindows: () => [win('a', false), { isFullScreen() { throw new Error('gone'); } }, win('b', true), win('c', false)] }, dash: { isDestroyed: () => false, show: () => did.push('show'), focus() {} },
+    app: { quit: () => did.push('quit'), exit() {}, relaunch: () => did.push('relaunch'), on: (n, f) => { on[n] = f; } } };
+  vm.createContext(c); vm.runInContext(cut('let opened = false;', '// ----------------------------------------------------------------- update relaunch').replace('let opened = false;', '') + cut('let mayGo = false', "app.on('web-contents-created'") + '\nthis.go = quit;', c);
+  on['second-instance'](); on.activate(); ok('opened again while it runs: its window comes up', did.join() === 'show,show', did); did.length = 0;
+  const q = c.go(); await settle(); ok('quitting: the windows go at once, before the server has stopped (not a full-screen one)', did.join() === 'hide a,hide c,stop', did);
+  on['second-instance'](); on.activate(); on['second-instance'](); ok('opened again meanwhile: it starts anew afterwards, once, and no window comes up', did.filter((x) => x === 'relaunch').length === 1 && !did.includes('show'), did);
+  free(); await q; ok('and it still saves and quits first', did.slice(-2).join() === 'saved,quit', did);
+  const c2 = { ...c }; did.length = 0; c2.quitting = false; vm.createContext(c2); vm.runInContext(cut('let mayGo = false', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c2); const q2 = c2.go(); await settle(); free(); await q2; ok('not opened again: it just quits', !did.includes('relaunch') && did.at(-1) === 'quit', did);
+}
 async function closing() {
-  const did = [], c = { quitting: false, setTimeout() {}, console, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
+  const did = [], c = { BrowserWindow: { getAllWindows: () => [] }, quitting: false, setTimeout() {}, console, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
   vm.createContext(c); vm.runInContext(cut('async function quit()', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c); await c.go();
   ok('quitting saves kicks before the server stops, and ones from while it did, and then what is still unsaved', did.join() === 'kicks,stop,kicks,saved,quit', did);
 }
@@ -514,7 +527,7 @@ async function restart() {
   ok('Stop pressed while Start clears a leftover server: none is started', n === before && !owner && !c.now(), [n - before, owner?.pid]);
   owner = Object.assign(new EventEmitter(), { pid: 98, exitCode: null }); const s2 = c.start(); await sleep(100 / SPEED); said.length = 0; c.open(); ok('Reload Dashboard while it does that: still starting', said.join() === 'Starting the transcription server…', said);
   await s2; c.stop(); await sleep(200 / SPEED); c.start(); await sleep(50 / SPEED); said.length = 0; c.open(); ok('and while Start waits for the old one to stop', said.join() === 'Starting the transcription server…', said);
-  { await c.stop(); await sleep(1500 / SPEED); const k = n; c.end(true); await c.start(); await c.again(); await sleep(1000 / SPEED); ok('Start or Restart pressed while Earshot quits: no server is started', n === k && !c.now(), [n, k]); c.end(false); }
+  { await c.stop(); await sleep(1500 / SPEED); c.retry = { deps: true }; c.end(true); await c.start(); const kept = c.retry; c.end(false); await c.start(); ok('Start drops the update that failed: its button is gone', !!kept && c.retry === null, [kept, c.retry]); await c.stop(); await sleep(1500 / SPEED); const k2 = n; c.end(true); await c.start(); await c.again(); await sleep(1000 / SPEED); ok('Start or Restart pressed while Earshot quits: no server is started', n === k2 && !c.now(), [n, k2]); c.end(false); }
   await c.stop(); await sleep(3000 / SPEED); said.length = 0; c.open(); ok('but not after Stop', /is stopped/.test(said.join()), said);
 }
 // The server crashes: started again by itself, unless you (or the app) decided otherwise meanwhile.
@@ -735,7 +748,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();
