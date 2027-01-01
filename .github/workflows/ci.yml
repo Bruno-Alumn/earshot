@@ -35,6 +35,12 @@ jobs:
         run: node test/socks-test.js
       - name: Sync merge rules test
         run: python3 test/sync_test.py
+      - name: Windows installer (it can be read; what it fetches is checked with the server's tests)
+        shell: pwsh
+        run: |
+          $wrong = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$wrong)
+          if ($wrong) { $wrong; exit 1 }
       - name: Python
         run: python3 -m py_compile server/server.py server/sync.py test/sync_test.py server/voiceprint.py app/windows/call_transcriber.pyw test/server_e2e.py test/vad_test.py test/voiceprint_test.py test/force_english_test.py test/merge_test.py test/vocab_test.py test/robustness_test.py test/recovery_test.py test/two_computers_test.py test/server_http_test.py
 

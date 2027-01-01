@@ -61,9 +61,10 @@ if ($smi) {
 # 4. Speech model ----------------------------------------------------------
 Step 'Downloading the speech model'
 $env:PYTHONUTF8 = '1'
+# (the one the app starts with on this PC)
 $load = "import sys; sys.argv=['x']; sys.path.insert(0, r'$Root\server'); import server as s; " +
-        "e = s.pick_engine('auto'); print('Speech engine:', e, '-', s.ENGINE_DEFAULTS[e]); " +
-        "s.load_engine(e, s.ENGINE_DEFAULTS[e], 'en'); print('Model ready.')"
+        "m = s.model_plan()['live']; print('Speech model:', m['name']); " +
+        "s.load_engine(m['engine'], m['repo'], 'en'); print('Model ready.')"
 & $Py -c $load
 if ($LASTEXITCODE -ne 0) {
     Write-Host 'The model will be downloaded the first time the app starts instead.' -ForegroundColor Yellow

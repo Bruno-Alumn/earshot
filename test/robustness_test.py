@@ -3,7 +3,7 @@ a line cut off by a crash, deletes against lines still waiting for the .md, merg
 calls in overlapping channels, records from the other computer, and a transcriber
 that must keep going (and free a model it no longer uses).
   cd server && uv run python ../test/robustness_test.py"""
-import gc, json, queue, sys, tempfile, threading, time, types, weakref, atexit, shutil
+import gc, json, queue, re, sys, tempfile, threading, time, types, weakref, atexit, shutil
 from collections import deque
 from pathlib import Path
 sys.argv = ["x"]; sys.path.insert(0, "."); sys.stdout.reconfigure(errors="replace")     # (as the server does)
@@ -830,6 +830,15 @@ check(R33.engine_installed()[0] == "mlx" and len(loads) == 2, "and a minute late
 R33._engine_ok = R33._engine_bad = None; R33._find_engine = staticmethod(lambda: (None, "missing")); importlib.util.find_spec = lambda n: None
 check(R33.engine_installed()[0] is None, "not installed: the same answer as before")
 R33._engine_ok, R33._engine_bad, R33._find_engine, importlib.util.find_spec, sys.platform = keep33; S_plat.machine = machine33
+
+# ---- the Windows installer fetches the model the app then starts with
+ps1 = (Path(__file__).resolve().parent.parent / "install.ps1").read_text(encoding="utf-8")
+load34 = "".join(re.findall(r'"([^"]*)"', ps1[ps1.index("$load = "):ps1.index("& $Py -c $load")])).replace("$Root\\server", ".")
+keep34 = S.engines_here, S.load_engine, S.load_settings; got34 = []; S.load_engine = lambda engine, repo, lang: got34.append((engine, repo))
+for here, chosen in ((["onnx"], {}), (["torch", "onnx"], {}), (["torch", "onnx"], {"models": ["granite-2b"]})):
+    S.engines_here, S.load_settings = lambda: here, lambda: chosen
+    exec(load34, {}); plan34 = S.model_plan()["live"]; check(got34.pop() == (plan34["engine"], plan34["repo"]), f"the installer fetches what the app starts with: {plan34['repo']}")
+S.engines_here, S.load_engine, S.load_settings = keep34
 
 # ---- people/<name>.md: one pass over the days for everyone, and a file that is right isn't written again
 r30 = fresh({f"2026-10-{d:02d}": [{**rec(d * 100 + i, int(S.dt.datetime(2026, 10, d, 20, 0, i).timestamp() * 1000), f"line {i}"), "user": str(500000000000000000 + i % 40)} for i in range(40)] for d in range(1, 6)})
