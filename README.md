@@ -81,7 +81,7 @@ dashboard next to the call, and no audio ever leaves your machine.
 2. Double-click **install.cmd** in that folder. The first run takes a few minutes: it installs Python, the speech model, the app and Node.js if it's missing, and adds Start-menu and desktop shortcuts.
 3. Start **Earshot** from the Start menu.
 
-With an NVIDIA graphics card the PC uses it for the most accurate model; without one it uses a CPU model at about 50× real time. [README-WINDOWS.md](README-WINDOWS.md) has the details.
+With an NVIDIA graphics card the PC uses it for the most accurate model; without one it uses a CPU model at about 30× real time. [README-WINDOWS.md](README-WINDOWS.md) has the details.
 
 > **A note about signing:** releases are not signed by Apple or Microsoft. The Mac app is built on your own Mac by `build.sh`, so macOS opens it without a warning. Install with `git clone` as above rather than from the release zip, or the app can't update itself.
 

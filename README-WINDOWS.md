@@ -6,7 +6,7 @@ Live transcripts of your voice calls, with each person transcribed from their ow
 1. Get the files: `git clone https://github.com/Bruno-Alumn/earshot.git %USERPROFILE%\Earshot`. You can also unzip the Windows package from a release, but then in-app updates won't work.
 2. Double-click **install.cmd**. The first run takes a few minutes. It installs Python, the speech model and the app (plus Node.js if it's missing) and adds Start-menu and desktop shortcuts.
    - With an NVIDIA graphics card it also installs the GPU engine, which is the most accurate.
-   - Without one it uses a CPU engine (Parakeet, about 50× faster than real time).
+   - Without one it uses a CPU engine (Parakeet, about 30× faster than real time).
 3. Start the app and sign in once in its call window.
 
 ## Use

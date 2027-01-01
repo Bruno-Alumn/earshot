@@ -61,7 +61,7 @@ export default function (earshot) {
 | `earshot.panels.remove(id)` | Removes a panel this plugin added. |
 | `earshot.panels.list()`, `earshot.panels.element(id)` | Every panel id, built-in ones included, and a panel's element, for changing built-in panels. |
 | `earshot.transcript.decorate(fn)` | `fn(line)` returns HTML added after that line's text, or nothing. Escape anything you take from the transcript with `earshot.escape`. |
-| `earshot.on(event, fn)` | `line` (a new line, live), `replace` (`{ ids, lines }`: the 2B pass rewrote the lines with those ids as these new ones), `state` (connection, accounts, model; every 2 s), `call` (another call opened), `layout` (panels moved). Returns a function that stops listening. |
+| `earshot.on(event, fn)` | `line` (a new line, live), `replace` (`{ ids, lines }`: the 2B pass rewrote the lines with those ids as these new ones), `state` (connection, accounts, model; every second), `call` (another call opened), `layout` (panels moved). Returns a function that stops listening. |
 | `earshot.data.lines()`, `.allLines()`, `.calls()`, `.call()` | The open call's lines, the whole day's lines, every call, and the open call. |
 | `earshot.data.state()`, `.stats()` | The live state and the open call's stats (talk time and words per person). |
 | `earshot.data.speakerOf(line)`, `.nameFor(key)`, `.colorFor(key)` | A line's speaker key, that person's display name and their colour. |
