@@ -297,6 +297,33 @@ async function openedAgain() {
   free(); await q; ok('and it still saves and quits first', did.slice(-2).join() === 'saved,quit', did);
   const c2 = { ...c }; did.length = 0; c2.quitting = false; vm.createContext(c2); vm.runInContext(cut('let mayGo = false', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c2); const q2 = c2.go(); await settle(); free(); await q2; ok('not opened again: it just quits', !did.includes('relaunch') && did.at(-1) === 'quit', did);
 }
+// The menus and the Windows tray, built and clicked as they are, before and while Earshot quits.
+async function menusWhileQuitting() {
+  const did = [], menus = {}, made = [], settled = () => did.splice(0).join();
+  class Win extends EventEmitter { constructor(name) { super(); this.name = typeof name === 'string' ? name : 'new'; made.push(this); this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send: (_c, x) => did.push(x), isLoading: () => false, getURL: () => 'http://127.0.0.1:1/', executeJavaScript: async () => {} }); }
+    isDestroyed() { return !!this.dead; } destroy() { this.dead = true; } show() { did.push('show ' + this.name); } showInactive() { did.push('show ' + this.name); } focus() {} hide() {} async loadURL() {} async loadFile() {} }
+  const main = { id: 'm', role: 'main' }, disc = new Win('discord'), dash = new Win('dash'), tray = { on: (n, f) => { menus[n] = f; }, setToolTip() {}, setContextMenu: (m) => { menus.tray = m; } };
+  const c = { BrowserWindow: Win, IS_MAC: false, IS_WIN: true, TEST: false, process: { env: {} }, quitting: false, opened: true, dash, tray: null, server: {}, paused: false, accounts: [main], BASE: 'http://127.0.0.1:1/', path, __dirname: '/x', ROOT: '/r', ICON_PNG: 'i.png', fs: { existsSync: () => true }, shell: {}, rt: new Map(), setTimeout, encodeURIComponent,
+    Tray: function () { return tray; }, nativeImage: { createFromPath: () => ({ resize: () => ({}) }) }, Menu: { buildFromTemplate: (t) => t, setApplicationMenu: (m) => { menus.app = m; } }, app: { relaunch: () => did.push('relaunch') }, icon: () => undefined, openExternal() {}, isDashUrl: () => true, appState: () => ({}), splash() {},
+    accountSummary: () => ({}), mainAccount: () => main, acct: () => main, winOf: () => c.disc, disc, createDiscord: () => { did.push('made a window'); return new Win(); }, nameOf: () => 'L', addAccount: () => did.push('added'), setMuted() {}, setPaused() {}, startServer() {}, stopServer() {}, restartServer() {}, openLog() {}, openDashboard() {}, quit() {} };
+  vm.createContext(c); vm.runInContext(cut('let opened = false;', '// ----------------------------------------------------------------- update relaunch').replace('let opened = false;', '') + cut('function reveal', 'function windowBg') + 'function windowBg() {}\n' + cut('const shareWins = new Map()', 'async function sourceFor') + cut('function pickShareSource', 'const fromPicker') + cut('async function showDiscord', '// ---- adding, removing') + cut('function askNewAccount', 'async function addAccount') + cut('function createDashboard', 'function chromeUserAgent')
+    + cut('function buildMenu', '// Something the disk still') + '\n' + cut('  if (IS_WIN && fs.existsSync(ICON_PNG)) {\n    tray', '  createDashboard(); opened = true;') + '\nbuildMenu(); this.pick = pickShareSource; this.share = openShareView; this.make = createDashboard;', c);
+  const item = (m, label) => m.flatMap((x) => x.submenu || [x]).find((x) => x.label === label).click({}), tried = (f) => { f(); return settled(); }, again = () => { vm.runInContext('reopening = false', c); };
+  const run = [tried(() => menus.click()), tried(() => item(menus.tray, 'Open Earshot')), tried(() => item(menus.app, 'Show Dashboard')), tried(() => item(menus.app, 'Show Discord')), tried(() => item(menus.tray, 'Open Discord'))];
+  ok('the tray icon and both menus bring up their window', run.join() === 'show dash,show dash,show dash,show discord,show discord', run);
+  // windows that were opened just before, and finish loading only now
+  c.make(); const late = made.at(-1); c.pick(main); const picker = made.at(-1); c.share(); const share = made.at(-1); const before = made.length; c.dash = dash;
+  c.quitting = true; late.emit('ready-to-show'); picker.emit('ready-to-show'); share.webContents.emit('did-finish-load'); const popped = settled(); ok('a window that finishes loading while Earshot quits doesn\'t pop up again', !popped, popped); vm.runInContext('picker = null; shareWins.clear()', c);
+  for (const [name, f] of [['a click on the tray icon', () => menus.click()], ['Open Earshot in its menu', () => item(menus.tray, 'Open Earshot')], ['Show Dashboard', () => item(menus.app, 'Show Dashboard')]]) { again(); f(); f(); const d = settled(); ok(`${name} while Earshot quits: it starts again afterwards, once`, d === 'relaunch', d); }
+  for (const l of ['Show Discord', 'Add Account…', 'Create a New Discord Account…', 'Open Shared View (for screen sharing)']) item(menus.app, l); item(menus.tray, 'Open Discord'); c.disc = null; item(menus.tray, 'Open Discord');
+  const nothing = [await Promise.race([c.pick(main), sleep(50)]), await Promise.race([c.share(), sleep(50)])], d = settled(); ok('nothing else opens a window then, which would hold up quitting', !d && made.length === before && nothing.every((x) => x === null), [d, made.length - before, nothing]);
+  c.quitting = false; c.make(); made.at(-1).emit('ready-to-show'); ok('and otherwise a new window comes up once it has loaded', settled() === 'show new');
+  const shows = src.split('\n').filter((l) => /\.show(Inactive)?\(\)/.test(l) && !/^function showMain|^  notice\.show/.test(l)); ok('no window is shown past that check', !shows.length, shows);
+  // an account whose proxy is still being set when you quit
+  let set; const a = { quitting: false, Date, accounts: [main], String, parseProxy: () => ({ ok: true }), applyProxy: () => new Promise((r) => { set = r; }), saveAccounts: () => did.push('saved'), createDiscord: () => did.push('window'), mainAccount: () => main };
+  vm.createContext(a); vm.runInContext(cut('async function addAccount', '  const c = cleanCreds') + '}\nthis.add = addAccount;', a); const adding = a.add('signin', { value: 'h:1' }); await settle(); a.quitting = true; set({ ok: true }); const res = await adding;
+  ok('an account being added when you quit isn\'t added half', /quitting/.test(res?.error) && a.accounts.length === 1 && !did.length, [res, did]);
+}
 async function closing() {
   const did = [], c = { BrowserWindow: { getAllWindows: () => [] }, quitting: false, setTimeout() {}, console, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
   vm.createContext(c); vm.runInContext(cut('async function quit()', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c); await c.go();
@@ -685,9 +712,9 @@ function sleeping() {
   ok('an hour asleep is not an hour of silence or of being alone', Date.now() - x.r.inSince < 1000 && Date.now() - x.r.aloneSince < 1000);
 }
 function picking() {
-  const go = (lastIn, ch) => { const kicks = [], r = { lastIn }, wc = { once() {} }, w = { webContents: wc, loadURL: async () => {}, show() {}, focus() {} };
-    const c = { accounts: [{ id: 'l1', directory: [{ id: G }] }], accountSummary: () => ({}), nameOf: () => '', R: () => r, discordUrl: () => '', winOf: () => w, createDiscord() {}, broadcast() {}, setTimeout, Date, noteKick: () => kicks.push(1) };
-    vm.createContext(c); vm.runInContext(cut('function transcribeChannel', 'const JOIN_CSS') + '\nthis.go = transcribeChannel;', c); c.go(G, ch); return [kicks.length, r.lastIn]; };
+  const go = (lastIn, ch) => { const kicks = [], r = { lastIn }, wc = { once() {} }, w = { webContents: wc, loadURL: async () => {}, isDestroyed: () => false, show() {}, focus() {} };
+    const c = { quitting: false, accounts: [{ id: 'l1', directory: [{ id: G }] }], accountSummary: () => ({}), nameOf: () => '', R: () => r, discordUrl: () => '', winOf: () => w, createDiscord() {}, broadcast() {}, setTimeout, Date, noteKick: () => kicks.push(1) };
+    vm.createContext(c); vm.runInContext(cut('function transcribeChannel', 'const JOIN_CSS') + cut('function reveal', 'function windowBg') + '\nthis.go = transcribeChannel;', c); c.go(G, ch); return [kicks.length, r.lastIn]; };
   const kicked = { channelId: OTHER, guildId: G, at: 1, outAt: 2 };
   ok('picking a channel right after a kick from another keeps that stop', JSON.stringify(go({ ...kicked }, CH)) === '[1,null]');
   ok('also when it is the same channel: only your own click on Join puts it back', JSON.stringify(go({ ...kicked }, OTHER)) === '[1,null]');
@@ -699,7 +726,7 @@ async function windows() {
     shown: 0, splash: (t) => { c.said = t; }, showDashboard: () => { c.shown++; }, up: true,
     BrowserWindow: class extends EventEmitter { constructor() { super(); this.dead = false; this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send() {} }); made.push(this); } show() {} hide() {} showInactive() {} isDestroyed() { return this.dead; } destroy() { this.dead = true; this.emit('closed'); }
       async loadURL() { quick(() => this.webContents.emit('did-finish-load'), 50); if (!c.up) throw new Error('refused'); } } };
-  vm.createContext(c); vm.runInContext(cut('// The dashboard, or what there', '// ----------------------------------------------------------------- accounts') + cut('function createDashboard', 'function chromeUserAgent') + cut('function openShareView', 'async function sourceFor') + '\nthis.make = createDashboard; this.open = openDashboard; this.share = openShareView;', c);
+  vm.createContext(c); vm.runInContext(cut('// The dashboard, or what there', '// ----------------------------------------------------------------- accounts') + cut('function createDashboard', 'function chromeUserAgent') + cut('function openShareView', 'async function sourceFor') + cut('function reveal', 'function windowBg') + '\nthis.make = createDashboard; this.open = openDashboard; this.share = openShareView;', c);
   c.make(); c.dash.webContents.emit('render-process-gone', {}, { reason: 'oom' }); await sleep(1500 / SPEED);
   ok('a crashed dashboard loads again', c.shown === 1, c.shown);
   // It runs, but doesn't answer (a very busy computer).
@@ -748,7 +775,7 @@ async function socksLogin() {
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, refusedLogin, windowsUpdate, updating, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

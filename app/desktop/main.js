@@ -747,6 +747,9 @@ function splash(text, { error = false, offerStart = false, offerLog = false, off
 }
 function showDashboard() { if (!quitting && dash && !dash.isDestroyed()) dash.loadURL(BASE).catch(() => {}); }
 
+// Every window comes up through here: one that finishes loading while Earshot quits must not pop up again.
+function reveal(w, how = 'show') { if (!quitting && w && !w.isDestroyed()) w[how](); }
+
 function windowBg() { return require('electron').nativeTheme.shouldUseDarkColors ? BG.dark : BG.light; }
 const icon = () => (IS_WIN && fs.existsSync(ICON_ICO) ? ICON_ICO : fs.existsSync(ICON_PNG) ? ICON_PNG : undefined);
 
@@ -756,7 +759,7 @@ function createDashboard() {
     backgroundColor: windowBg(), icon: icon(), autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'dashboard-preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: true },
   });
-  w.once('ready-to-show', () => w.show());
+  w.once('ready-to-show', () => reveal(w));
   w.webContents.on('did-finish-load', () => w.webContents.send('ct:app-state', appState()));
   w.on('close', (e) => { if (!quitting) { e.preventDefault(); w.hide(); } });   // keeps transcribing
   dash.webContents.on('will-navigate', (e, url) => { if (!isDashUrl(url)) { e.preventDefault(); openExternal(url); } });
@@ -982,9 +985,10 @@ const shareWins = new Map();     // channel id ('' = whatever is live) -> window
 let picker = null, pickerSources = new Map(), pickerDone = null;
 
 function openShareView(ch = '') {
+  if (quitting) return Promise.resolve(null);      // (a window opened while the others close would hold up quitting)
   return new Promise((resolve) => {
     const have = shareWins.get(ch);
-    if (have && !have.isDestroyed()) { have.showInactive(); resolve(have); return; }
+    if (have && !have.isDestroyed()) { reveal(have, 'showInactive'); resolve(have); return; }
     const w = new BrowserWindow({
       width: 1280, height: 720, minWidth: 800, minHeight: 450, title: 'Earshot shared view',
       backgroundColor: windowBg(), icon: icon(), autoHideMenuBar: true, show: false,
@@ -997,7 +1001,7 @@ function openShareView(ch = '') {
     // Didn't load (the server is down) or crashed: close it, so the next try gets a new one instead of a blank page.
     const gone = () => { resolve(null); if (!w.isDestroyed()) w.destroy(); };
     w.webContents.on('render-process-gone', gone);
-    w.webContents.once('did-finish-load', () => { if (w.isDestroyed()) return; w.showInactive(); setTimeout(() => resolve(w.isDestroyed() ? null : w), 400); });
+    w.webContents.once('did-finish-load', () => { if (w.isDestroyed()) return; reveal(w, 'showInactive'); setTimeout(() => resolve(w.isDestroyed() ? null : w), 400); });
     w.loadURL(BASE + '?view=share' + (ch ? '&ch=' + encodeURIComponent(ch) : '')).catch(gone);
   });
 }
@@ -1011,6 +1015,7 @@ async function sourceFor(id, ch = '') {
 }
 
 function pickShareSource(a) {
+  if (quitting) return Promise.resolve(null);
   const ch = rt.get(a?.id)?.status?.channel?.id || '';
   if (TEST && process.env.CT_SHARE_PICK) return sourceFor(process.env.CT_SHARE_PICK, ch);   // harness: no dialog
   if (picker && !picker.isDestroyed()) { picker.focus(); return Promise.resolve(null); }
@@ -1021,7 +1026,7 @@ function pickShareSource(a) {
       webPreferences: { preload: path.join(__dirname, 'picker-preload.js'), contextIsolation: true, sandbox: true },
     });
     picker.webContents.on('will-navigate', (e) => e.preventDefault());
-    picker.once('ready-to-show', () => picker.show());
+    picker.once('ready-to-show', () => reveal(picker));
     pickerDone = async (id) => {
       pickerDone = null;
       const w = picker; picker = null;
@@ -1140,17 +1145,18 @@ function createDiscord(a, { show = true, url } = {}) {
   w.on('close', (e) => { if (!quitting && acct(a.id)) { e.preventDefault(); w.hide(); broadcast(); } });   // stay in the call
   w.on('closed', () => { clearTimeout(reloadTimer); const rr = rt.get(a.id); if (rr && rr.win === w) { rr.win = null; try { rr.ws?.close(); } catch {} } });
   w.on('show', broadcast); w.on('hide', broadcast);
-  w.once('ready-to-show', () => { if (show && (!TEST || process.env.CT_SHOW === '1')) w.show(); });
+  w.once('ready-to-show', () => { if (show && (!TEST || process.env.CT_SHOW === '1')) reveal(w); });
   w.loadURL(url || discordUrl(a)).catch(() => {});
   connect(a);                          // (retries every 2 s while the server is down, so a window opened then still connects)
   return w;
 }
 
 async function showDiscord(id) {
+  if (quitting) return;
   const a = (id && acct(id)) || mainAccount();
   const w = winOf(a.id);
   if (!w) { createDiscord(a); return; }
-  w.show(); w.focus();
+  reveal(w); w.focus();
 }
 
 // ---- adding, removing and assigning accounts
@@ -1183,8 +1189,9 @@ function setAccountDetails(id, c) {
 // { webshare: '<proxy id>' } or { value: 'host:port:user:pass' / a URL }.
 // From the menu: the dashboard asks how the new account connects first (its proxy), then opens it.
 function askNewAccount(mode) {
+  if (quitting) return;
   if (dash && !dash.isDestroyed() && !dash.webContents.isLoading() && dash.webContents.getURL().startsWith(BASE)) {
-    dash.show(); dash.focus(); dash.webContents.send('ct:command', 'new-account:' + mode);
+    reveal(dash); dash.focus(); dash.webContents.send('ct:command', 'new-account:' + mode);
   } else addAccount(mode);          // no dashboard yet: open it without a proxy, as before
 }
 async function addAccount(mode = 'signin', proxy = null, creds = null) {
@@ -1205,6 +1212,7 @@ async function addAccount(mode = 'signin', proxy = null, creds = null) {
       if (!r.ok) { await session.fromPartition(a.partition).setProxy({ mode: 'system' }).catch(() => {}); proxyApplied.delete(a.partition); return { error: r.error }; }
     }
   }
+  if (quitting) return { error: 'Earshot is quitting.' };      // (meanwhile: it isn't added, and no window opens for it)
   const c = cleanCreds(creds); if (c) a.creds = c;
   accounts.push(a);
   if (!saveAccounts() && (a.proxy || accountsHeld)) {    // it would come back after a restart without its proxy, or not at all
@@ -1262,6 +1270,7 @@ function reloadAccount(a) {       // a role change takes effect in a fresh page 
 // never joins, leaves or mutes for you. (Auto-join, off by default, is the one
 // place the app joins on its own; see autoJoinTick.)
 function transcribeChannel(guildId, channelId) {
+  if (quitting) return { error: 'Earshot is quitting.' };
   const inServer = accounts.filter((a) => (a.directory || []).some((g) => g.id === guildId));
   if (!inServer.length) return { error: 'None of your accounts is in that server.' };
   const busy = (a) => { const s = accountSummary(a); return s.inCall; };
@@ -1279,7 +1288,7 @@ function transcribeChannel(guildId, channelId) {
   if (w) w.loadURL(url).catch(() => {}); else createDiscord(a, { url });
   const ww = winOf(a.id);
   ww.webContents.once('did-finish-load', () => setTimeout(() => showJoinHint(a), 2500));
-  ww.show(); ww.focus();
+  reveal(ww); ww.focus();
   broadcast();
   return { account: a.id, label: nameOf(a) };
 }
@@ -1697,7 +1706,7 @@ function buildMenu() {
   t.push({ label: 'Discord', submenu: [
     { label: 'Show Discord', accelerator: 'CmdOrCtrl+D', click: () => showDiscord() },
     ...accounts.filter((a) => a.role === 'listener').map((a) => ({ label: `Show ${nameOf(a)} (listener)`, click: () => showDiscord(a.id) })),
-    { label: 'Show Dashboard', accelerator: 'CmdOrCtrl+1', click: showMain },
+    { label: 'Show Dashboard', accelerator: 'CmdOrCtrl+1', click: openAgain },
     { type: 'separator' },
     { label: 'Transcribe a Channel…', accelerator: 'CmdOrCtrl+Shift+T', click: () => { showMain(); dash?.webContents.executeJavaScript('window.openTranscribe?.()').catch(() => {}); } },
     { label: 'Add Account…', click: () => askNewAccount('signin') },
@@ -1741,7 +1750,7 @@ function updateTray() {
   const state = !server ? 'server stopped' : paused ? 'paused' : calls ? `${calls} call${calls > 1 ? 's' : ''}` : 'ready';
   tray.setToolTip(`Earshot: ${state}`);
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Earshot', click: showMain },
+    { label: 'Open Earshot', click: openAgain },
     { label: 'Open Discord', click: () => showDiscord() },
     { type: 'separator' },
     { label: 'Mute call audio (keeps transcribing)', type: 'checkbox', checked: !!mainAccount()?.muted, click: (i) => setMuted(i.checked) },
