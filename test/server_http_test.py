@@ -75,6 +75,27 @@ try:
         before = held(); status_, _, said = get(path, X_CT="1"); time.sleep(0.2)
         check(status_ == 200 and ("voice" not in path or json.loads(said)["sessions"] == 1) and held() == before, f"nor does {path.split('?')[0]} ({status_})")
 
+    # the name someone uses now is the one shown, also when it is an earlier one of theirs
+    people = root / "people.json"
+    async def names():
+        async with websockets.connect(f"ws://127.0.0.1:{PORT}/") as one, websockets.connect(f"ws://127.0.0.1:{PORT}/") as two:       # two of your accounts in their call
+            for w, a in ((one, "a"), (two, "b")):
+                await w.send(json.dumps({"type": "hello", "account": a, "role": "main" if a == "a" else "listener"}))
+            sent = []
+            async def says(w, g, n):
+                sent.append(f"c{len(sent)}"); end = time.time() + 15          # (the channel shows when the server has read it)
+                await w.send(json.dumps({"type": "hook-status", "s": {"role": "main" if w is one else "listener", "channel": {"id": sent[-1]}, "accounts": {uid: {"u": "bo", "g": g, "n": n}}}}))
+                while sent[-1] not in [(a.get("channel") or {}).get("id") for a in json.loads((await asyncio.to_thread(get, "/api/state"))[2])["accounts"]] and time.time() < end:
+                    await asyncio.sleep(0.02)
+                p = next(p for p in json.loads((await asyncio.to_thread(get, "/api/people"))[2]) if p["id"] == uid); return p["display"], p["nick"]
+            check(await says(one, "Bo", "B") == ("Bo", "B") and await says(one, "Bobby", "Rob") == ("Bobby", "Rob") and await says(two, "Bobby", "Rob") == ("Bobby", "Rob"), "a new name is the one shown")
+            check(await says(one, "Bo", "B") == ("Bo", "B"), "so is an earlier one they go back to")
+            before = people.stat().st_mtime_ns
+            check([await says(w, *s) for w, s in ((two, ("Bobby", "Rob")), (one, ("Bo", "B"))) * 2] == [("Bo", "B")] * 4 and people.stat().st_mtime_ns == before,
+                  "a window that still says the other one for a while doesn't change it back and forth")
+            check(await says(two, "Bo", "B") == ("Bo", "B") and json.loads(people.read_text(encoding="utf-8"))[uid]["names"] == ["Bobby", "Bo"], "and every name they have used is kept once")
+    asyncio.run(names())
+
     loading = lambda: sum("loading a slow library" in x for x in log)
     if sys.platform == "darwin" and platform.machine() == "arm64":       # (elsewhere it has to load it to know)
         before = loading(); t0 = time.time(); info = json.loads(get("/api/persona/info")[2]); took = time.time() - t0; time.sleep(0.2)

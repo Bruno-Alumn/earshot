@@ -47,6 +47,13 @@ ok("people: names unioned, local first", p["names"] == ["A", "B"] and p["nicks"]
 ok("people: earliest first seen", p["first"] == 3)
 ok("people: new person added with flags", P["222222222222222"].get("seen") == "voice" and ch == {"111111111111111", "222222222222222"})
 ok("people: idempotent", sync.merge_people(P, R)[1] == set())
+U = "111111111111111"
+def both(mine, theirs, k="names"):
+    at = lambda v: {U: {"username": "a", "usernames": ["a"], "names": [], "nicks": [], "first": 1, k: v}}
+    out = sync.merge_people(at(mine), at(theirs))[0]
+    return out[U][k] if sync.merge_people(out, at(theirs))[1] == set() else "changes again"
+ok("people: an earlier name from the other machine doesn't become the one shown", both(["A", "B"], ["Old", "A"]) == ["A", "Old", "B"] and both(["A", "B"], ["Old", "B"], "nicks") == ["A", "Old", "B"])
+ok("people: a newer one from there does, after what came before it", both(["A"], ["Old", "A", "New"]) == ["Old", "A", "New"] and both([], ["A", "B"]) == ["A", "B"] and both(["A"], []) == ["A"])
 
 # names
 N, n = sync.merge_names({"1": "Local"}, {"1": "Remote", "2": "New", "3": "user-1234"})

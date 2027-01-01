@@ -169,6 +169,16 @@ check(hub.presence.open[A]["rec"], "channel your account is recording: stint mar
 check(hub.people_dir[A]["username"] == "ann" and hub.people_dir[A].get("seen") == "voice" and A not in hub.people_dirty,
       "names from the lobby are kept, flagged voice-only, no people file")
 check(S.write_people_files(hub, [A]) == 0, "no people/<name>.md for someone only seen in voice")
+saves = []; save = hub._save_people; hub._save_people = lambda: (saves.append(1), save())
+def said(at, g, n):                                            # the next list of who is in voice, with the names it has for A
+    nxt = lobby(nms + at, {C1: [person(A, since=nms - 120_000, mute=True), person(O)]}); nxt["accounts"] = {A: {"u": "ann", "g": g, "n": n}}
+    hub.ext_reports[main_ws] = ({**hub.ext_reports[main_ws][0], "lobby": nxt}, now); S.presence_feed(hub, main_ws, now)
+    return S.best_name(hub, A, "display"), S.best_name(hub, A)
+check(said(1, "Anna", "Nan") == ("Anna", "Nan") and said(2, "Ann", "Annie") == ("Ann", "Annie"), "someone who goes back to an earlier name is shown with it")
+check(hub.people_dir[A]["names"] == ["Anna", "Ann"] and hub.people_dir[A]["nicks"] == ["Nan", "Annie"] and len(saves) == 2, "each name kept once, the one in use last")
+hub.learn_account(A, {"u": "ann", "g": "Anna", "n": "Nan"}, {"u": "ann", "g": "Anna", "n": "Nan"})
+check("seen" not in hub.people_dir[A] and S.best_name(hub, A, "display") == "Ann", "a window that says what it said before changes no name")
+hub.people_dir[A]["seen"] = "voice"; hub._save_people = save
 hub.learn_account(A, {"u": "ann", "g": "Ann", "n": "Annie"})
 check("seen" not in hub.people_dir[A] and A in hub.people_dirty, "heard in a call later: an ordinary person record")
 v = S.voice_view(hub, now)

@@ -1573,7 +1573,7 @@ def people_summary(hub) -> list[dict]:
     """Everyone with at least one line: id, username, every name used, counts, first and last time."""
     global _people_cache
     days = all_days()
-    stamp = (tuple((d, day_data(d)[0].__len__()) for d in days), len(hub.people_dir))
+    stamp = (tuple((d, day_data(d)[0].__len__()) for d in days), len(hub.people_dir), getattr(hub, "people_rev", 0))
     if _people_cache and _people_cache[0] == stamp:
         return _people_cache[1]
     agg: dict = {}
@@ -1594,7 +1594,7 @@ def people_summary(hub) -> list[dict]:
         out.append({**a, "username": p.get("username"), "usernames": p.get("usernames", []),
                     "names": list(dict.fromkeys([n for n, _ in shown] + p.get("names", []) + p.get("nicks", []))),
                     "display": (p.get("names") or [None])[-1], "nick": (p.get("nicks") or [None])[-1],
-                    "name": shown[0][0] if shown else (p.get("names") or [uid])[0]})
+                    "name": shown[0][0] if shown else (p.get("names") or [uid])[-1]})
     out.sort(key=lambda x: -x["last"])
     _people_cache = (stamp, out)
     return out
@@ -1722,6 +1722,7 @@ class Presence:
         self.updated = 0                         # ms of the last snapshot used
         self.last_lobby_at = None
         self.view: dict | None = None            # the last snapshot, cut to the tracked servers
+        self.told: dict = {}                     # the accounts that came with it: id -> {u, g, n}
         self.mode = "recorded"
         self.name_ids: set = set()
         self.pairs: dict[str, dict[str, int]] = {}
@@ -2175,7 +2176,8 @@ def presence_feed(hub, ws, now: float):
     accs = lobby.get("accounts") or {}
     if isinstance(accs, dict) and pr.view:          # names only for people in the servers being tracked
         keep = {p.get("id") for g in pr.view["guilds"] for c in g.get("channels") or [] for p in c.get("people") or []}
-        hub.learn_accounts({u: a for u, a in accs.items() if u in keep}, voice=True)
+        was, pr.told = pr.told, accs
+        hub.learn_accounts({u: a for u, a in accs.items() if u in keep}, voice=True, was=was)
 
 
 def best_name(hub, uid: str, style: str | None = None) -> str | None:
@@ -2441,6 +2443,7 @@ class Hub:
     def load_people(self):
         self.people_file = TRANSCRIPTS.parent / "people.json"
         self.people_dirty: set = set()
+        self.people_rev = 0                        # goes up with every name learned (the list of people is made again then)
         self.people_dir: dict = {}
         def join(d):
             for u, p in d.items():
@@ -2454,7 +2457,7 @@ class Hub:
     def username_of(self, uid: str) -> str | None:
         return (self.people_dir.get(uid) or {}).get("username") if uid else None
 
-    def _learn(self, uid: str, a: dict, voice: bool = False) -> bool:
+    def _learn(self, uid: str, a: dict, voice: bool = False, was: dict | None = None) -> bool:
         if not uid or not re.fullmatch(r"\d{15,22}", uid) or not isinstance(a, dict) or not a.get("u"):
             return False
         new = uid not in self.people_dir
@@ -2463,8 +2466,9 @@ class Hub:
         changed = p.get("username") != a["u"]
         p["username"] = a["u"]
         for key, val in (("usernames", a["u"]), ("names", a.get("g")), ("nicks", a.get("n"))):
-            if val and val not in p[key]:
-                p[key].append(str(val)[:80]); changed = True
+            val = str(val or "")[:80]
+            if val and (val not in p[key] or (val != p[key][-1] and a != was)):      # new, or back to an earlier one
+                p[key] = [x for x in p[key] if x != val] + [val]; changed = True      # the last is the one they use now
         p["first"] = p.get("first") or now
         if voice and new:
             p["seen"] = "voice"        # only seen in a voice channel's member list: no people/<name>.md for them
@@ -2472,6 +2476,7 @@ class Hub:
             changed = True
         if changed and p.get("seen") != "voice":
             self.people_dirty.add(uid)
+        self.people_rev += changed
         return changed
 
     def _save_people(self):
@@ -2483,14 +2488,17 @@ class Hub:
         except OSError:
             pass
 
-    def learn_account(self, uid: str, a: dict):
-        """{u: username, g: display name, n: server nickname} for a Discord id."""
-        if self._learn(uid, a):
+    def learn_account(self, uid: str, a: dict, was: dict | None = None):
+        """{u: username, g: display name, n: server nickname} for a Discord id. was: what the same
+        window said last time. Each window looks a name up once a minute, so for a while one can still
+        say the old one: only what it says anew counts, or the two would change it back and forth."""
+        if self._learn(uid, a, was=was):
             self._save_people()
 
-    def learn_accounts(self, accs: dict, voice: bool = False):
+    def learn_accounts(self, accs: dict, voice: bool = False, was: dict | None = None):
         """Many at once (one save): from the voice lobby, people we may never have heard."""
-        if isinstance(accs, dict) and sum([self._learn(str(uid), a, voice) for uid, a in list(accs.items())[:2000]]):
+        was = was if isinstance(was, dict) else {}
+        if isinstance(accs, dict) and sum([self._learn(str(uid), a, voice, was.get(uid)) for uid, a in list(accs.items())[:2000]]):
             self._save_people()
 
     def learn_name(self, uid: str, name: str):
@@ -7057,9 +7065,10 @@ async def main():
                             userId=ev.get("userId") or conn["userId"], label=ev.get("label") or conn["label"])
                 await reelect()
             elif ev.get("type") == "hook-status":
+                was = hub.ext_reports.get(ws, ({}, 0))[0].get("accounts") or {}
                 hub.ext_reports[ws] = ({**ev["s"], "paused": ev.get("paused")}, time.time())
                 for uid, acc in (ev["s"].get("accounts") or {}).items():
-                    hub.learn_account(uid, acc)
+                    hub.learn_account(uid, acc, was.get(uid))
                 if ev["s"].get("role") in ("main", "listener"):
                     conn["role"] = ev["s"]["role"]
                 await reelect()

@@ -104,9 +104,10 @@ def merge_people(local: dict, remote: dict) -> tuple[dict, set]:
             continue
         before = json.dumps(lp, sort_keys=True)
         for k in ("usernames", "names", "nicks"):
-            for v in rp.get(k) or []:
-                if v and v not in lp[k]:
-                    lp[k].append(v)
+            theirs = [v for v in rp.get(k) or [] if v]
+            for v in theirs:
+                if v not in lp[k]:                       # (the last is the one in use: what they were called before that goes in front of it)
+                    lp[k].insert(len(lp[k]) - (v != theirs[-1]), v)
         lu, ru = lp.get("username"), rp.get("username")
         if ru and lu != ru:
             if not lu or (lu in (rp.get("usernames") or []) and ru not in (local.get(uid, {}).get("usernames") or [])):
