@@ -36,7 +36,7 @@ async function scenario(name, listenerQuery) {
     { id: 'main', role: 'main', partition: 'persist:test-main', testQuery: 'me=1' },
     { id: 'l1', role: 'listener', partition: 'persist:test-l1', muted: true, testQuery: listenerQuery },
   ]));
-  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP],
+  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP],
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/`, CT_USER_DATA: ud,
       CT_SERVER_ARGS: `--out ${out} ${process.env.SERVER_ARGS || ''}` } });
   const logs = []; app.process().stdout.on('data', (d) => logs.push(String(d))); app.process().stderr.on('data', (d) => logs.push(String(d)));
@@ -91,7 +91,7 @@ async function transcribeFlow() {
     { id: 'main', role: 'main', partition: 'persist:test-main', testQuery: 'me=1' },
     { id: 'l1', role: 'listener', partition: 'persist:test-l1', muted: true, testQuery: 'set=b&me=2' },
   ]));
-  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP],
+  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP],
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/`, CT_USER_DATA: ud, CT_SERVER_ARGS: `--out ${out}` } });
   for (let i = 0; i < 240 && !(NO_MODEL ? await get('/api/state') : (await get('/api/state'))?.modelReady); i++) await sleep(500);
   let dash;

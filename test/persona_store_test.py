@@ -2,7 +2,7 @@
 PERSONA_EVERY more, every read kept in personas.json; Claude when there is a key,
 else the local model. Claude itself is mocked here (no network, no key).
   cd server && uv run python ../test/persona_store_test.py"""
-import json, re, sys, tempfile, time
+import atexit, json, re, shutil, sys, tempfile, time
 from pathlib import Path
 sys.argv = sys.argv[:1]; sys.path.insert(0, ".")
 import server as S
@@ -11,6 +11,7 @@ def check(ok, what):
     print(("  ok   " if ok else "  FAIL ") + what)
     if not ok: fails.append(what)
 
+tempfile.tempdir = tempfile.mkdtemp(); atexit.register(shutil.rmtree, tempfile.tempdir, True)      # everything below goes in here, and goes away at the end
 root = Path(tempfile.mkdtemp()); S.TRANSCRIPTS = root / "transcripts"; S.TRANSCRIPTS.mkdir()
 A, B = "111111111111111111", "222222222222222222"
 day = time.strftime("%Y-%m-%d")

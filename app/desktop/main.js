@@ -48,7 +48,7 @@ if (HIDDEN) {
 }
 const PORT = Number(process.env.CT_PORT || 8765);
 const BASE = `http://127.0.0.1:${PORT}/`;
-const LOG = path.join(ROOT, TEST ? `server-test-${PORT}.log` : 'server.log');
+const LOG = path.join((TEST && process.env.CT_USER_DATA) || ROOT, TEST ? `server-test-${PORT}.log` : 'server.log');
 const CRASH_LOG = LOG.replace(/\.log$/, '-crash.log');       // the log of the last server that crashed (each start begins a new server.log)
 const ICON_PNG = path.join(ROOT, 'app', 'windows', 'icon.png');
 const ICON_ICO = path.join(ROOT, 'app', 'windows', 'icon.ico');

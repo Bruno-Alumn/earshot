@@ -47,7 +47,7 @@ blank.unref();
     { id: 'main', role: 'main', partition: 'persist:wst-main' },
     { id: 'l1', role: 'listener', partition: 'persist:wst-l1', muted: true },
   ]));
-  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP], timeout: 120000,
+  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP], timeout: 120000,
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_USER_DATA: ud, CT_WEBSHARE_API: `http://127.0.0.1:${API}`,
       CT_DISCORD_URL: `http://127.0.0.1:${SITE}/`, CT_SERVER_ARGS: `--out ${path.join(SCRATCH, 'tx-ws')}` } });
   const logs = []; app.process().stdout.on('data', (d) => logs.push(String(d))); app.process().stderr.on('data', (d) => logs.push(String(d)));

@@ -45,7 +45,7 @@ const site = http.createServer((req, res) => {
     [VOICE4]: { auto: true },               // open -> the correct pick
     // Side room is deliberately left unflagged.
   }));
-  const launchApp = () => electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP], timeout: 120000,
+  const launchApp = () => electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP], timeout: 120000,
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_USER_DATA: ud, CT_DISCORD_URL: `http://localhost:${SITE}/`,
       CT_AUTOJOIN_TICK: '1500', CT_AUTOJOIN_IDLE: '600', CT_AUTOJOIN_COOLDOWN: '5000', CT_AUTOJOIN_ALONE: '4',
       CT_SERVER_ARGS: `--out ${out} ${process.env.SERVER_ARGS || ''}` } });

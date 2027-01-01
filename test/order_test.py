@@ -1,10 +1,11 @@
 """Order test: a long sentence that started first but finishes transcribing last
 must still come first in the .md transcript (written in spoken order).
   cd server && uv run python ../test/order_test.py"""
-import sys, tempfile, time, queue, types
+import atexit, queue, shutil, sys, tempfile, time, types
 from pathlib import Path
 sys.argv = ["x"]; sys.path.insert(0, ".")
 import server as S
+tempfile.tempdir = tempfile.mkdtemp(); atexit.register(shutil.rmtree, tempfile.tempdir, True)      # everything below goes in here, and goes away at the end
 tmp = Path(tempfile.mkdtemp()); S.TRANSCRIPTS = tmp
 hub = types.SimpleNamespace(people={}, busy_t0=None, publish=lambda m: None, people_dirty=set(), username_of=lambda uid: None)
 w = S.Writer(hub); w.q = queue.Queue()

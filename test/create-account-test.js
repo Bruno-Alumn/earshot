@@ -21,7 +21,7 @@ const site = http.createServer((req, res) => {
   const dir = path.join(SCRATCH, 'create-account'), ud = path.join(dir, 'userdata');
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(ud, { recursive: true });
   fs.writeFileSync(path.join(ud, 'accounts.json'), JSON.stringify([{ id: 'main', role: 'main', partition: 'persist:test-main', testQuery: 'me=1' }]));
-  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP],
+  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP],
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/`, CT_USER_DATA: ud, CT_SERVER_ARGS: `--out ${path.join(dir, 'tx')}` } });
   let dash;
   for (let i = 0; i < 200 && !dash; i++) { dash = app.windows().find((w) => w.url().startsWith(`http://127.0.0.1:${PORT}`)); if (!dash) await sleep(300); }

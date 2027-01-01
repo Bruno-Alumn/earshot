@@ -27,7 +27,7 @@ const fail = (msg) => { console.log('FAIL', msg); process.exitCode = 1; };
 
 (async () => {
   const app = await electron.launch({
-    executablePath: exe, args: [require('./quiet'), DESKTOP],
+    executablePath: exe, args: [...require('./quiet'), DESKTOP],
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/` + (process.env.SITE_QUERY || ''),
       CT_SERVER_ARGS: `--out ${OUT} ${process.env.SERVER_ARGS || ''}`, CT_USER_DATA: path.join(SCRATCH, 'userdata'),
       CT_SHOW: process.env.SHOW || '0', CT_SHARE_PICK: 'app:share' },

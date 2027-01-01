@@ -2,7 +2,7 @@
 from the main account's lobby snapshots, "in voice with" totals, and the API views.
 No live data: everything runs on temp folders.
   cd server && .venv/bin/python ../test/presence_test.py"""
-import json, sys, tempfile, time
+import atexit, json, shutil, sys, tempfile, time
 from pathlib import Path
 sys.argv = sys.argv[:1]; sys.path.insert(0, ".")
 import server as S
@@ -11,6 +11,7 @@ def check(ok, what):
     print(("  ok   " if ok else "  FAIL ") + what)
     if not ok: fails.append(what)
 
+tempfile.tempdir = tempfile.mkdtemp(); atexit.register(shutil.rmtree, tempfile.tempdir, True)      # everything below goes in here, and goes away at the end
 root = Path(tempfile.mkdtemp()); S.TRANSCRIPTS = root / "transcripts"; S.TRANSCRIPTS.mkdir()
 G, H = "900000000000000001", "900000000000000002"            # tracked server, other server
 C1, C2, C3 = "800000000000000001", "800000000000000002", "800000000000000003"

@@ -26,7 +26,7 @@ blank.unref();
   fs.writeFileSync(path.join(ud, 'accounts.json'), JSON.stringify([{ id: 'main', role: 'main', partition: 'persist:syt-main' }]));
   const tx = path.join(SCRATCH, 'tx-sync', 'transcripts');
   fs.rmSync(path.dirname(tx), { recursive: true, force: true }); fs.mkdirSync(tx, { recursive: true });
-  const app = await electron.launch({ executablePath: exe, args: [require('./quiet'), DESKTOP], timeout: 120000,
+  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP], timeout: 120000,
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_USER_DATA: ud, CT_SYNC_PORT: String(SPORT),
       CT_DISCORD_URL: `http://127.0.0.1:${SITE}/`, CT_SERVER_ARGS: `--out ${tx} ${process.env.SERVER_ARGS || ''}`.trim() } });
   let dash = null;

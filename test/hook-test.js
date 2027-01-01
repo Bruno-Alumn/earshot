@@ -70,7 +70,7 @@ const TESTS = {
   ok('a long name is never cut in the middle of an emoji', cutName === 'x'.repeat(59), cutName);
   const srv = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end('x'); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio', require('./quiet')] });
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', ...require('./quiet')] });
   await Promise.all(Object.entries(TESTS).map(async ([name, fn]) => {
     let r;
     for (let i = 0; i < 4; i++) {                  // (a local connection sometimes isn't made: that says nothing about the hook)
