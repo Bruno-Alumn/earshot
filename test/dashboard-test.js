@@ -33,7 +33,7 @@ async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/'
   const errors = []; p.on('pageerror', (e) => errors.push(e.message));
   if (layout) await p.addInitScript((l) => localStorage.setItem('ct-layout-share', l), JSON.stringify(layout));
   // (as inside the app: what its window may ask for)
-  if (app) await p.addInitScript((a) => { const api = { onState: (f) => { window.__state = f; setTimeout(() => f(a.state), 30); } }; for (const k of Object.keys(a)) if (k !== 'state') api[k] = async () => a[k];
+  if (app) await p.addInitScript((a) => { const api = { onState: (f) => { window.__state = f; setTimeout(() => f(a.state), 30); }, onSync: (f) => { window.__sync = f; } }; for (const k of Object.keys(a)) if (k !== 'state') api[k] = async () => a[k];
     window.ctApp = new Proxy(api, { get: (t, k) => (k in t ? t[k] : async () => null) }); }, app);
   await p.addInitScript((at) => {
     const R = Date; let off = at - R.now(); window.__later = (ms) => { off += ms; };
@@ -799,6 +799,28 @@ const tests = [
     ok('is one person in the list of channels', await n() === '2 people', await n());
     h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
     ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
+  }),
+  () => page('Settings Sync status message and focus', { recs: base(), app: { state: {}, sync: { name: 'Mac', peers: [{ id: 'p1', name: 'PC', last: {} }], busy: false } } }, async (h) => {
+    await h.p.evaluate(() => {
+      let cur = { name: 'Mac', peers: [{ id: 'p1', name: 'PC', last: {} }], busy: false };
+      desk.sync = async () => cur;
+      desk.syncNow = async () => { cur = { ...cur, peers: [{ id: 'p1', name: 'PC', last: { tryAt: Date.now() - 1000, error: 'Couldn\'t reach PC.' } }] }; return { p1: { error: 'Couldn\'t reach PC.' } }; };
+      window.__pushSync = (v) => { cur = v; desk.sync = async () => v; window.__sync?.(v); };
+      showView('settings');
+    });
+    await h.until(() => document.querySelector('#sync-box [data-s="now"]'));
+    await h.p.focus('#sync-box [data-s="now"]');
+    await h.p.click('#sync-box [data-s="now"]');
+    await h.until(() => /Couldn't reach PC/.test(document.querySelector('#sync-msg').textContent));
+    ok('keeps focus on Sync now after it redraws', await h.p.evaluate(() => document.activeElement?.dataset?.s === 'now'), await h.p.evaluate(() => document.activeElement?.tagName));
+    await h.p.evaluate(() => window.__pushSync({ name: 'Mac', peers: [{ id: 'p1', name: 'PC', last: { okAt: Date.now(), got: 4, sent: 0 } }], busy: false }));
+    await h.until(() => document.querySelector('#sync-msg').textContent === '');
+    ok('clears the old error once a newer round succeeds', await h.p.textContent('#sync-msg') === '', await h.p.textContent('#sync-msg'));
+    await h.p.click('#sync-box [data-s="now"]');
+    await h.until(() => /Couldn't reach PC/.test(document.querySelector('#sync-msg').textContent));
+    await h.p.evaluate(() => { showView('calls'); showView('settings'); });
+    await h.until(() => document.querySelector('#sync-box [data-s="now"]'));
+    ok('clears the old message when Settings is reopened', await h.p.textContent('#sync-msg') === '', await h.p.textContent('#sync-msg'));
   }),
   () => page('Edit layout column width on a wide window', { recs: base(), size: { width: 1920, height: 1000 } }, async (h) => {
     await h.shows(2);

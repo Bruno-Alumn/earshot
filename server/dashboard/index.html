@@ -3769,6 +3769,7 @@ async function openSettings() { showView('settings'); }
 // and follows the scroll. Every control saves on change.
 async function renderSettingsPage(keepScroll, keyNote) {
   const box = $('#view-settings');
+  if (!keepScroll) { syncMsg = ''; syncMsgMark = 0; }
   if (!box.firstElementChild) box.innerHTML = '<div class="pwait" style="padding: 26px 28px"><span class="s"></span>Loading settings…</div>';
   const [got, as] = await Promise.all([loadServerSettings(), desk?.appSettings?.().catch(() => null), loadPersonaInfo(), modelsInfo || loadModels()]), ss = got || {};
   const y = keepScroll ? [box.scrollTop, document.body.scrollTop] : null;   // the key save redraws the page: stay where you were
@@ -3904,13 +3905,17 @@ async function renderSettingsPage(keepScroll, keyNote) {
   }
 }
 // ------------------------------------------------------------ sync with another computer (Settings → Sync)
-let syncView = null, syncMsg = '';
+let syncView = null, syncMsg = '', syncMsgMark = 0;
+const syncStamp = (v) => Math.max(0, ...(v?.peers || []).flatMap((p) => [p.last?.okAt || 0, p.last?.tryAt || 0, p.last?.inAt || 0, p.last?.gotAt || 0]));
+const setSyncMsg = (t, v = syncView) => { syncMsg = t; syncMsgMark = t ? syncStamp(v) : 0; };
 async function renderSync(v) {
   const root = document.getElementById('sync-box');
   if (!root || !desk?.sync) return;
   syncView = v || await desk.sync();
   if (!syncView) return;
   const S = syncView;
+  const fe = root.contains(document.activeElement) ? document.activeElement : null;
+  const fk = fe?.dataset?.s || null, fid = fe?.dataset?.id || null;
   const status = (p) => {
     const l = p.last || {};
     if (S.busy && l.tryAt && (!l.okAt || l.tryAt > l.okAt) && !l.error) return 'Syncing…';
@@ -3923,7 +3928,7 @@ async function renderSync(v) {
   root.innerHTML = `
     <div class="srow"><span><b>${esc(S.name)}</b><small>This computer. Transcripts, people, names, reads, merged and archived calls, and voice history sync straight between your computers over Tailscale or your home network, every 3 minutes. Accounts, Discord sign-ins, keys and settings stay on each computer. Deleting a call deletes it on both.</small></span></div>
     ${S.peers.map((p) => `<div class="srow"><span><b>${esc(p.name)}</b><small>${esc(status(p))}</small></span>
-      <span class="keyin"><button data-s="now"${S.busy ? ' disabled' : ''}>${S.busy ? 'Syncing…' : 'Sync now'}</button><button data-s="unpair" data-id="${esc(p.id)}">Unpair</button></span></div>`).join('')}
+      <span class="keyin"><button data-s="now" data-id="${esc(p.id)}"${S.busy ? ' disabled' : ''}>${S.busy ? 'Syncing…' : 'Sync now'}</button><button data-s="unpair" data-id="${esc(p.id)}">Unpair</button></span></div>`).join('')}
     ${S.unread ? `<div class="notice">${esc(S.unread)}</div>` : ''}
     ${S.listenError && S.peers.length ? `<div class="notice">The other computer can't reach this one: ${esc(S.listenError)} Earshot tries again every 30 seconds. This computer can still sync with the other one.</div>` : ''}
     ${S.pairing && S.pairing.until > Date.now() ? `<div class="srow"><span><b>Pairing code</b><small>On the other computer, open Settings → Sync and type this under Enter a code. It works once, for 10 minutes.</small></span>
@@ -3932,21 +3937,27 @@ async function renderSync(v) {
     <div class="srow key"><span><b>Enter a code</b><small>The code the other computer shows under Pair a computer.</small></span>
       <span class="keyin"><input data-s="code" aria-label="Pairing code" placeholder="100.64.1.2 ABCD-EFGH-JKLM-NPQR" autocomplete="off" spellcheck="false"><button data-s="join" class="primary">Pair</button></span></div>
     <p class="pnote" id="sync-msg" role="status">${esc(syncMsg)}</p>`;
-  const say = (t) => { syncMsg = t; const n = root.querySelector('#sync-msg'); if (n) n.textContent = t; };
+  if (fk) {
+    const pick = root.querySelector(`[data-s="${CSS.escape(fk)}"]${fid ? `[data-id="${CSS.escape(fid)}"]` : ''}`)
+      || (fk === 'pair' ? root.querySelector('[data-s="cancel"]') : fk === 'cancel' ? root.querySelector('[data-s="pair"]') : null);
+    if (pick && !pick.disabled) pick.focus({ preventScroll: true });
+  }
+  const say = (t) => { setSyncMsg(t); const n = root.querySelector('#sync-msg'); if (n) n.textContent = t; };
   const on = (a, f) => root.querySelectorAll(`[data-s="${a}"]`).forEach((b) => { if (b.tagName === 'BUTTON') b.onclick = f; });
-  on('pair', async () => { const r = await desk.syncPairStart(); syncMsg = r?.error || ''; renderSync(); });
+  on('pair', async () => { const r = await desk.syncPairStart(); const next = await desk.sync(); setSyncMsg(r?.error || '', next || syncView); renderSync(next); });
   on('cancel', async () => { await desk.syncPairCancel(); renderSync(); });
   on('now', async () => {
     say('Syncing…');
     const r = await desk.syncNow();
+    const next = await desk.sync();
     const errs = Object.values(r || {}).filter((x) => x?.error);
-    syncMsg = r?.busy ? 'A sync is already running.' : typeof r?.error === 'string' ? r.error : errs.length ? errs[0].error : 'Synced.';
-    renderSync();
+    setSyncMsg(r?.busy ? 'A sync is already running.' : typeof r?.error === 'string' ? r.error : errs.length ? errs[0].error : 'Synced.', next || syncView);
+    renderSync(next);
   });
   on('unpair', async (e) => {
     const p = S.peers.find((x) => x.id === e.currentTarget.dataset.id);
     if (!p || !await confirmBox(`Unpair ${p.name}?`, `This computer stops syncing with ${p.name}. What has synced already stays on both.`, `Unpair it on ${p.name} too, or it keeps asking to be paired again. Pair them again any time with a new code.`, 'Unpair')) return;
-    const r = await desk.syncUnpair(p.id); syncMsg = r?.error || `Unpaired ${p.name}.`; renderSync();
+    const r = await desk.syncUnpair(p.id); const next = await desk.sync(); setSyncMsg(r?.error || `Unpaired ${p.name}.`, next || syncView); renderSync(next);
   });
   const input = root.querySelector('[data-s="code"]');
   on('join', async (e) => {
@@ -3955,14 +3966,19 @@ async function renderSync(v) {
     btn.disabled = true; say('Pairing…');
     const r = await desk.syncJoin(code);
     if (r?.error) { btn.disabled = false; say(r.error); return; }
-    syncMsg = `Paired with ${r.name}. The first sync starts now; it can take a few minutes.`; renderSync();
+    const next = await desk.sync();
+    setSyncMsg(`Paired with ${r.name}. The first sync starts now; it can take a few minutes.`, next || syncView); renderSync(next);
   });
   input.onkeydown = (e) => { if (e.key === 'Enter') root.querySelector('[data-s="join"]').click(); };
   clearTimeout(renderSync.t);
   if (S.pairing) renderSync.t = setTimeout(() => renderSync(), Math.max(1000, S.pairing.until - Date.now() + 500));   // the code runs out: take it off the screen
 }
 desk?.sync?.().then((v) => { syncView = v; }).catch(() => {});
-desk?.onSync?.((v) => { syncView = v; if (document.getElementById('sync-box') && !document.activeElement?.matches?.('[data-s="code"]')) renderSync(v); });
+desk?.onSync?.((v) => {
+  syncView = v;
+  if (syncMsg && syncStamp(v) > syncMsgMark) { syncMsg = ''; syncMsgMark = 0; }
+  if (document.getElementById('sync-box') && !document.activeElement?.matches?.('[data-s="code"]')) renderSync(v);
+});
 let syncRefreshT = null;
 const syncDays = new Set();
 function syncArrived(m) {                     // the other computer's lines came in: redraw what shows them
