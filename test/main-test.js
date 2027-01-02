@@ -852,8 +852,41 @@ async function accountSafety() {
   const r2 = await c.rm('l');
   ok('removeAccount succeeds and clears storage when saveAccounts succeeds', !!r2.ok && c.accounts.length === 1 && cleared === 1, [r2, c.accounts.length, cleared]);
 }
+async function addAccountWithRealProxy() {
+  const set = [], closed = []; let n = 0, releaseRelay = null;
+  const ses = { setProxy: async (x) => { set.push(x.proxyRules || x.mode); }, clearAuthCache: async () => {}, closeAllConnections: async () => {} };
+  const c = { ...require('../app/desktop/proxy'), needsRelay: require('../app/desktop/socks-relay').needsRelay, session: { fromPartition: () => ses },
+    Map, Set, Number, String, Date, quitting: false, accountsHeld: false, accounts: [{ id: 'm', role: 'main', partition: 'pm' }],
+    acct: (id) => c.accounts.find((x) => x.id === id), cleanCreds: () => null, saveAccounts: () => true, notSaved: (w) => w,
+    buildMenu() {}, broadcast() {}, nameOf: (a) => a.id, discordUrl: () => 'https://discord.com/login', accountSummary: (a) => ({ id: a.id, proxy: a.proxy }),
+    createDiscord: () => ({ setTitle() {}, isDestroyed: () => false, webContents: { on() {}, off() {} } }),
+    startRelay: async (p) => { const k = ++n; if (releaseRelay) await new Promise((r) => { const fn = releaseRelay; releaseRelay = null; fn(r); }); return { host: '127.0.0.1', port: 6000 + k, username: 'u', password: 'p', up: p, close: () => closed.push(k) }; } };
+  vm.createContext(c);
+  vm.runInContext(cut('const relays = new Map()', '// One change at a time per account') + cut('async function addAccount', 'async function removeAccount') + '\nthis.add = addAccount; this.apply = applyProxy; this.relays = relays;', c);
+  const rHttp = await c.add('signin', { value: 'http://h.example:8080' });
+  ok('addAccount succeeds with a new HTTP proxy', !rHttp.error && c.accounts.length === 2 && set.at(-1) === 'h.example:8080', [rHttp, c.accounts.length, set]);
+  const rSocks = await c.add('signin', { value: 'socks5://bob:pw@s.example:1080' });
+  ok('addAccount succeeds with a new SOCKS5 relay proxy', !rSocks.error && c.accounts.length === 3 && set.at(-1) === 'http://127.0.0.1:6001' && c.relays.has(rSocks.id), [rSocks, c.accounts.length, set]);
+  // Removing an existing account while applyProxy awaits startRelay aborts and closes the relay
+  let resume; releaseRelay = (r) => { resume = r; };
+  const doomed = c.accounts[1]; doomed.proxy = 'socks5://eve:pw@s.example:1080';
+  const pending = c.apply(doomed);
+  await settle();
+  c.accounts.splice(1, 1);
+  resume();
+  const rGone = await pending;
+  ok('applyProxy aborts and closes relay if an existing account is removed mid-flight', !rGone.ok && /no longer exists/.test(rGone.error) && closed.includes(2), [rGone, closed]);
+  // Quitting mid-addAccount aborts and closes the relay
+  releaseRelay = (r) => { resume = r; };
+  const pendingAdd = c.add('signin', { value: 'socks5://zoe:pw@s.example:1080' });
+  await settle();
+  c.quitting = true;
+  resume();
+  const rQuit = await pendingAdd;
+  ok('addAccount aborts and closes relay if Earshot starts quitting mid-applyProxy', !!rQuit.error && /quitting/.test(rQuit.error) && closed.includes(3), [rQuit, closed]);
+}
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety, addAccountWithRealProxy]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

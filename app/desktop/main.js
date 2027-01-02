@@ -807,6 +807,7 @@ const proxyApplied = new Set();    // partitions we changed (so clearing one goe
 // Offline: everything goes to a proxy that isn't there (addresses on this computer too, which skip a proxy otherwise).
 const BLOCKED = { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', proxyBypassRules: '<-loopback>' };
 async function applyProxy(a) {
+  const existed = !!acct(a.id);
   const p = a.proxyEnc ? { ok: false, error: 'The saved proxy could not be unlocked.' } : parseProxy(a.proxy);
   if (!p.ok) {
     // This account was set to use a proxy we can't use now (it couldn't be unlocked,
@@ -824,9 +825,9 @@ async function applyProxy(a) {
   let relay = null;
   try {
     if (needsRelay(p.proxy)) relay = await startRelay(p.proxy);      // Chromium can't sign in to SOCKS5: see socks-relay.js
-    if (quitting || !acct(a.id)) { relay?.close(); return { ok: false, error: 'That account no longer exists.' }; }
+    if (quitting || (existed && !acct(a.id))) { relay?.close(); return { ok: false, error: quitting ? 'Earshot is quitting.' : 'That account no longer exists.' }; }
     await ses.setProxy(relay ? { mode: 'fixed_servers', proxyRules: `http://${relay.host}:${relay.port}` } : p.config);
-    if (quitting || !acct(a.id)) { relay?.close(); return { ok: false, error: 'That account no longer exists.' }; }
+    if (quitting || (existed && !acct(a.id))) { relay?.close(); return { ok: false, error: quitting ? 'Earshot is quitting.' : 'That account no longer exists.' }; }
     proxyApplied.add(a.partition);
     useRelay(a.id, relay);
     // The browser keeps the login it last gave a proxy address. Webshare's proxies share one
@@ -1204,7 +1205,8 @@ function askNewAccount(mode) {
 }
 async function addAccount(mode = 'signin', proxy = null, creds = null) {
   if (quitting) return { error: 'Earshot is quitting.' };
-  const id = 'acct-' + Date.now().toString(36);
+  let id = 'acct-' + Date.now().toString(36);
+  while (accounts.some((x) => x.id === id)) id += '1';
   const a = { id, role: accounts.some((x) => x.role === 'main') ? 'listener' : 'main', partition: 'persist:discord-' + id, muted: true };
   if (proxy && typeof proxy === 'object') {
     let raw = '';
@@ -1461,7 +1463,8 @@ function autoJoinTick() {
   // A join still on its way holds its channel too, so a second account doesn't pile in meanwhile.
   for (const a of accounts) {
     const r = rt.get(a.id);
-    if (r?.autoTarget && now - (r.autoTargetAt || 0) <= 20000 && !connectedNow.has(r.autoTarget)) connectedNow.set(r.autoTarget, a.id);
+    const waitFrom = (r?.autoTargetAt || 0) + (r?.clickedAt && r.clickedAt === r.autoTargetAt ? (r.clickedDelay || 0) : 0);
+    if (r?.autoTarget && now - waitFrom <= 20000 && !connectedNow.has(r.autoTarget)) connectedNow.set(r.autoTarget, a.id);
   }
   for (const a of accounts) try {           // (something odd from one account's page must not stop the others)
     const r = rt.get(a.id), w = winOf(a.id);
@@ -1687,14 +1690,17 @@ async function installUpdate(todo) {
     if (quitting) return;
   }
   const desktopDir = __dirname;
-  // Save state before spawning the replacement app, so the new copy never reads stale files or races the lock.
+  // Save state before spawning the replacement app, so the new copy reads up-to-date files.
   const flushBeforeRestart = () => {
     try { noteKicksNow(); } catch {}      // (no checks ran while the server was stopped)
     if (paused) keepPause(true);
     saveAgain();
+  };
+  const stopBeforeExit = () => {
     try { syncer?.stop(); } catch {}
     try { for (const id of [...relays.keys()]) useRelay(id, null); } catch {}
     try { if (psbId !== null) { powerSaveBlocker.stop(psbId); psbId = null; } } catch {}
+    try { tray?.destroy(); } catch {}
   };
   if (IS_MAC && (todo.rebuild || todo.app)) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
@@ -1730,7 +1736,7 @@ async function installUpdate(todo) {
     try { app.relaunch(); } catch (e) { if (paused) keepPause(false); throw e; }
   }
   quitting = true;
-  try { tray?.destroy(); } catch {}
+  stopBeforeExit();
   app.exit(0);
 }
 

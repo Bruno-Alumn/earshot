@@ -50,14 +50,18 @@ if ($smi) {
     $index = 'https://download.pytorch.org/whl/cu128'
     if ($major -gt 0 -and $major -lt 570) { $index = 'https://download.pytorch.org/whl/cu126' }
     Write-Host "NVIDIA driver $driver - using $index"
+    $gpuErr = 0
     uv pip install --python $Py torch torchaudio --index-url $index
-    if ($LASTEXITCODE -eq 0) {
+    if ($LASTEXITCODE -ne 0) {
+        $gpuErr = $LASTEXITCODE
+    } else {
         uv pip install --python $Py 'transformers>=5'
         if ($LASTEXITCODE -ne 0) {
+            $gpuErr = $LASTEXITCODE
             uv pip uninstall --python $Py torch torchaudio 2>$null
         }
     }
-    if ($LASTEXITCODE -ne 0) {
+    if ($gpuErr -ne 0) {
         Write-Host 'GPU engine could not be installed; the CPU engine will be used instead (still fast).' -ForegroundColor Yellow
     }
     $ErrorActionPreference = 'Stop'

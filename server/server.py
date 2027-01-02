@@ -1664,13 +1664,21 @@ def write_people_files(hub, uids) -> int:
         p_rec = hub.people_dir.get(uid) or {}
         if not un or uid in skip:
             # All lines deleted (or voice-only again): remove any stale people/<name>.md left behind.
-            for old_u in {*(p_rec.get("usernames") or []), *([un] if un else [])}:
-                if old_u:
-                    cand = safe_file_name(old_u)
-                    if cand.lower() not in names:
-                        (folder / f"{cand}.md").unlink(missing_ok=True)
-                    (folder / f"{cand}-{uid[-4:]}.md").unlink(missing_ok=True)
-                    (folder / f"{cand}-{uid}.md").unlink(missing_ok=True)
+            try:
+                for old_u in {*(p_rec.get("usernames") or []), *([un] if un else [])}:
+                    if old_u:
+                        cand = safe_file_name(old_u)
+                        if cand.lower() not in names:
+                            (folder / f"{cand}.md").unlink(missing_ok=True)
+                        short_cand = f"{cand}-{uid[-4:]}"
+                        if short_cand.lower() not in names:
+                            (folder / f"{short_cand}.md").unlink(missing_ok=True)
+                        full_cand = f"{cand}-{uid}"
+                        if full_cand.lower() not in names:
+                            (folder / f"{full_cand}.md").unlink(missing_ok=True)
+            except OSError as e:
+                print("people file:", e, flush=True)
+                hub.people_dirty.add(uid)
             continue
         try:
             folder.mkdir(exist_ok=True)
@@ -1691,7 +1699,9 @@ def write_people_files(hub, uids) -> int:
                     prev_name = safe_file_name(prev_u)
                     if prev_name.lower() != name.lower() and prev_name.lower() not in names:
                         (folder / f"{prev_name}.md").unlink(missing_ok=True)
-                        (folder / f"{prev_name}-{uid[-4:]}.md").unlink(missing_ok=True)
+                        prev_short = f"{prev_name}-{uid[-4:]}"
+                        if prev_short.lower() not in names:
+                            (folder / f"{prev_short}.md").unlink(missing_ok=True)
             n += 1
         except OSError as e:
             print("people file:", e, flush=True)
