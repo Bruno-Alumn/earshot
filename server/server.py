@@ -1229,7 +1229,7 @@ def _call_at(calls: list[dict], t: int, deleted: list) -> dict | None:
 def _call_lookup():
     """A stored call id -> that call now, or None. A call's id is the day and start of its
     first line, so it changes if an earlier line arrives late: a stored id that no
-    longer exists is matched to the call on that day that now covers its time."""
+    longer exists is matched to the call on that day (or adjacent local day) that covers its time."""
     calls = {d: day_data(d)[1] for d in all_days()}
     ids = {c["id"]: c for cs in calls.values() for c in cs}
     deleted = _deleted_stretches()
@@ -1240,7 +1240,21 @@ def _call_lookup():
             d, t = i.split("@"); t = int(t)
         except ValueError:
             return None
-        return _call_at(calls.get(d, []), t, deleted)
+        hit = _call_at(calls.get(d, []), t, deleted)
+        if hit:
+            return hit
+        try:
+            dt_t = dt.datetime.fromtimestamp(t / 1000)
+            local_d = dt_t.strftime("%Y-%m-%d")
+            adj = [local_d, (dt_t - dt.timedelta(days=1)).strftime("%Y-%m-%d"), (dt_t + dt.timedelta(days=1)).strftime("%Y-%m-%d")]
+        except (OSError, OverflowError, ValueError):
+            adj = []
+        for cd in dict.fromkeys(adj):
+            if cd != d and cd in calls:
+                hit = _call_at(calls[cd], t, deleted)
+                if hit:
+                    return hit
+        return None
     return find
 
 
@@ -1470,12 +1484,13 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
         n_calls += len(targets); ids |= {c["id"] for c in targets}
         who = lost.setdefault(d, {})
         ranges = [(c["start"], c["end"], c["ch"]) for c in targets]
-        del_ranges.extend([c["start"], c["end"], c["ch"]] for c in targets)
+        day_ranges = [[c["start"], c["end"], c["ch"]] for c in targets]
+        del_ranges.extend(day_ranges)
         def hit(t, ch, slack=0):
             return any(s0 - slack <= t <= e0 + slack and (not ch or not cc or ch == cc) for s0, e0, cc in ranges)
         jl, md = TRANSCRIPTS / f"{d}.jsonl", TRANSCRIPTS / f"{d}.md"
         md_more, kept = [], set()
-        keep, gone, gone_ids = [], [], []
+        keep, gone, gone_ids, day_keys = [], [], [], []
         if jl.exists():
             stays = [r for r in _raw_day(d) if not hit(line_start(r), r.get("ch"))]
             kept_ids, kept = {r.get("id") for r in stays if not r.get("tomb")}, md_marks(stays)
@@ -1489,14 +1504,16 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
                 if hit(line_start(r), r.get("ch")) and not tomb_needed(r, kept_ids):
                     gone.append(line)
                     gone_ids.append(r.get("id"))
-                    del_keys.append(sync.rec_key(r))
+                    rk = sync.rec_key(r)
+                    del_keys.append(rk)
+                    day_keys.append(rk)
                     if not r.get("tomb"):
                         md_more.append((r["t"], r["t"], r.get("chName")))    # (where the .md has it, if its start was put right)
                     if r.get("user"):
                         who[r["user"]] = min(who.get(r["user"], r["t"]), r["t"])
                 else:
                     keep.append(line)
-        cuts.append((d, jl, md, keep, gone, gone_ids, [(c["start"], c["end"], md_names.get(c["id"])) for c in targets] + md_more, kept))
+        cuts.append((d, jl, md, keep, gone, gone_ids, [(c["start"], c["end"], md_names.get(c["id"])) for c in targets] + md_more, kept, day_ranges, day_keys))
     # The trash first: a disk that can't take it stops the delete before the other computer is told of it.
     # archived calls among them, by whatever id they were archived under
     dead = {k for k in archived if k.startswith("call:") and (call_of(k[5:]) or {}).get("id") in ids}
@@ -1510,11 +1527,12 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
             for u, t in ((u, t) for who in lost.values() for u, t in who.items()):
                 total[u] = min(total.get(u, t), t)
             sync_log_deletion(kind, key, del_ranges, del_keys, total)
-        for d, jl, md, keep, gone, gone_ids, md_stretches, kept in cuts:
+        for d, jl, md, keep, gone, gone_ids, md_stretches, kept, _day_ranges, _day_keys in cuts:
             n_md = cut_day(d, jl, keep, gone, gone_ids, md_stretches, stamp, kept, copies.pop(d, None))
             n_lines += len(gone) if jl.exists() else n_md
             for u, t in lost[d].items():
                 touched[u] = min(touched.get(u, t), t)
+            _prune_qa_day(d, gone_ids)
     except BaseException:
         for p in copies.values():         # days it never got to: nothing of them was deleted
             p.unlink(missing_ok=True)
@@ -1695,13 +1713,13 @@ def write_people_files(hub, uids) -> int:
     for uid in todo:
         un = hub.username_of(uid)
         p_rec = hub.people_dir.get(uid) or {}
-        if not un or uid in skip:
+        if not un or uid in skip or not said.get(uid):
             # All lines deleted (or voice-only again): remove any stale people/<name>.md left behind.
             try:
                 for old_u in {*(p_rec.get("usernames") or []), *([un] if un else [])}:
                     if old_u:
                         cand = safe_file_name(old_u)
-                        if cand.lower() not in names:
+                        if cand.lower() not in names or names.get(cand.lower()) == {uid}:
                             (folder / f"{cand}.md").unlink(missing_ok=True)
                         short_cand = f"{cand}-{uid[-4:]}"
                         if short_cand.lower() not in names:
@@ -1727,14 +1745,20 @@ def write_people_files(hub, uids) -> int:
             old = name if uid in twins else f"{name}-{uid[-4:]}"     # from before the name was shared, or while it was
             if uid in twins or old.lower() not in names:
                 (folder / f"{old}.md").unlink(missing_ok=True)
+            if uid not in twins:
+                (folder / f"{name}-{uid}.md").unlink(missing_ok=True)
             for prev_u in p_rec.get("usernames") or []:
                 if prev_u and prev_u != un:
                     prev_name = safe_file_name(prev_u)
                     if prev_name.lower() != name.lower() and prev_name.lower() not in names:
                         (folder / f"{prev_name}.md").unlink(missing_ok=True)
+                    if prev_name.lower() != name.lower():
                         prev_short = f"{prev_name}-{uid[-4:]}"
                         if prev_short.lower() not in names:
                             (folder / f"{prev_short}.md").unlink(missing_ok=True)
+                        prev_full = f"{prev_name}-{uid}"
+                        if prev_full.lower() not in names:
+                            (folder / f"{prev_full}.md").unlink(missing_ok=True)
             n += 1
         except OSError as e:
             print("people file:", e, flush=True)
@@ -1842,7 +1866,7 @@ class Presence:
     def _load(self):
         recs: dict[str, dict] = {}
         raw_lines: list[str] = []
-        loaded = False
+        loaded = not self.file.exists()
         if self.file.exists():
             for i in range(6):
                 try:
@@ -1861,10 +1885,11 @@ class Presence:
                     continue
                 if presence_ok(r):
                     recs[r["id"]] = r                       # a stint that went on after a cut: the later line wins
+        self._loaded = loaded
         n_lines = len(raw_lines)
         self._set_closed(list(recs.values()))
         self.lines = n_lines
-        if loaded:
+        if loaded and self.file.exists():
             self.prune(force=n_lines != len(self.closed))     # old stints dropped; duplicate lines compacted
         # Stints still open when the server last stopped: closed where they were last seen.
         try:
@@ -1917,9 +1942,41 @@ class Presence:
         except OSError as e:
             print("presence file:", e, flush=True)
 
+    def _ensure_loaded(self) -> bool:
+        """If presence.jsonl was locked at startup, retry loading and merge disk stints before pruning or syncing."""
+        if getattr(self, "_loaded", True):
+            return True
+        if not self.file.exists():
+            self._loaded = True
+            return True
+        try:
+            raw_lines = read_lines(self.file)
+        except OSError:
+            return False
+        disk: dict[str, dict] = {}
+        for line in raw_lines:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if presence_ok(r):
+                disk[r["id"]] = r
+        with self.lock:
+            for r in self.closed:
+                old = disk.get(r["id"])
+                if old is None or r["e"] >= old["e"]:
+                    disk[r["id"]] = r
+            self._set_closed(list(disk.values()))
+            self.own_seen |= {r["u"] for r in self.closed if r.get("own")}
+            self.lines = max(self.lines, len(raw_lines))
+            self._loaded = True
+        return True
+
     def prune(self, now_ms: int | None = None, force: bool = False) -> int:
         """Drop stints that ended more than PRESENCE_KEEP_DAYS ago; rewrite the file (one line per stint).
         Also rewritten when resumed stints left many extra lines."""
+        if not self._ensure_loaded():
+            return 0
         now_ms = now_ms or int(time.time() * 1000)
         cutoff = now_ms - PRESENCE_KEEP_DAYS * 86_400_000
         with self.lock:
@@ -6121,12 +6178,46 @@ def jsonl_days() -> list[str]:
     return sorted(f.stem for f in TRANSCRIPTS.glob("*.jsonl") if DAY_NAME.fullmatch(f.stem))
 
 
+def _prune_qa_day(d: str, gone_ids: list):
+    """Drop deleted question ids from <day>.qa.json and in-memory QA cache so sync doesn't loop."""
+    ids = {i for i in gone_ids if i}
+    if not ids:
+        return
+    p = TRANSCRIPTS / f"{d}.qa.json"
+    if not p.exists() and not (QA_JUDGE and d in QA_JUDGE.res):
+        return
+    try:
+        lock = QA_JUDGE.save_lock if QA_JUDGE else None
+        if lock:
+            lock.acquire()
+        try:
+            got = QA_JUDGE.res.get(d) if QA_JUDGE and d in QA_JUDGE.res else _read_json(p, {})
+            if not isinstance(got, dict) or not (ids & set(got)):
+                return
+            for q in ids:
+                got.pop(q, None)
+            if QA_JUDGE and d in QA_JUDGE.res:
+                QA_JUDGE.res[d] = got
+            if p.exists():
+                tmp = p.with_suffix(".qa.tmp")
+                tmp.write_text(json.dumps(got), encoding="utf-8")
+                swap_in(tmp, p)
+        finally:
+            if lock:
+                lock.release()
+    except OSError:
+        pass
+
+
 def _qa_all() -> dict:
+    gone = {k for e in sync_deletions() for k in e.get("keys") or []}
     out = {}
     for f in TRANSCRIPTS.glob("*.qa.json"):
         v = _read_json(f, {})
         if isinstance(v, dict) and v:
-            out[f.name[:10]] = v
+            clean = {q: r for q, r in v.items() if q not in gone} if gone else v
+            if clean:
+                out[f.name[:10]] = clean
     return out
 
 
@@ -6201,7 +6292,7 @@ def sync_parts(names: list[str] | None = None, *, snap=None) -> dict:
         with PERSONA_BOOK.lock:
             out["personas"] = json.loads(json.dumps(PERSONA_BOOK.data))
     if "study" in want: out["study"] = _study_sync()
-    if "presence" in want: out["presence"] = _presence_own()
+    if "presence" in want and (not (HUB and HUB.presence) or HUB.presence._ensure_loaded()): out["presence"] = _presence_own()
     if "deleted" in want: out["deleted"] = sync_deletions()
     return out
 
@@ -6274,14 +6365,25 @@ def _md_cut(d: str, stretches: list, stamp: str, kept: set = frozenset()) -> int
 
 def _apply_deletion(e: dict, trash_tag: str) -> dict:
     touched: dict[str, int] = {}
+    extra_keys: list[str] = []
     try:
-        return _apply_deletion_days(e, trash_tag, touched)
+        return _apply_deletion_days(e, trash_tag, touched, extra_keys)
     except BaseException:                         # it stopped halfway: the days that did go aren't seen again next time
         lines_went(touched)
+        if extra_keys:
+            try:
+                sync_log_deletion("call", e.get("key"), [], extra_keys, {})
+            except OSError:
+                pass
+        if touched and e.get("kind") != "forget":
+            try:
+                sync_log_deletion("forget", e.get("key"), [], [], touched)
+            except OSError:
+                pass
         raise
 
 
-def _apply_deletion_days(e: dict, trash_tag: str, touched: dict) -> dict:
+def _apply_deletion_days(e: dict, trash_tag: str, touched: dict, extra_keys: list) -> dict:
     """Delete here what a deletion on the other machine took away: its lines by key, its
     stretches, and this machine's own copy of the same call (or channel, or server), which
     can start a little earlier or end a little later than the other machine's.
@@ -6318,7 +6420,6 @@ def _apply_deletion_days(e: dict, trash_tag: str, touched: dict) -> dict:
         ranges = ranges + [x for x in extra if x not in ranges]
     n = 0
     ch_names = {c["ch"]: c.get("chName") for d0 in all_days() for c in day_data(d0)[1] if c.get("ch")}   # channel id -> its name here
-    extra_keys = []                                   # lines cut here beyond what the sender listed (its copy was shorter)
     stamp = trash_stamp("-" + trash_tag)
     for d in all_days():
         jl = TRANSCRIPTS / f"{d}.jsonl"
@@ -6328,7 +6429,7 @@ def _apply_deletion_days(e: dict, trash_tag: str, touched: dict) -> dict:
         # (a channel this machine has no lines of has none in the .md either)
         stretches = [(s, en, ch_names.get(c) if c else None) for s, en, c in ranges if not c or ch_names.get(c)]
         kept: set = set()
-        keep, gone, gone_ids, who = [], [], [], {}
+        keep, gone, gone_ids, day_extra, who = [], [], [], [], {}
         if jl.exists() and (keys or ranges):
             def hit(r):
                 return sync.rec_key(r) in keys or sync.in_ranges({**r, "t": line_start(r)}, ranges, slack=sync.DUP_MS if not r.get("tomb") else 0)
@@ -6345,7 +6446,7 @@ def _apply_deletion_days(e: dict, trash_tag: str, touched: dict) -> dict:
                     gone.append(line)
                     gone_ids.append(r.get("id"))
                     if not r.get("tomb") and sync.rec_key(r) not in keys and not sync.in_ranges(r, sent_ranges, slack=sync.DUP_MS):
-                        extra_keys.append(sync.rec_key(r))
+                        day_extra.append(sync.rec_key(r))
                     if not r.get("tomb"):
                         stretches.append((r["t"], r.get("end", r["t"]), r.get("chName")))
                         if r.get("user"):
@@ -6354,6 +6455,8 @@ def _apply_deletion_days(e: dict, trash_tag: str, touched: dict) -> dict:
                     keep.append(line)
         copy = to_trash(f"{d}-deleted-{stamp}.jsonl", "\n".join(gone) + "\n") if gone else None
         n_md = cut_day(d, jl, keep, gone, gone_ids, stretches, stamp, kept, copy)      # as in _delete_group
+        _prune_qa_day(d, gone_ids)
+        extra_keys.extend(day_extra)
         for u, t in who.items():
             touched[u] = min(touched.get(u, t), t)
         n += len(gone) if jl.exists() else n_md
@@ -6509,6 +6612,8 @@ def sync_import_records(bundle: dict, peer: str) -> dict:
             for d in local_days:
                 index(d)
             targets = {id_day.get(i) for i in rec.get("replaces") or []} - {None}
+            if not targets and (sync.in_ranges(rec, dead_ranges, slack=sync.DUP_MS) or dead_group(rec)):
+                continue
             for td in targets or {day_of(rec["t"])}:
                 writes.setdefault(td, []).append({**rec, "via": tag})
             have.add(k); res["added"] += 1
@@ -6555,7 +6660,7 @@ def sync_import_records(bundle: dict, peer: str) -> dict:
 
 def _call_resolver():
     """A call id from the other machine -> this machine's id for that call (its calls can
-    start a few seconds apart): the call on that day covering the time, nearest start first."""
+    start a few seconds apart or sit on an adjacent local day in another time zone)."""
     calls = {d: day_data(d)[1] for d in all_days()}
     ids = {c["id"] for cs in calls.values() for c in cs}
     deleted = _deleted_stretches()
@@ -6567,7 +6672,19 @@ def _call_resolver():
         except ValueError:
             return i
         hit = _call_at(calls.get(d, []), t, deleted)
-        return hit["id"] if hit else i
+        if hit:
+            return hit["id"]
+        try:
+            dt_t = dt.datetime.fromtimestamp(t / 1000)
+            adj = [dt_t.strftime("%Y-%m-%d"), (dt_t - dt.timedelta(days=1)).strftime("%Y-%m-%d"), (dt_t + dt.timedelta(days=1)).strftime("%Y-%m-%d")]
+        except (OSError, OverflowError, ValueError):
+            adj = []
+        for cd in dict.fromkeys(adj):
+            if cd != d and cd in calls:
+                hit = _call_at(calls[cd], t, deleted)
+                if hit:
+                    return hit["id"]
+        return i
     return resolve
 
 
@@ -6820,11 +6937,20 @@ async def sync_import(name: str, peer: str, mode: str) -> dict:
     before = await asyncio.to_thread(merged_before) if bundle.get("deleted") else {}
     res = await asyncio.to_thread(sync_import_records, bundle, peer)
     if res["touched"] and PERSONA_BOOK:              # lines deleted here: reads since then used them
-        await asyncio.to_thread(PERSONA_BOOK.forget, res["touched"])
+        try:
+            await asyncio.to_thread(PERSONA_BOOK.forget, res["touched"])
+        except OSError as e:
+            print("sync: couldn't update persona reads after delete:", e, flush=True)
     if res["forgets"] and PERSONA_BOOK:              # the other machine's deletion: only reads made while those lines existed
-        await asyncio.to_thread(PERSONA_BOOK.forget_windows, res["forgets"])
+        try:
+            await asyncio.to_thread(PERSONA_BOOK.forget_windows, res["forgets"])
+        except OSError as e:
+            print("sync: couldn't forget persona windows after delete:", e, flush=True)
     if res["deleted"]:
-        await asyncio.to_thread(prune_merges, before)
+        try:
+            await asyncio.to_thread(prune_merges, before)
+        except OSError as e:
+            print("sync: couldn't prune merges after delete:", e, flush=True)
     if HUB:
         HUB.people_dirty |= res["users"] | set(res["touched"])
     refused = None

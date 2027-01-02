@@ -111,8 +111,10 @@ def merge_people(local: dict, remote: dict) -> tuple[dict, set]:
                     lp[k].insert(len(lp[k]) - (had and v != theirs[-1]), v)
         lu, ru = lp.get("username"), rp.get("username")
         if ru and lu != ru:
-            if not lu or (lu in (rp.get("usernames") or []) and ru not in (local.get(uid, {}).get("usernames") or [])):
-                lp["username"] = ru                      # the other machine saw a later rename
+            in_theirs = lu in (rp.get("usernames") or [])
+            in_mine = ru in (local.get(uid, {}).get("usernames") or [])
+            if not lu or (in_theirs and not in_mine) or (in_theirs and in_mine and ru > lu):
+                lp["username"] = ru                      # newer rename, or deterministic tie-break on cycle
             if ru not in lp["usernames"]:
                 lp["usernames"].append(ru)
         firsts = [x for x in (lp.get("first"), rp.get("first")) if isinstance(x, (int, float))]
@@ -236,12 +238,13 @@ def merge_tests(base: dict, local: dict, remote: dict) -> tuple[dict, dict]:
     """Entered test scores: the newest entry or clear wins.
     Each side is {"tests": {uid: {..., at}}, "cleared": {uid: at}}."""
     tests, cleared = {}, {}
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
     for side in (local, remote):
         for uid, at in (side.get("cleared") or {}).items():
-            if isinstance(at, (int, float)) and at > cleared.get(uid, 0):
+            if num(at) and at > cleared.get(uid, 0):
                 cleared[uid] = at
         for uid, t in (side.get("tests") or {}).items():
-            if isinstance(t, dict) and t.get("at", 0) >= tests.get(uid, {}).get("at", -1):
+            if isinstance(t, dict) and num(t.get("at", 0)) and t.get("at", 0) >= tests.get(uid, {}).get("at", -1):
                 tests[uid] = t
     for uid in list(tests):
         if cleared.get(uid, 0) >= tests[uid].get("at", 0):

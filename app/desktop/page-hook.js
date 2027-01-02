@@ -459,7 +459,7 @@
   function emit(entry, t, pcm, rms) {
     const entryStream = hasStreamVideo(entry);
     for (const r of readers.values()) {
-      if (r === entry || r.userId !== entry.userId) continue;
+      if (r === entry || r.userId !== entry.userId || r.pc?.connectionState === 'closed') continue;
       if (entryStream && !hasStreamVideo(r)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
       if (!entry.fromVoiceOp5 && r.fromVoiceOp5 && !hasStreamVideo(r)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
     }

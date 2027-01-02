@@ -1079,5 +1079,63 @@ check(m40.get("ok") and u40_res.get("ok") and d40_res.get("calls") == 1, f"shift
 # _plugin_inside rejects "."
 check(S._plugin_inside(r40, ".") is None and S._plugin_inside(r40, "main.js") == "main.js", "_plugin_inside rejects '.' and accepts normal file")
 
+# ---- 41. v1.13.23: deleted QA pruned; normal 0-line speaker people file removed; imported dead-range tomb skipped; cross-tz call lookup; locked presence startup preserves history; cycled username convergence
+r41 = root / "r41"; r41.mkdir()
+S.ROOT, S.TRANSCRIPTS = r41, r41 / "transcripts"; S.TRANSCRIPTS.mkdir(); S._day_cache.clear(); S._people_cache = None
+t41 = int(S.dt.datetime(2026, 11, 22, 18, 0, 0).timestamp() * 1000)
+h41 = S.Hub("m"); w41 = S.Writer(h41)
+l41 = w41.write(t41, 1.0, ME, "Alice", "prune qa and people file", {"id": "c41", "name": "G"})
+(S.TRANSCRIPTS / "2026-11-22.qa.json").write_text(json.dumps({l41["id"]: {"real": True}}), encoding="utf-8")
+S._day_cache.clear()
+cid41 = S.day_data("2026-11-22")[1][0]["id"]
+# Successful delete prunes <day>.qa.json and removes 0-line normal speaker's people/<name>.md
+h41.people_dir[ME] = {"username": "alice41", "usernames": ["alice41"], "names": ["Alice"], "nicks": []}
+S.write_people_files(h41, [ME])
+had_pf41 = (r41 / "people" / "alice41.md").exists()
+S.delete_group("call", cid41); S._day_cache.clear()
+qa_after41 = json.loads((S.TRANSCRIPTS / "2026-11-22.qa.json").read_text(encoding="utf-8"))
+S.write_people_files(h41, [ME])
+check(had_pf41 and not (r41 / "people" / "alice41.md").exists() and l41["id"] not in qa_after41,
+      f"successful delete prunes qa.json and removes 0-line speaker people file ({had_pf41}, {(r41 / 'people' / 'alice41.md').exists()}, {qa_after41})")
+# Imported tombstone in deleted range without live local target is skipped
+res_tomb41 = S.sync_import_records({"records": [["2026-11-22", {"tomb": True, "t": t41, "replaces": ["other99999"], "ch": "c41"}]]}, "peer41")
+check(res_tomb41["added"] == 0, f"imported tombstone in deleted range with no live local target is skipped ({res_tomb41})")
+# Cross-timezone call lookup resolves adjacent-day label for the same epoch
+w41.write(t41 + 3600000, 1.0, ME, "Alice", "tz call", {"id": "c41b", "name": "G"})
+S._day_cache.clear()
+tz_real = S.day_data("2026-11-22")[1][0]["id"]
+tz_other_day = f"2026-11-21@{t41 + 3600000}"
+check(S._call_lookup()(tz_other_day)["id"] == tz_real and S._call_resolver()(tz_other_day) == tz_real, "cross-timezone call lookup/resolver matches adjacent day by epoch")
+# Locked presence.jsonl at startup never wipes history on prune() and omits presence from sync_parts until loaded
+pf41 = r41 / "presence.jsonl"
+old_stint = {"id": "st41", "u": ME, "c": "c41", "g": "g41", "s": t41 - 10000, "e": t41 - 5000, "cut": False}
+pf41.write_text(json.dumps(old_stint) + "\n", encoding="utf-8")
+real_rl41, real_sl41 = S.read_lines, S.time.sleep
+S.time.sleep = lambda *_: None
+def lock_pf41(p):
+    if p == pf41: raise PermissionError("locked")
+    return real_rl41(p)
+S.read_lines = lock_pf41
+try:
+    pr41 = S.Presence()
+    pr41.prune(force=True)
+    h41.presence = pr41
+    S.HUB, prev_hub41 = h41, S.HUB
+    sp_locked = S.sync_parts(["presence"])
+finally:
+    S.read_lines, S.time.sleep = real_rl41, real_sl41
+sp_unlocked = S.sync_parts(["presence"])
+S.HUB = prev_hub41
+check("presence" not in sp_locked and len(sp_unlocked.get("presence") or []) == 1 and sp_unlocked["presence"][0]["id"] == "st41",
+      f"locked presence.jsonl skips prune/sync until readable and preserves disk history ({sp_locked}, {sp_unlocked})")
+# merge_people converges on cycled username; merge_tests ignores non-numeric at
+import sync as _sy
+pa_41 = {ME: {"username": "alice", "usernames": ["bob", "alice"], "names": [], "nicks": [], "first": 1}}
+pb_41 = {ME: {"username": "bob", "usernames": ["alice", "bob"], "names": [], "nicks": [], "first": 1}}
+ma_41, _ = _sy.merge_people(pa_41, pb_41)
+mb_41, _ = _sy.merge_people(pb_41, pa_41)
+mt_41, _ = _sy.merge_tests({}, {"tests": {ME: {"at": 10}}, "cleared": {}}, {"tests": {ME: {"at": None}}, "cleared": {ME: True}})
+check(ma_41[ME]["username"] == mb_41[ME]["username"] and mt_41[ME]["at"] == 10, f"merge_people converges on cycle and merge_tests ignores bad at ({ma_41[ME]['username']}, {mb_41[ME]['username']}, {mt_41})")
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)
