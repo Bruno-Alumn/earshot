@@ -1119,7 +1119,7 @@ const tests = [
     await h.p.click('#view-people [data-a="cleartest"]');
     await h.until(() => document.querySelector('#modal .danger'));
     await h.p.click('#modal .danger');
-    await h.until(() => clearCalls === 1);
+    await h.until(() => !document.querySelector('#view-people [data-a="cleartest"]'));
     ok('confirming Remove test scores sends clear=1', clearCalls === 1);
     await h.p.click('#view-people .pline');
     await h.until(() => document.querySelector('#shell').dataset.view === 'calls' && document.querySelector('#feed .line.new'));
