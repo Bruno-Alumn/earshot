@@ -407,8 +407,8 @@ svg text { fill: var(--text-muted); font-size: 11px; font-family: inherit; }
 .word .w b { position: relative; font-weight: 550; }
 .word .c { text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
-.tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
-  border-radius: 10px; padding: 8px 10px; font-size: 12px; box-shadow: var(--shadow); max-width: 320px; display: none; }
+.tip { position: fixed; pointer-events: none; z-index: 38; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 10px; padding: 8px 10px; font-size: 12px; box-shadow: var(--shadow); max-width: min(320px, calc(100vw - 16px)); display: none; }
 .tip .t { color: var(--text-muted); font-size: 11px; }
 .seg { display: flex; gap: 2px; background: var(--surface-2); border-radius: 8px; padding: 2px; }
 .seg button { font: inherit; font-size: 11.5px; border: 0; background: transparent; color: var(--text-secondary); padding: 3px 8px; border-radius: 6px; cursor: pointer; }
@@ -1284,7 +1284,7 @@ const today = () => { const d = new Date(); return d.getFullYear() + '-' + Strin
 const fmtTime = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 const fmtHM = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const fmtDur = (s) => { s = Math.round(s); if (s < 60) return s + 's'; const m = Math.floor(s / 60); if (m < 60) return m + 'm ' + String(s % 60).padStart(2,'0') + 's'; return Math.floor(m/60) + 'h ' + String(m % 60).padStart(2,'0') + 'm'; };
-const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
 const STOP = new Set(("a an the and or but if so to of in on at for with from by is are was were be been being am i you he she it we they me him her us them my your his its our their this that these those there here what which who whom whose when where why how not no yes yeah yep ok okay oh uh um like just do does did done have has had having get got go going gonna wanna can could would should will shall may might must im i'm you're it's that's don't dont can't cant didn't isn't i'll i've i'd we're they're let's lets he's she's we've they've you've i'd you'll we'll they'll there's here's who's how's isn't wasn't aren't won't wouldn't couldn't shouldn't doesn't haven't hasn't gonna all any some one two out up down over then than too very really right well also only even now about into just there's what's gotta kinda sort thing things know think mean see say said look want need make come take put give tell much more most many way back still dude bro man guys guy yo hey people coming good because god gotta actually doing getting going saying looking thinking telling wanting needing putting giving having seeing knowing meaning").split(' '));
 
 let compact = false;   // one-screen layout (see setCompact)
@@ -2512,7 +2512,7 @@ function wirePop() {
   $('#pop').querySelectorAll('button[data-upd]').forEach((b) => b.onclick = async () => {
     if (upd?.available) { closePop(); return applyUpdate(); }
     b.textContent = 'Checking…'; b.disabled = true;
-    upd = await api('/api/update/check').catch(() => upd); renderBanner(); refreshPop();
+    upd = await api('/api/update/check').catch(() => upd); renderBanner(); renderSettingsUpdate(); refreshPop();
   });
 }
 // New contents for an element that is drawn over and over: what is the same in both stays, and only the rest is written.
@@ -2700,8 +2700,9 @@ function render(fmt, sections, title) {
   if (fmt === 'csv') return '\ufeff' + 'start,end,speaker,text,server,channel\n'   // (the mark tells Excel it's UTF-8, so names with accents read right)
      + all.map(({ r, c }) => [iso(r.t), iso(r.end), speakerOf(r), r.text, c.guildName || '', chTitle(c)].map(csvCell).join(',')).join('\n') + '\n';
   if (fmt === 'srt') {
-    const t0 = all[0]?.r.t || 0;
-    return all.map(({ r }, i) => `${i + 1}\n${srtTime(r.t - t0)} --> ${srtTime(Math.max(r.end, r.t + 800) - t0)}\n${oneLine(speakerOf(r))}: ${oneLine(r.text)}\n`).join('\n');
+    const ordered = all.slice().sort((a, b) => a.r.t - b.r.t);
+    const t0 = ordered[0]?.r.t || 0;
+    return ordered.map(({ r }, i) => `${i + 1}\n${srtTime(r.t - t0)} --> ${srtTime(Math.max(r.end, r.t + 800) - t0)}\n${oneLine(speakerOf(r))}: ${oneLine(r.text)}\n`).join('\n');
   }
   const out = [];
   if (fmt === 'md') out.push(`# ${title}`, '');
@@ -3763,7 +3764,7 @@ const earshot = window.earshot = Object.freeze({
   transcript: { decorate(fn) { decorators.push(fn); renderFeed(); } },
   data: {
     lines: () => lines.slice(), allLines: () => allLines.slice(), calls: () => calls.slice(), call: () => currentCall() || null,
-    state: () => liveState, speakerOf: (r) => keyOf.get(r), nameFor: (k) => nameFor(k), colorFor: (k) => colorFor(k), stats: () => stats(),
+    state: () => liveState, speakerOf: (r) => keyOf.get(r) ?? (r?.user || (r?.speaker ? 'name:' + r.speaker : '')), nameFor: (k) => nameFor(k), colorFor: (k) => colorFor(k), stats: () => stats(),
   },
   ui: {
     addStyle(css) { const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st); return st; },
@@ -3790,17 +3791,24 @@ const earshot = window.earshot = Object.freeze({
   escape: esc,
 });
 let pluginList = [];
+const pluginState = new Map();
 async function refreshPluginList() {
   const fresh = await fetch('/api/plugins').then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (!Array.isArray(fresh)) return null;
-  const prev = new Map(pluginList.map((p) => [p.id, p]));
   pluginList = fresh.map((p) => {
-    const old = prev.get(p.id);
-    return old ? { ...p, ...(old.loaded ? { loaded: true } : {}), ...(old.error ? { error: old.error } : {}) } : p;
+    const st = pluginState.get(p.id);
+    return st ? { ...p, ...(st.loaded ? { loaded: true } : {}), ...(st.error ? { error: st.error } : {}) } : p;
   });
   return pluginList;
 }
 async function loadPlugins() {
+  const setPlug = (id, patch) => {
+    const st = { ...(pluginState.get(id) || {}), ...patch };
+    if (patch.loaded) delete st.error;
+    pluginState.set(id, st);
+    const cur = pluginList.find((x) => x.id === id);
+    if (cur) { cur.loaded = !!st.loaded; if (st.error) cur.error = st.error; else delete cur.error; }
+  };
   await refreshPluginList();
   for (const pl of pluginList.filter((x) => x.enabled)) {
     const start = async () => {
@@ -3808,10 +3816,11 @@ async function loadPlugins() {
       const mod = await import(`/plugins/${pl.id}/${pl.main}?v=${encodeURIComponent(pl.version || '')}`);
       if (typeof mod.default === 'function') await mod.default(earshot);
     };
-    const run = start().then(() => { pl.loaded = true; delete pl.error; }, (e) => { pl.error = String(e?.message || e).slice(0, 200); console.error('[plugin]', pl.id, e); });
+    const run = start().then(() => setPlug(pl.id, { loaded: true }), (e) => { setPlug(pl.id, { error: String(e?.message || e).slice(0, 200) }); console.error('[plugin]', pl.id, e); });
     // one that never finishes starting mustn't keep the plugins after it from loading
     await Promise.race([run, new Promise((r) => setTimeout(r, 10000))]);
-    if (!pl.loaded && !pl.error) pl.error = 'Still starting after 10 seconds';
+    const st = pluginState.get(pl.id);
+    if (!st?.loaded && !st?.error) setPlug(pl.id, { error: 'Still starting after 10 seconds' });
   }
 }
 
@@ -4520,6 +4529,7 @@ const studyTip = (() => { let t; return () => { if (!t) { t = document.createEle
 function wireTips(root) {
   const tip = studyTip();
   const place = (e) => {
+    tip.style.left = '0px'; tip.style.top = '0px';
     const w = tip.offsetWidth, h = tip.offsetHeight;
     const top = e.clientY - h - 10 < 8 ? e.clientY + 14 : e.clientY - h - 10;
     tip.style.left = Math.max(8, Math.min(e.clientX + 12, innerWidth - w - 8)) + 'px';
@@ -4656,7 +4666,7 @@ function insFindings(I) {
   const ov = top('overRate', enough);
   if (ov.length >= 3 && ov[0].overRate > ov[ov.length - 1].overRate) out.push(`${insWho(ov[0].id, ov[0].name)} cuts in most: ${ov[0].overRate}% of their lines start while someone else is still talking. ${insWho(ov[ov.length - 1].id, ov[ov.length - 1].name)} waits their turn most (${ov[ov.length - 1].overRate}%).`);
   const sw = top('swearRate', enough);
-  if (sw[0] && T.swears) out.push(`${iPct(T.swears, T.words) >= 1 ? `${(100 * T.swears / T.words).toFixed(1)}% of all words are swears` : `${nf(T.swears)} swears in all`}. ${insWho(sw[0].id, sw[0].name)} swears most: ${sw[0].swearRate} per 100 lines.`);
+  if (sw[0] && sw[0].swearRate > 0 && T.swears) out.push(`${iPct(T.swears, T.words) >= 1 ? `${(100 * T.swears / T.words).toFixed(1)}% of all words are swears` : `${nf(T.swears)} swears in all`}. ${insWho(sw[0].id, sw[0].name)} swears most: ${sw[0].swearRate} per 100 lines.`);
   const we = ps.filter((p) => p.selfShare != null && enough(p)).sort((a, b) => a.selfShare - b.selfShare);
   if (we.length >= 3) out.push(`${insWho(we[0].id, we[0].name)} talks most in terms of the group: ${100 - we[0].selfShare}% of their "I" and "we" words are "we". For ${insWho(we[we.length - 1].id, we[we.length - 1].name)} it's ${100 - we[we.length - 1].selfShare}%.`);
   const va = top('variety', (p) => p.variety != null && enough(p));
@@ -4680,7 +4690,10 @@ function insBars(vals, labels, tips, H = 150, label = '') {
   for (let v = 0; v <= top; v += tick) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="sg"/><text x="${L - 6}" y="${y(v) + 3}" class="sy">${v >= 1000 ? (v / 1000) + 'k' : v}</text>`;
   vals.forEach((v, i) => {
     const x = L + i * step + (step - bw) / 2, h = Math.max(0, y(0) - y(v));
-    if (v) g += `<path d="M${x},${y(0)}v${-Math.max(0, h - 3)}q0,-3 3,-3h${bw - 6}q3,0 3,3v${Math.max(0, h - 3)}z" class="ibar"/>`;
+    if (v) {
+      const r = Math.min(3, bw / 2, h / 2);
+      g += `<path d="M${x},${y(0)}v${-Math.max(0, h - r)}q0,${-r} ${r},${-r}h${Math.max(0, bw - 2 * r)}q${r},0 ${r},${r}v${Math.max(0, h - r)}z" class="ibar"/>`;
+    }
     g += `<rect x="${L + i * step}" y="${T}" width="${step}" height="${H - T - B}" class="hit" data-tip="${esc(tips[i])}"/>`;
     if (labels[i]) g += `<text x="${x + bw / 2}" y="${H - 6}" class="sx" text-anchor="middle">${esc(labels[i])}</text>`;
   });
@@ -4758,7 +4771,7 @@ function insTalk(I) {
   const col = cols.find((c) => c[0] === insSort.k) || cols[1];
   const val = col[4] || ((p) => col[0] === 'name' ? insName(p.id, p.name).toLowerCase() : p[col[0]]);
   const rows = I.people.slice().sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * insSort.dir; });
-  const pmax = Math.max(1, ...I.pairs.map((p) => p.ab + p.ba));
+  const pmax = Math.max(1, ...(I.pairs || []).map((p) => p.ab + p.ba));
   return `${insControls(I)}
     <p class="hint" style="margin-top:0">The 40 people who talk most, each with at least 30 lines in this span. Select a heading to sort by it.<span class="with-mouse"> Point at one to see what it counts.</span></p>
     <div class="itable-wrap"><table class="stable itable"><tr>${cols.map(([k, l, d]) => `<th title="${esc(d)}" aria-sort="${k === insSort.k ? (insSort.dir < 0 ? 'descending' : 'ascending') : 'none'}"><button class="isort${k === insSort.k ? ' on' : ''}" data-sort="${k}">${esc(l)}${k === insSort.k ? (insSort.dir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('')}</tr>
@@ -5652,7 +5665,7 @@ function connect() {
       if (c && daysOf(c).some((x) => touched.has(x))) {
         feedStale = true;       // until that redraw, a new line can't simply be added to what's drawn
         // rewrites come a few seconds after each line: one redraw for a burst of them
-        if (document.hidden) { allLines = callRecs(c); lines = linesOf(c, allLines); feedDirty = true; }
+        if (document.hidden) { allLines = callRecs(c); lines = linesOf(c, allLines); rebuildKeys(); feedDirty = true; }
         else throttle('replace', 800, () => { const cc = currentCall(); if (!cc) return; allLines = callRecs(cc); lines = linesOf(cc, allLines); renderAll(); });   // renderFeed keeps the reader's place
       }
       // the sidebar's line and word counts for calls that changed
@@ -5683,7 +5696,7 @@ function connect() {
         addToCall(top, m, !dup);
         rebuildChannels();
         const cur = currentCall();
-        if (cur && cur.calls.includes(top) && document.hidden) { allLines = callRecs(cur); lines = linesOf(cur, allLines); feedDirty = true; if (lines[lines.length - 1] === m && !filter && !query) feedAppended = true; }
+        if (cur && cur.calls.includes(top) && document.hidden) { allLines = callRecs(cur); lines = linesOf(cur, allLines); rebuildKeys(); feedDirty = true; if (lines[lines.length - 1] === m && !filter && !query) feedAppended = true; }
         else if (cur && cur.calls.includes(top)) {
           allLines = callRecs(cur); lines = linesOf(cur, allLines);   // (a channel's lines come from several days)
           const atEnd = lines[lines.length - 1] === m;

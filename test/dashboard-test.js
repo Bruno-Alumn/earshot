@@ -1162,6 +1162,23 @@ const tests = [
     await h.p.click('#view-study [data-tab="group"]');
     await h.until(() => document.querySelector('#view-study #study-retry'));
     ok('Study insights tabs work when /api/study fails, toggle aria-sort, and Compare people offers retry', sortAsc && !!await h.p.$('#view-study #study-retry'));
+    // esc(undefined/null), speakerOf fallback, insBars >= 75 days no negative path h, SRT multi-call ordering
+    const extra = await h.p.evaluate(() => {
+      const escOk = esc(undefined) === '' && esc(null) === '' && esc('<a&b>') === '&lt;a&amp;b&gt;';
+      const spkOk = earshot.data.speakerOf({ user: '100000000000000011', speaker: 'Alice' }) === '100000000000000011'
+        && earshot.data.speakerOf({ speaker: 'Guest' }) === 'name:Guest';
+      const svg = insBars(Array.from({ length: 100 }, (_, i) => i + 1), Array(100).fill(''), Array(100).fill('t'), 150, '100d');
+      const noNegH = !/h-/.test(svg);
+      const srt = render('srt', [
+        { call: { day: '2026-11-10', start: 10000, end: 20000, chName: 'V1', guildName: 'S1' }, lines: [{ t: 15000, end: 16000, speaker: 'Alice', text: 'later start' }] },
+        { call: { day: '2026-11-10', start: 12000, end: 18000, chName: 'V2', guildName: 'S1' }, lines: [{ t: 13000, end: 14000, speaker: 'Bob', text: 'earlier kept' }] },
+      ], 'S1');
+      const srtOk = srt.indexOf('Bob: earlier kept') < srt.indexOf('Alice: later start') && srt.includes('00:00:02,000 --> 00:00:03,000');
+      const tipZ = Number(getComputedStyle(document.querySelector('#tip')).zIndex);
+      const railZ = Number(getComputedStyle(document.querySelector('#rail')).zIndex);
+      return { escOk, spkOk, noNegH, srtOk, tipAboveRail: tipZ > railZ };
+    });
+    ok('esc handles nullish, speakerOf falls back, 100-day insBars avoids negative width, SRT sorts concurrent calls, #tip sits above #rail', extra.escOk && extra.spkOk && extra.noNegH && extra.srtOk && extra.tipAboveRail, extra);
   }),
 ];
 (async () => {
