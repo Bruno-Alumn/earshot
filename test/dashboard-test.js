@@ -494,7 +494,7 @@ const tests = [
     // (older versions could archive a single call)
     const one = 'call:' + dayOf(noon) + R(1).ch; await set(one); m = await menu('.archived-tree .call'); q = await del();
     ok('one archived call of a channel goes alone', left() === 'o1,r1b,r2,r3' && m.includes('Delete archived call…') && /archived call in “Room 1/.test(q), [left(), m, q]);
-    await set(one); await menu('#calls > .call[data-label^="Room 1"]'); await del(); ok('and stays when the rest of its channel goes', left() === 'o1,r1,r2,r3', left());
+    await set(one); await menu('#calls > .call-row > .call[data-label^="Room 1"]'); await del(); ok('and stays when the rest of its channel goes', left() === 'o1,r1,r2,r3', left());
   }),
   () => page('selected words while the transcript redraws', { recs: base() }, async (h) => {
     await h.shows(2);
@@ -1179,6 +1179,104 @@ const tests = [
       return { escOk, spkOk, noNegH, srtOk, tipAboveRail: tipZ > railZ };
     });
     ok('esc handles nullish, speakerOf falls back, 100-day insBars avoids negative width, SRT sorts concurrent calls, #tip sits above #rail', extra.escOk && extra.spkOk && extra.noNegH && extra.srtOk && extra.tipAboveRail, extra);
+  }),
+  () => page('a11y polish: unnested .more, floating drawer dialog, Webshare roving focus, Settings revert & Sync draft', { recs: base(), size: { width: 820, height: 640 }, settings: { personality: true, splitLines: true, vocabulary: 'alpha' }, app: { state: { accounts: [{ id: 'a1', label: 'Main', role: 'main', open: true, signedIn: true, inCall: false }], muted: false, autoJoin: false }, accounts: { accounts: [{ id: 'a1', label: 'Main', role: 'main', open: true, signedIn: true, inCall: false }] }, sync: { name: 'Mac', peers: [{ id: 'p1', name: 'PC', last: {} }], busy: false }, webshare: { hasKey: true }, webshareList: { proxies: [{ id: 'w1', host: '1.1.1.1', port: 80, country: 'US', city: 'New York', valid: true, usedBy: [] }, { id: 'w2', host: '2.2.2.2', port: 80, country: 'DE', city: 'Berlin', valid: true, usedBy: [] }] } } }, async (h) => {
+    await h.shows(2);
+    // 1. Unnested .call-row > button.call + sibling button.more
+    const rowDom = await h.p.evaluate(() => {
+      const r = document.querySelector('#calls .call-row'), c = r?.querySelector(':scope > button.call'), m = r?.querySelector(':scope > button.more');
+      return { ok: !!r && !!c && !!m && !c.contains(m) && /Channel options for/.test(m.getAttribute('aria-label') || '') };
+    });
+    ok('.call-row renders unnested sibling button.call and button.more with channel name label', rowDom.ok, rowDom);
+
+    // 2. Floating drawer opens as dialog, focuses #hq, traps Tab, closes on Escape and restores #toggle-side focus
+    await h.p.click('#toggle-side');
+    const drawerOpen = await h.p.evaluate(() => ({
+      role: document.querySelector('#side').getAttribute('role'),
+      modal: document.querySelector('#side').getAttribute('aria-modal'),
+      exp: document.querySelector('#toggle-side').getAttribute('aria-expanded'),
+      active: document.activeElement?.id,
+    }));
+    ok('floating Calls drawer sets dialog/modal/expanded and focuses #hq', drawerOpen.role === 'dialog' && drawerOpen.modal === 'true' && drawerOpen.exp === 'true' && drawerOpen.active === 'hq', drawerOpen);
+    await h.p.keyboard.press('Escape');
+    const drawerClosed = await h.p.evaluate(() => ({
+      open: document.querySelector('#shell').classList.contains('side-open'),
+      role: document.querySelector('#side').getAttribute('role'),
+      exp: document.querySelector('#toggle-side').getAttribute('aria-expanded'),
+      active: document.activeElement?.id,
+    }));
+    ok('Escape closes floating Calls drawer, clears dialog role, and refocuses #toggle-side', !drawerClosed.open && !drawerClosed.role && drawerClosed.exp === 'false' && drawerClosed.active === 'toggle-side', drawerClosed);
+
+    // 3. #toggle-compact and #p-mute update aria-pressed; earshot.ui.toast does not clobber active toastUndo; earshot.ui.modal focuses close
+    const uiA11y = await h.p.evaluate(() => {
+      setCompact(true, false);
+      const cpOn = document.querySelector('#toggle-compact').getAttribute('aria-pressed');
+      setCompact(false, false);
+      const cpOff = document.querySelector('#toggle-compact').getAttribute('aria-pressed');
+      window.__state({ muted: true });
+      const muOn = document.querySelector('#p-mute').getAttribute('aria-pressed');
+      toastUndo('Archived item', () => {});
+      earshot.ui.toast('Background notice');
+      const undoKept = !!document.querySelector('#toast .undo');
+      document.querySelector('#toast').style.display = 'none';
+      earshot.ui.modal('Plug', '<p>Hi</p>');
+      const modalCloseFocused = document.activeElement?.dataset?.a === 'close';
+      document.querySelector('#modal [data-a="close"]').click();
+      return { cpOn, cpOff, muOn, undoKept, modalCloseFocused };
+    });
+    ok('aria-pressed tracks compact/mute, toast preserves active Undo toast, plugin modal focuses Close', uiA11y.cpOn === 'true' && uiA11y.cpOff === 'false' && uiA11y.muOn === 'true' && uiA11y.undoKept && uiA11y.modalCloseFocused, uiA11y);
+
+    // 4. Webshare roving tabindex + arrow keys + changekey/cancelkey focus
+    await h.p.evaluate(() => openProxy('a1'));
+    await h.until(() => document.querySelector('#modal .pxmode [data-mode="network"]'));
+    await h.p.focus('#modal .pxmode [data-mode="network"]');
+    await h.p.keyboard.press('ArrowRight');
+    await h.until(() => document.querySelector('#modal .wslist [data-wsid]'));
+    const wsCheck = await h.p.evaluate(() => ({
+      tab: document.querySelector('#modal .pxmode [data-mode="webshare"]')?.getAttribute('aria-selected'),
+      tabIdx0: document.querySelector('#modal .pxmode [data-mode="webshare"]')?.tabIndex,
+      tabIdxNet: document.querySelector('#modal .pxmode [data-mode="network"]')?.tabIndex,
+      rowTabs: [...document.querySelectorAll('#modal .wslist [data-wsid]')].map((x) => x.tabIndex),
+    }));
+    await h.p.focus('#modal .wslist [data-wsid]');
+    await h.p.keyboard.press('ArrowDown');
+    const wsMoved = await h.p.evaluate(() => document.activeElement?.dataset?.wsid === 'w1' || document.activeElement?.dataset?.wsid === 'w2');
+    await h.p.click('#modal [data-ws="changekey"]');
+    const keyFocused = await h.p.evaluate(() => document.activeElement?.id === 'wskey');
+    await h.p.click('#modal [data-ws="cancelkey"]');
+    const backFocused = await h.p.evaluate(() => document.activeElement?.dataset?.ws === 'changekey');
+    await h.p.click('#modal [data-a="close"]');
+    ok('Webshare proxy tabs and listbox use roving tabindex with arrow keys and key-form focus restore', wsCheck.tab === 'true' && wsCheck.tabIdx0 === 0 && wsCheck.tabIdxNet === -1 && wsCheck.rowTabs[0] === 0 && wsCheck.rowTabs[1] === -1 && wsMoved && keyFocused && backFocused, { wsCheck, wsMoved, keyFocused, backFocused });
+
+    // 5. Settings: revert on error, live How reads work toggle, dirty vocabulary flush on leave, Sync draft & aria-disabled
+    let savedVocab = null;
+    await h.p.route(/\/api\/settings\?/, (r) => {
+      const u = new URL(r.request().url()).searchParams;
+      if (u.get('key') === 'splitLines') return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ error: 'Disk full' }) });
+      if (u.get('key') === 'vocabulary') { savedVocab = u.get('value'); return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, vocabulary: u.get('value') }) }); }
+      return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+    });
+    await h.p.evaluate(() => showView('settings'));
+    await h.until(() => document.querySelector('#view-settings [data-set="splitLines"]') && document.querySelector('#sync-box [data-s="code"]'));
+    await h.p.click('#view-settings [data-set="splitLines"]');
+    await h.until(() => /Disk full/.test(document.querySelector('#view-settings .smsg')?.textContent || ''));
+    const reverted = await h.p.evaluate(() => document.querySelector('#view-settings [data-set="splitLines"]').checked === true);
+    await h.p.click('#view-settings [data-set="personality"]');
+    await h.until(() => document.querySelector('#view-settings [data-how-row]')?.hidden === true);
+    const howHid = await h.p.evaluate(() => document.querySelector('#view-settings [data-how-row]').hidden === true);
+    // Sync code draft survives redraw; Sync now stays focusable via aria-disabled when busy
+    await h.p.fill('#sync-box [data-s="code"]', '100.64.1.2 ABCD-EFGH');
+    await h.p.evaluate(() => { document.activeElement.blur(); renderSync({ name: 'Mac', peers: [{ id: 'p1', name: 'PC', last: {} }], busy: true }); });
+    const syncUi = await h.p.evaluate(() => ({
+      draft: document.querySelector('#sync-box [data-s="code"]')?.value,
+      nowDis: document.querySelector('#sync-box [data-s="now"]')?.disabled,
+      nowAria: document.querySelector('#sync-box [data-s="now"]')?.getAttribute('aria-disabled'),
+    }));
+    // Dirty vocabulary flushes when leaving Settings
+    await h.p.fill('#view-settings textarea[data-set="vocabulary"]', 'alpha\nbeta');
+    await h.p.evaluate(() => showView('calls'));
+    for (let i = 0; i < 40 && savedVocab !== 'alpha\nbeta'; i++) await h.w(50);
+    ok('Settings reverts failed toggles, toggles How reads work live, flushes dirty vocabulary on leave, and Sync preserves code draft and focusable busy button', reverted && howHid && syncUi.draft === '100.64.1.2 ABCD-EFGH' && !syncUi.nowDis && syncUi.nowAria === 'true' && savedVocab === 'alpha\nbeta', { reverted, howHid, syncUi, savedVocab });
   }),
 ];
 (async () => {

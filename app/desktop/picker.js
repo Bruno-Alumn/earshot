@@ -30,12 +30,13 @@ window.picker.sources().then((s) => {
   section('Earshot', s?.app || []);
   section('Screens', s?.screens || []);
   section('Windows', s?.windows || []);
-  if (s?.note) { const n = document.createElement('div'); n.className = 'sub'; n.style.marginTop = '12px'; n.textContent = s.note; list.appendChild(n); }
-  else if (!list.querySelector('.src')) { const n = document.createElement('div'); n.className = 'sub'; n.style.marginTop = '12px'; n.textContent = 'Nothing available to share right now.'; list.appendChild(n); }
-  list.querySelector('.src')?.click();
+  if (s?.note) { const n = document.createElement('div'); n.className = 'sub'; n.setAttribute('role', 'status'); n.style.marginTop = '12px'; n.textContent = s.note; list.appendChild(n); }
+  else if (!list.querySelector('.src')) { const n = document.createElement('div'); n.className = 'sub'; n.setAttribute('role', 'status'); n.style.marginTop = '12px'; n.textContent = 'Nothing available to share right now.'; list.appendChild(n); }
+  const first = list.querySelector('.src');
+  if (first) { first.click(); first.focus(); }
 }).catch(() => {
   list.textContent = '';
-  const n = document.createElement('div'); n.className = 'sub'; n.style.marginTop = '12px';
+  const n = document.createElement('div'); n.className = 'sub'; n.setAttribute('role', 'status'); n.style.marginTop = '12px';
   n.textContent = "Couldn't list screens and windows. Close this and try again.";
   list.appendChild(n);
 });

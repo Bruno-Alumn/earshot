@@ -14,7 +14,7 @@ h1 { font-size: 14px; margin: 0; font-weight: 600; }
 main { flex: 1; overflow-y: auto; padding: 6px 16px 10px; }
 h2 { font-size: 11.5px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
-button.src { font: inherit; color: inherit; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; cursor: pointer; }
+button.src { font: inherit; color: inherit; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; cursor: pointer; display: flex; flex-direction: column; justify-content: flex-start; }
 button.src:hover { border-color: var(--muted); }
 button.src.on { border-color: var(--sel); box-shadow: 0 0 0 1px var(--sel); }
 button:focus-visible { outline: 2px solid var(--sel); outline-offset: 2px; }
