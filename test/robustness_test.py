@@ -1128,8 +1128,15 @@ sp_unlocked = S.sync_parts(["presence"])
 S.HUB = prev_hub41
 check("presence" not in sp_locked and len(sp_unlocked.get("presence") or []) == 1 and sp_unlocked["presence"][0]["id"] == "st41",
       f"locked presence.jsonl skips prune/sync until readable and preserves disk history ({sp_locked}, {sp_unlocked})")
-# merge_people converges on cycled username; merge_tests ignores non-numeric at
 import sync as _sy
+# a username that changes and changes back: each change has its time, and the time alone doesn't make two computers differ
+U41 = "111111111111111149"; t41 = []
+for name41 in ("alpha", "zed", "zed", "alpha"):
+    h41._learn(U41, {"u": name41}); t41.append(h41.people_dir[U41]["username_at"])
+other41 = {U41: {**h41.people_dir[U41], "username": "zed", "username_at": t41[1]}}
+check(t41[0] < t41[1] == t41[2] < t41[3] and _sy.merge_people(h41.people_dir, other41)[0][U41]["username"] == "alpha" and _sy.merge_people(other41, h41.people_dir)[0][U41]["username"] == "alpha", f"back to an earlier username: it stays, on both computers ({t41})")
+check(S._part_hashes({"people": {U41: {"username": "a", "username_at": 1}}})["people"] == S._part_hashes({"people": {U41: {"username": "a"}}})["people"], "when a username was first seen isn't a difference to sync")
+# merge_people converges on cycled username; merge_tests ignores non-numeric at
 pa_41 = {ME: {"username": "alice", "usernames": ["bob", "alice"], "names": [], "nicks": [], "first": 1}}
 pb_41 = {ME: {"username": "bob", "usernames": ["alice", "bob"], "names": [], "nicks": [], "first": 1}}
 ma_41, _ = _sy.merge_people(pa_41, pb_41)

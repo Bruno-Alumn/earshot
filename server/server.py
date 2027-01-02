@@ -1818,6 +1818,7 @@ class Presence:
         self.own_seen: set = set()               # every id that was one of your accounts (kept out of "in voice with")
         self.lines = 0                           # lines in presence.jsonl (more than stints: compact it)
         self._open_dirty = False
+        self.unsaved: dict[str, dict] = {}       # closed stints that aren't in presence.jsonl yet (it was locked, or the disk full)
         self.peers: dict[str, list] = {}         # the other machine's own stints (sync), kept apart from ours
         self._load()
         self._load_peers()
@@ -1884,17 +1885,21 @@ class Presence:
                     recs[r["id"]] = r                       # a stint that went on after a cut: the later line wins
         self._loaded = loaded
         n_lines = len(raw_lines)
+        try:
+            saved = json.loads(self.open_file.read_text(encoding="utf-8"))
+            left = saved.get("open") or []
+            self.own_seen = {x for x in saved.get("own") or [] if isinstance(x, str)}
+            unsaved = saved.get("unsaved") or []
+        except Exception:
+            left, unsaved = [], []
+        for r in unsaved:
+            if presence_ok(r) and (r["id"] not in recs or recs[r["id"]]["e"] < r["e"]):
+                recs[r["id"]] = self.unsaved[r["id"]] = r
         self._set_closed(list(recs.values()))
         self.lines = n_lines
         if loaded and self.file.exists():
             self.prune(force=n_lines != len(self.closed))     # old stints dropped; duplicate lines compacted
         # Stints still open when the server last stopped: closed where they were last seen.
-        try:
-            saved = json.loads(self.open_file.read_text(encoding="utf-8"))
-            left = saved.get("open") or []
-            self.own_seen = {x for x in saved.get("own") or [] if isinstance(x, str)}
-        except Exception:
-            left = []
         for r in left:
             if presence_ok(r):
                 old = recs.get(r["id"])
@@ -1904,7 +1909,8 @@ class Presence:
                     self._unclose(old)                     # resumed after a cut: this newer copy replaces it
                 self._close(r, r["e"], cut=True)
         self.own_seen |= {r["u"] for r in self.closed if r.get("own")}
-        if left:
+        self._save_closed()
+        if left or unsaved:
             self._write_open()
 
     def _set_closed(self, recs: list[dict]):
@@ -1914,6 +1920,14 @@ class Presence:
             self.by_user.setdefault(r["u"], []).append(r)
 
     def _append(self, rec: dict):
+        self.unsaved[rec["id"]] = rec
+        self._save_closed()
+
+    def _save_closed(self):
+        """Add the closed stints that aren't in the file yet. What can't be written now stays in
+        presence-open.json and is tried again with the next one, and every few minutes."""
+        if not self.unsaved:
+            return
         try:
             lead = ""
             if self.file.exists() and self.file.stat().st_size > 0:
@@ -1922,8 +1936,10 @@ class Presence:
                     if f.read(1) != b"\n":
                         lead = "\n"
             with self.file.open("a", encoding="utf-8") as f:
-                f.write(lead + json.dumps(rec, ensure_ascii=False) + "\n")
-            self.lines += 1
+                f.write(lead + "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in self.unsaved.values()))
+            self.lines += len(self.unsaved)
+            self.unsaved.clear()
+            self._open_dirty = True
         except OSError as e:
             print("presence file:", e, flush=True)
 
@@ -1931,7 +1947,7 @@ class Presence:
         try:
             tmp = self.open_file.with_suffix(".json.tmp")
             with tmp.open("w", encoding="utf-8") as f:
-                f.write(json.dumps({"at": self.updated, "open": list(self.open.values()), "own": sorted(self.own_seen)},
+                f.write(json.dumps({"at": self.updated, "open": list(self.open.values()), "unsaved": list(self.unsaved.values()), "own": sorted(self.own_seen)},
                                    ensure_ascii=False))
                 f.flush(); os.fsync(f.fileno())
             os.replace(tmp, self.open_file)
@@ -1961,6 +1977,8 @@ class Presence:
         with self.lock:
             if getattr(self, "_loaded", True):
                 return True
+            for r in self.open.values():
+                disk.pop(r["id"], None)                 # went on since: it is written again when it ends
             for r in self.closed:
                 old = disk.get(r["id"])
                 if old is None or r["e"] >= old["e"]:
@@ -1990,6 +2008,8 @@ class Presence:
                         f.flush(); os.fsync(f.fileno())
                     os.replace(tmp, self.file)
                     self.lines = len(keep)
+                    self.unsaved.clear()
+                    self._open_dirty = True
                 except OSError as e:
                     print("presence file:", e, flush=True)
             return gone
@@ -2005,6 +2025,7 @@ class Presence:
 
     def _unclose(self, rec: dict):
         """Take a closed stint back out (by identity, searching from the newest: it is near the end)."""
+        self.unsaved.pop(rec["id"], None)
         for lst in (self.closed, self.by_user.get(rec["u"], [])):
             for i in range(len(lst) - 1, -1, -1):
                 if lst[i] is rec:
@@ -2144,6 +2165,8 @@ class Presence:
         """Seconds each pair spent in the same channel, and each person's total (your accounts left out of pairs).
         Runs in the background thread; requests only read the result."""
         self._ensure_loaded()
+        with self.lock:
+            self._save_closed()
         with self.lock:                          # plain tuples: stints can change (a resume) while this runs
             own = set(self.own_seen)
             both = sync.presence_union(self.closed, self._peer_stints()) if self.peers else self.closed
@@ -2611,6 +2634,8 @@ class Hub:
         p = self.people_dir.setdefault(uid, {"username": None, "usernames": [], "names": [], "nicks": [], "first": None})
         now = int(time.time() * 1000)
         changed = p.get("username") != a["u"]
+        if changed:                     # (always later than the last change, also when the clock was set back)
+            p["username_at"] = max(now, sync._name_time(p) + 1)
         p["username"] = a["u"]
         for key, val in (("usernames", a["u"]), ("names", a.get("g")), ("nicks", a.get("n"))):
             val = str(val or "")[:80]
@@ -6309,8 +6334,8 @@ def sync_snapshot() -> dict:
 
 def _part_hashes(p: dict) -> dict:
     """Hashes of what both machines end up sharing, so equal data means equal hashes
-    (a name each machine keeps its own way, or each one's own voice stints, don't count)."""
-    people = {u: {**v, **{k: sorted(v.get(k) or []) for k in ("usernames", "names", "nicks")}} for u, v in (p.get("people") or {}).items() if isinstance(v, dict)}
+    (a name each machine keeps its own way, when a username was first seen, or each one's own voice stints, don't count)."""
+    people = {u: {**{k: x for k, x in v.items() if k != "username_at"}, **{k: sorted(v.get(k) or []) for k in ("usernames", "names", "nicks")}} for u, v in (p.get("people") or {}).items() if isinstance(v, dict)}
     peer = p.get("_peer") or []
     return {
         "people": sync.canon_hash(people),

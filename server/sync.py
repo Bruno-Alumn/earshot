@@ -87,6 +87,12 @@ def in_ranges(r: dict, ranges: list, slack: int = 0) -> bool:
 
 
 # ------------------------------------------------------------------ people.json
+def _name_time(p: dict) -> int:
+    """When this username was first seen in use (ms); 0 when not known (saved by an earlier version)."""
+    v = p.get("username_at")
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
 def merge_people(local: dict, remote: dict) -> tuple[dict, set]:
     """Per person: every name either machine saw. Returns (merged, changed uids)."""
     out = {u: dict(p, usernames=list(p.get("usernames") or []), names=list(p.get("names") or []),
@@ -99,7 +105,8 @@ def merge_people(local: dict, remote: dict) -> tuple[dict, set]:
         if lp is None:
             out[uid] = {"username": rp.get("username"), "usernames": list(rp.get("usernames") or []),
                         "names": list(rp.get("names") or []), "nicks": list(rp.get("nicks") or []),
-                        "first": rp.get("first"), **({"seen": rp["seen"]} if rp.get("seen") else {})}
+                        "first": rp.get("first"), **({"seen": rp["seen"]} if rp.get("seen") else {}),
+                        **({"username_at": _name_time(rp)} if _name_time(rp) else {})}
             changed.add(uid)
             continue
         before = json.dumps(lp, sort_keys=True)
@@ -113,8 +120,18 @@ def merge_people(local: dict, remote: dict) -> tuple[dict, set]:
         if ru and lu != ru:
             in_theirs = lu in (rp.get("usernames") or [])
             in_mine = ru in (local.get(uid, {}).get("usernames") or [])
-            if not lu or (in_theirs and not in_mine) or (in_theirs and in_mine and ru > lu):
-                lp["username"] = ru                      # newer rename, or deterministic tie-break on cycle
+            lt, rt = _name_time(lp), _name_time(rp)
+            if lt and rt and lt != rt:
+                newer = rt > lt                          # both know when: the later one
+            elif in_theirs and in_mine and lt != rt:
+                newer = rt > 0                           # back to an earlier name, and only one side saw it happen
+            else:
+                newer = in_theirs and (not in_mine or ru > lu)      # a rename not seen here yet; else the same pick on both
+            if not lu or newer:
+                lp["username"] = ru
+                lp.pop("username_at", None)
+                if rt:
+                    lp["username_at"] = rt
             if ru not in lp["usernames"]:
                 lp["usernames"].append(ru)
         firsts = [x for x in (lp.get("first"), rp.get("first")) if isinstance(x, (int, float))]

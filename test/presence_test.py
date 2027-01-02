@@ -374,6 +374,26 @@ L.recompute(T + 200_000); L.recompute(T + 200_000)
 check(sorted(x["id"] for x in L.closed) == ["d1", "d2", "n1"], f"once it can be read, each stay is there once ({[x['id'] for x in L.closed]})")
 check(next(x for x in L.closed if x["id"] == "d2")["e"] == T + 90_000, "the longer end of a stay that went on is kept")
 check(len(L.by_user[A]) == 1 and len(L.by_user[B]) == 1, "nobody's stays are doubled")
+
+# --- a stay that couldn't be written (the file was in use, or the disk full) isn't lost when the server restarts
+pf.write_text(json.dumps(st("d1", A, 0, 100_000)) + "\n", encoding="utf-8"); (pf.parent / "presence-open.json").unlink(missing_ok=True)
+opened, holding = Path.open, True
+def held(self, mode="r", *a, **k):
+    if holding and self == pf and "r" not in mode: raise PermissionError("in use")
+    return opened(self, mode, *a, **k)
+lines = lambda: [json.loads(x)["id"] for x in pf.read_text(encoding="utf-8").splitlines()]
+Path.open = held
+try:
+    L = S.Presence(); L._close(st("x1", B, 0, 60_000), T + 60_000, cut=False); L.shutdown()
+    L = S.Presence(); x1 = [x for x in L.closed if x["id"] == "x1"]
+    check("d1" in lines(), "the history on disk stays whole")
+    check(len(x1) == 1 and x1[0]["cut"] is False and x1[0]["e"] == T + 60_000, "a stay that couldn't be written is there after a restart, as it ended")
+    L._close(st("x2", D, 0, 70_000), T + 70_000, cut=False); holding = False; L.recompute(T + 200_000)
+    check(sorted(lines()) == ["d1", "x1", "x2"], f"and is written once the file is free ({lines()})")
+    L.shutdown(); L = S.Presence()
+    check(sorted(x["id"] for x in L.closed) == ["d1", "x1", "x2"] and sorted(lines()) == ["d1", "x1", "x2"] and not L.unsaved, "once, also after the next restart")
+finally:
+    Path.open = opened
 if kept is None: pf.unlink()
 else: pf.write_text(kept, encoding="utf-8")
 

@@ -54,6 +54,16 @@ def both(mine, theirs, k="names"):
     return out[U][k] if sync.merge_people(out, at(theirs))[1] == set() else "changes again"
 ok("people: an earlier name from the other machine doesn't become the one shown", both(["A", "B"], ["Old", "A"]) == ["A", "Old", "B"] and both(["A", "B"], ["Old", "B"], "nicks") == ["A", "Old", "B"])
 ok("people: a newer one from there does, after what came before it", both(["A"], ["Old", "A", "New"]) == ["Old", "A", "New"] and both([], ["A", "B", "C"]) == ["A", "B", "C"] and both(["A"], []) == ["A"])
+# a -> b -> a: both know both names, so only when each was first seen tells which is the one in use
+def who(mine, t1, theirs, t2):
+    at = lambda v, t: {U: {"username": v, "usernames": ["alpha", "zed"], "names": [], "nicks": [], "first": 1, **({"username_at": t} if t is not None else {})}}
+    a, b = at(mine, t1), at(theirs, t2)
+    return tuple(sync.merge_people(x, y)[0][U]["username"] for x, y in ((a, b), (b, a)))
+ok("people: back to an earlier username: the later one counts on both computers", who("alpha", 300, "zed", 200) == ("alpha",) * 2 and who("alpha", 200, "zed", 300) == ("zed",) * 2, )
+ok("people: a time that only one of them has counts too", who("alpha", 300, "zed", None) == ("alpha",) * 2 and who("alpha", "x", "zed", True) == ("zed",) * 2)
+q = sync.merge_people({}, {U: {"username": "a", "usernames": ["a"], "username_at": 7}})[0]
+ok("people: the time comes along with a new person and a newer name", q[U]["username_at"] == 7 and sync.merge_people(q, {U: {"username": "b", "usernames": ["a", "b"], "username_at": 9}})[0][U]["username_at"] == 9)
+ok("people: and goes when the newer name has none (an earlier version)", "username_at" not in sync.merge_people(q, {U: {"username": "b", "usernames": ["a", "b"]}})[0][U])
 
 # names
 N, n = sync.merge_names({"1": "Local"}, {"1": "Remote", "2": "New", "3": "user-1234"})
