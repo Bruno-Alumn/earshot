@@ -3,7 +3,7 @@
 A plugin is a folder in `plugins/` with a `manifest.json` and a JavaScript
 module. It runs inside the dashboard and can add panels, mark up transcript
 lines, add header buttons, restyle anything and react to new lines as they
-arrive. Plugins are off until you turn them on in **Settings › Plugins**, and
+arrive. Plugins are off until you turn them on in **Settings → App → Plugins**, and
 changes apply when the dashboard reloads (<kbd>⌘</kbd><kbd>R</kbd>).
 
 [`plugins/example-questions`](plugins/example-questions) is a complete
@@ -57,7 +57,7 @@ export default function (earshot) {
 
 | Call | What it does |
 |:--|:--|
-| `earshot.panels.add({ id, title, render(body, earshot, card), show, grow })` | Adds a panel. It appears in the last column the first time (`show: false` keeps it in **Customize › Add a panel**). `grow` 1–3 makes it share the column's height. Returns the card element. |
+| `earshot.panels.add({ id, title, render(body, earshot, card), show, grow })` | Adds a panel. It appears in the last column the first time (`show: false` keeps it in **Edit layout → Add a panel**). `grow` 1–3 makes it share the column's height. Returns the card element. |
 | `earshot.panels.remove(id)` | Removes a panel this plugin added. |
 | `earshot.panels.list()`, `earshot.panels.element(id)` | Every panel id, built-in ones included, and a panel's element, for changing built-in panels. |
 | `earshot.transcript.decorate(fn)` | `fn(line)` returns HTML added after that line's text, or nothing. Escape anything you take from the transcript with `earshot.escape`. |
@@ -77,7 +77,7 @@ with `t` and `end` in milliseconds since 1970.
 
 ## Changing the layout without a plugin
 
-**Customize** (the layout button in the header) lets anyone drag panels
+**Edit layout** (in the header) lets anyone drag panels
 between columns, size them, hide them, change the number of columns and
 bring hidden panels back, including panels from plugins. Normal and compact
 mode each keep their own layout, and **Reset** restores the default.

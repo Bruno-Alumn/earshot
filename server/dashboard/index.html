@@ -1786,7 +1786,7 @@ function renderBars(s) {
     </div>`).join('') || `<div class="empty" style="padding:8px">${missedOf(currentCall()) ? 'Not read yet' : 'No one has spoken yet'}</div>`);
   const tm = $('#talkmeta'), tmText = filter ? `Showing ${nameFor(filter)} · Show everyone` : 'click a name to filter';
   if (tm.textContent !== tmText) {   // rewritten only when it changes, so a focused "Show everyone" keeps focus through live updates
-    if (filter) { tm.innerHTML = `<button class="linkbtn" id="talk-clear" title="Show every speaker's lines again">${esc(tmText)}</button>`; $('#talk-clear').onclick = () => { const k = filter; if (!k) return; setFilter(k); $(`#bars .bar-row[data-k="${CSS.escape(k)}"] .read`)?.focus({ preventScroll: true }); }; }   // focus stays in Talk time, not lost to the page
+    if (filter) { tm.innerHTML = `<button class="linkbtn" id="talk-clear" title="Show every speaker's lines again">${esc(tmText)}</button>`; $('#talk-clear').onclick = () => { const k = filter; if (!k) return; setFilter(k); $(`#bars .bar-row[data-k="${CSS.escape(k)}"] .name`)?.focus({ preventScroll: true }); }; }   // focus stays in Talk time, not lost to the page
     else tm.textContent = tmText;
   }
   if (!barsChanged) return;
@@ -2608,7 +2608,25 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape') closePop(); });
 // ------------------------------------------------------------ updates
 let upd = null, updDismissed = null;
 try { updDismissed = localStorage.getItem('ct-upd-dismissed'); } catch {}
-async function loadUpdate() { upd = await fetch('/api/update').then((r) => (r.ok ? r.json() : null)).catch(() => null); renderBanner(); }
+async function loadUpdate() { upd = await fetch('/api/update').then((r) => (r.ok ? r.json() : null)).catch(() => null); renderBanner(); renderSettingsUpdate(); }
+function renderSettingsUpdate() {
+  const row = document.querySelector('#view-settings #set-upd'); if (!row) return;
+  const ver = row.querySelector('b'), sm = row.querySelector('small'), acts = row.querySelector('.keyin');
+  if (ver && upd?.current) ver.textContent = 'Version ' + upd.current;
+  if (sm && upd) sm.textContent = upd.applied?.ok ? `Updated to v${upd.applied.version}. Restart the app to finish.` : upd.available ? `${upd.latest} is available.` : upd.checked ? `Last checked ${ago(upd.checked * 1000)}.` : '';
+  const old = acts?.querySelector('[data-a="update"]');
+  if (upd?.available && !upd?.applied?.ok) {
+    if (!old && acts) {
+      const ub = document.createElement('button'); ub.dataset.a = 'update'; ub.className = 'primary'; ub.textContent = 'Update now';
+      acts.appendChild(ub);
+    }
+    const ub = acts?.querySelector('[data-a="update"]');
+    if (ub) ub.onclick = () => {
+      updDismissed = null; try { localStorage.removeItem('ct-upd-dismissed'); } catch {}
+      showView('calls'); applyUpdate();
+    };
+  } else old?.remove();
+}
 function renderBanner() {
   const b = $('#banner');
   const applied = upd?.applied;
@@ -3045,7 +3063,7 @@ async function renderPeoplePage(focusId) {
   host.innerHTML = `<div class="page people-page">
     <div class="pp-list">
       <div class="page-h"><h1>People</h1><p>Everyone who has spoken, matched by their Discord account, so every name they used is the same person. Whoever spoke last is first.</p></div>
-      <input type="search" id="pq" placeholder="Search names and usernames…" value="${esc(peopleQ)}" aria-label="Search people">
+      <input type="search" id="pq" placeholder="Search names and usernames…" value="${esc(peopleQ)}" aria-label="Search people"${list.length ? '' : ' disabled'}>
       <div class="plist" id="plist" aria-label="People"></div>
     </div>
     <div class="pp-detail" id="pdetail"></div></div>`;
@@ -3122,7 +3140,11 @@ async function renderPeoplePage(focusId) {
         S.tests = res.tests; testOpen = false; draft = null; sec.querySelector('.sform')?.remove(); if (studyCache) studyCache.S.tests = res.tests; paint();
       };
       sec.querySelector('[data-a="savetest"]')?.addEventListener('click', () => saveTest(false));
-      sec.querySelector('[data-a="cleartest"]')?.addEventListener('click', () => saveTest(true));
+      sec.querySelector('[data-a="cleartest"]')?.addEventListener('click', async () => {
+        if (!(await confirmBox(`Remove ${p.name}'s test scores?`, 'Their saved Big Five test scores will be removed. Their personality reads stay.', 'You can enter test scores again any time.', 'Remove'))) return;
+        if (!alive()) return;
+        saveTest(true);
+      });
       wireTips(sec);
       if (fsel) sec.querySelector(fsel)?.focus({ preventScroll: true });
       const sv = sec.querySelector('.stile svg'), w = sv ? Math.round(sv.clientWidth) : 0;
@@ -3893,11 +3915,12 @@ async function renderSettingsPage(keepScroll, keyNote) {
     if (k === 'personaModel') { await loadPersonaInfo(); if (v === 'claude' && !personaInfo?.claudeKey) { say('Saved. Add a Claude API key below; until then LFM3 writes the reads.'); return; } }
     say(k === 'language' ? 'Saved. The model reloads with the new language.' : 'Saved.');
   });
-  const keyBtn = page.querySelector('[data-a="savekey"]');
+  const keyBtn = page.querySelector('[data-a="savekey"]'), delBtn = page.querySelector('[data-a="delkey"]');
   const setKey = async (k) => {
+    keyBtn.disabled = true; if (delBtn) delBtn.disabled = true;
     msg(k ? 'Checking the key with Anthropic…' : 'Removing…', keyBtn);
     const r = await fetch('/api/persona/key', { method: 'POST', headers: { 'X-CT': '1', 'X-Key': k } }).then((x) => x.json()).catch(() => ({ error: 'The server isn\'t running.' }));
-    if (r.error) { msg(r.error, keyBtn); return; }
+    if (r.error) { keyBtn.disabled = false; if (delBtn) delBtn.disabled = false; msg(r.error, keyBtn); return; }
     personaInfo = r;
     await renderSettingsPage(true, !k ? 'Key removed. LFM3 writes the reads.' : r.online ? 'Key saved. Claude writes the next reads.' : 'Key saved. LFM3 is still picked above, so it writes the reads.');
   };
@@ -3912,30 +3935,13 @@ async function renderSettingsPage(keepScroll, keyNote) {
   on('delkey', () => setKey(''));
   on('how', () => openHowReads());
   on('plugdir', () => desk.openPluginsFolder?.());
-  const wireUpd = () => {
-    const row = page.querySelector('#set-upd'); if (!row) return;
-    const sm = row.querySelector('small'), acts = row.querySelector('.keyin');
-    if (sm && upd) sm.textContent = upd.applied?.ok ? `Updated to v${upd.applied.version}. Restart the app to finish.` : upd.available ? `${upd.latest} is available.` : upd.checked ? `Last checked ${ago(upd.checked * 1000)}.` : '';
-    const old = acts.querySelector('[data-a="update"]');
-    if (upd?.available && !upd?.applied?.ok) {
-      if (!old) {
-        const ub = document.createElement('button'); ub.dataset.a = 'update'; ub.className = 'primary'; ub.textContent = 'Update now';
-        acts.appendChild(ub);
-      }
-      acts.querySelector('[data-a="update"]').onclick = () => {
-        updDismissed = null; try { localStorage.removeItem('ct-upd-dismissed'); } catch {}
-        showView('calls'); applyUpdate();
-      };
-    } else old?.remove();
-  };
-  wireUpd();
+  renderSettingsUpdate();
   on('check', async (e) => {
     const b = e.currentTarget; msg('Checking…', b); b.disabled = true;
     const ok = await fetch('/api/update/check', { method: 'POST', headers: { 'X-CT': '1' } }).then((r) => r.ok).catch(() => false);
     await loadUpdate();
     b.disabled = false;
     msg(!ok && !upd ? 'Couldn\'t check for updates.' : upd?.available ? `${upd.latest} is available.` : upd?.error || 'You have the latest version.', b);
-    wireUpd();
   });
   if (keyNote) msg(keyNote, keyBtn);
   settingsSpy(page);
@@ -4708,26 +4714,26 @@ function insOverview(I) {
     ${days}
     <h2 class="sh2">Time of day <small>lines said in each hour</small></h2>${insBars(I.hours, I.hours.map((_, h) => h % 3 ? '' : hourName(h)), I.hours.map((v, h) => `${hourName(h)}: ${iPlural(v, 'line')}`), 150, 'Lines by hour of day')}
     ${insHeat(I)}
-    <h2 class="sh2">Channels</h2>
-    <div class="itable-wrap"><table class="stable"><tr><th>Channel</th><th>Lines</th><th>People</th><th>Busiest hour</th><th>Who talks most</th></tr>${I.channels.map((c) => `<tr><td>${esc(c.name)}<small class="un"> · ${esc(c.server || '')}</small></td><td>${nf(c.lines)}</td><td>${c.people}</td><td>${esc(hourName(c.peakHour))}</td><td>${c.top.map((t) => `${insWho(t.id, t.name)} ${t.share}%`).join(', ')}</td></tr>`).join('')}</table></div>`;
+    ${(I.channels || []).length ? `<h2 class="sh2">Channels</h2>
+    <div class="itable-wrap"><table class="stable"><tr><th>Channel</th><th>Lines</th><th>People</th><th>Busiest hour</th><th>Who talks most</th></tr>${I.channels.map((c) => `<tr><td>${esc(c.name)}<small class="un"> · ${esc(c.server || '')}</small></td><td>${nf(c.lines)}</td><td>${c.people}</td><td>${esc(hourName(c.peakHour))}</td><td>${c.top.map((t) => `${insWho(t.id, t.name)} ${t.share}%`).join(', ')}</td></tr>`).join('')}</table></div>` : ''}`;
 }
 
 function insWords(I) {
   if (!I.totals.lines) return `${insNothing(I)}`;
-  const max = Math.max(1, ...I.words.map((w) => w.n));
+  const words = I.words || [], ph2 = I.phrases || [], ph3 = I.phrases3 || [], sw = I.swearWords || [];
+  const max = Math.max(1, ...words.map((w) => w.n));
   const wbtn = (w, n) => `<button class="iword" data-q="${esc(w)}" title="Search every transcript for “${esc(w)}”">${esc(w)}<small>${nf(n)}</small></button>`;
-  const bars = I.words.slice(0, 30).map((w) => `<button class="ibrow" data-q="${esc(w.w)}" title="Search every transcript for “${esc(w.w)}”"><span>${esc(w.w)}</span><i style="width:${(100 * w.n / max).toFixed(1)}%"></i><b>${nf(w.n)}</b></button>`).join('');
-  const sw = I.swearWords;
-  const sig = I.people.filter((p) => p.signature.length).slice(0, 20);
+  const bars = words.slice(0, 30).map((w) => `<button class="ibrow" data-q="${esc(w.w)}" title="Search every transcript for “${esc(w.w)}”"><span>${esc(w.w)}</span><i style="width:${(100 * w.n / max).toFixed(1)}%"></i><b>${nf(w.n)}</b></button>`).join('');
+  const sig = (I.people || []).filter((p) => (p.signature || []).length).slice(0, 20);
   return `${insControls(I)}
-    <h2 class="sh2">Most used words <small>leaving out small words like "the", "yeah" and "like" · select one to search for it</small></h2><div class="ibars">${bars}</div>
-    <h2 class="sh2">Common phrases <small>two words</small></h2><div class="iwords">${I.phrases.map((p) => wbtn(p.w, p.n)).join('')}</div>
-    <h2 class="sh2">Common phrases <small>three words</small></h2><div class="iwords">${I.phrases3.map((p) => wbtn(p.w, p.n)).join('')}</div>
-    ${I.rising.length ? `<h2 class="sh2">New and rising <small>said far more in the last 24 hours than before</small></h2>
+    ${words.length ? `<h2 class="sh2">Most used words <small>leaving out small words like "the", "yeah" and "like" · select one to search for it</small></h2><div class="ibars">${bars}</div>` : '<h2 class="sh2">Most used words</h2><div class="hint">Not enough words in this span yet.</div>'}
+    ${ph2.length ? `<h2 class="sh2">Common phrases <small>two words</small></h2><div class="iwords">${ph2.map((p) => wbtn(p.w, p.n)).join('')}</div>` : ''}
+    ${ph3.length ? `<h2 class="sh2">Common phrases <small>three words</small></h2><div class="iwords">${ph3.map((p) => wbtn(p.w, p.n)).join('')}</div>` : ''}
+    ${(I.rising || []).length ? `<h2 class="sh2">New and rising <small>said far more in the last 24 hours than before</small></h2>
       <div class="itable-wrap"><table class="stable"><tr><th>Word</th><th>Last 24 hours</th><th>Before</th><th title="How much more often, allowing for how much was said in each span">More often</th></tr>${I.rising.map((r) => `<tr><td>${wbtn(r.w, r.now)}</td><td>${nf(r.now)}</td><td>${nf(r.before)}</td><td>${r.before ? r.x + '×' : 'new'}</td></tr>`).join('')}</table></div>`
       : I.period === '24h' ? '' : '<h2 class="sh2">New and rising</h2><div class="hint">Nothing stands out in the last 24 hours compared with before.</div>'}
-    <h2 class="sh2">Each person's own words <small>words and phrases they use far more than everyone else</small></h2>
-    <div class="itable-wrap"><table class="stable isig"><tr><th>Person</th><th>Their words</th><th>Their phrases</th></tr>${sig.map((p) => `<tr><td>${insWho(p.id, p.name)}</td><td>${p.signature.map((s) => `<span class="iw" title="${nf(s.n)} times">${esc(s.w)}</span>`).join(' ')}</td><td>${p.phrases.map((s) => `<span class="iw" title="${nf(s.n)} times">${esc(s.g)}</span>`).join(' ') || '<span class="un">–</span>'}</td></tr>`).join('')}</table></div>
+    ${sig.length ? `<h2 class="sh2">Each person's own words <small>words and phrases they use far more than everyone else</small></h2>
+    <div class="itable-wrap"><table class="stable isig"><tr><th>Person</th><th>Their words</th><th>Their phrases</th></tr>${sig.map((p) => `<tr><td>${insWho(p.id, p.name)}</td><td>${p.signature.map((s) => `<span class="iw" title="${nf(s.n)} times">${esc(s.w)}</span>`).join(' ')}</td><td>${p.phrases.map((s) => `<span class="iw" title="${nf(s.n)} times">${esc(s.g)}</span>`).join(' ') || '<span class="un">–</span>'}</td></tr>`).join('')}</table></div>` : ''}
     ${sw.length ? `<h2 class="sh2">Swearing <small>${nf(I.totals.swears)} in all, ${(100 * I.totals.swears / Math.max(1, I.totals.words)).toFixed(1)}% of words</small></h2><div class="iwords">${sw.map((w) => wbtn(w.w, w.n)).join('')}</div>` : ''}`;
 }
 
@@ -4757,9 +4763,9 @@ function insTalk(I) {
     <p class="hint" style="margin-top:0">The 40 people who talk most, each with at least 30 lines in this span. Select a heading to sort by it.<span class="with-mouse"> Point at one to see what it counts.</span></p>
     <div class="itable-wrap"><table class="stable itable"><tr>${cols.map(([k, l, d]) => `<th title="${esc(d)}" aria-sort="${k === insSort.k ? (insSort.dir < 0 ? 'descending' : 'ascending') : 'none'}"><button class="isort${k === insSort.k ? ' on' : ''}" data-sort="${k}">${esc(l)}${k === insSort.k ? (insSort.dir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('')}</tr>
       ${rows.map((p) => `<tr>${cols.map((c) => `<td>${c[3](p)}</td>`).join('')}</tr>`).join('')}</table></div>
-    <h2 class="sh2">Who replies to whom <small>a line said within 3 seconds of someone else's counts as a reply</small></h2>
+    ${(I.pairs || []).length ? `<h2 class="sh2">Who replies to whom <small>a line said within 3 seconds of someone else's counts as a reply</small></h2>
     <div class="ipairs">${I.pairs.map((p) => `<div class="ipair"><span>${insWho(p.a, p.aName)} <span class="un">and</span> ${insWho(p.b, p.bName)}</span><i><em ${p.ab ? '' : 'hidden'} style="width:${(100 * p.ab / pmax).toFixed(1)}%" data-tip="${esc(`${insName(p.b, p.bName)} replying to ${insName(p.a, p.aName)}: ${p.ab}`)}"></em><em class="b" ${p.ba ? '' : 'hidden'} style="width:${(100 * p.ba / pmax).toFixed(1)}%" data-tip="${esc(`${insName(p.a, p.aName)} replying to ${insName(p.b, p.bName)}: ${p.ba}`)}"></em></i><b>${nf(p.ab + p.ba)}</b></div>`).join('')}</div>
-    <p class="hint">The stronger part is the second person replying to the first, the fainter part the other way round. These count timing only: a quick line after someone else's is usually, not always, a reply.</p>`;
+    <p class="hint">The stronger part is the second person replying to the first, the fainter part the other way round. These count timing only: a quick line after someone else's is usually, not always, a reply.</p>` : ''}`;
 }
 
 function wireInsights(box, repaint) {
@@ -4781,7 +4787,6 @@ async function renderStudyPage() {
   if (!box.firstChild) box.innerHTML = '<div class="page"><div class="pwait"><span class="s"></span>Loading…</div></div>';
   const reads = serverSettings?.personality !== false;          // the read tabs only while personality reads are on
   const S = reads ? await getStudy(true) : null;
-  if (reads && !S) { box.innerHTML = '<div class="page"><p>The server isn\'t running.</p></div>'; return; }
   if (curView !== 'study') return;
   const people = S ? S.people : [];
   let paintSeq = 0;
@@ -4886,15 +4891,16 @@ async function renderStudyPage() {
     <h2 class="sh2">Agreement per code</h2>${codeTable()}
     <p class="hint"><button class="linkbtn" data-a="how">How reads work</button>: the steps, the full codebook and the rules.</p>`;
 
+  const noReadsBox = '<div class="empty-box">Couldn\'t load personality reads. Check that Earshot\'s server is running.<br><button id="study-retry" style="margin-top:10px">Try again</button></div>';
   function paint(keep = null) {
     const tabs = [['overview', 'Overview', 'What stands out and when people talk'], ['words', 'Word patterns', 'Words, phrases and what\'s new'],
       ['talk', 'How people talk', 'Each person\'s style and who replies to whom'],
-      ...(S ? [['group', 'Compare people', 'Everyone on one personality trait'], ['check', 'Check the reads', 'Fairness, tests and coder agreement']] : [])];
+      ...(reads ? [['group', 'Compare people', 'Everyone on one personality trait'], ['check', 'Check the reads', 'Fairness, tests and coder agreement']] : [])];
     if (!tabs.some(([k]) => k === studyTab)) studyTab = 'overview';
     const insTab = ['overview', 'words', 'talk'].includes(studyTab);
-    const insHtml = (I) => !I ? '<p>The server isn\'t running.</p>' : studyTab === 'words' ? insWords(I) : studyTab === 'talk' ? insTalk(I) : insOverview(I);
+    const insHtml = (I) => !I ? '<div class="empty-box">The server isn\'t running.<br><button id="study-retry" style="margin-top:10px">Try again</button></div>' : studyTab === 'words' ? insWords(I) : studyTab === 'talk' ? insTalk(I) : insOverview(I);
     const ready = insTab && insCache && insCache.key === insOpts.srv + '|' + insOpts.period && Date.now() - insCache.at < 60000 ? insCache.I : null;
-    const body = insTab ? `<div class="ins-body">${ready ? insHtml(ready) : '<div class="pwait"><span class="s"></span>Going through every line…</div>'}</div>` : studyTab === 'check' ? checkTab() : groupTab();
+    const body = insTab ? `<div class="ins-body">${ready ? insHtml(ready) : '<div class="pwait"><span class="s"></span>Going through every line…</div>'}</div>` : !S ? noReadsBox : studyTab === 'check' ? checkTab() : groupTab();
     const cur = tabs.find(([k]) => k === studyTab);
     box.innerHTML = `<div class="page sub-page study-page">
       <nav class="subnav" aria-label="Study"><div class="subnav-h">Study</div>${tabs.map(([k, l, d]) => `<button data-tab="${k}" class="${k === studyTab ? 'on' : ''}" aria-current="${k === studyTab ? 'page' : 'false'}"><b>${l}</b><small>${d}</small></button>`).join('')}</nav>
@@ -4903,6 +4909,8 @@ async function renderStudyPage() {
     box.querySelector('[data-s="trait"]')?.addEventListener('change', (e) => { studyGroupTrait = e.target.value; paint(); box.querySelector('[data-s="trait"]')?.focus(); });
     box.querySelectorAll('[data-person]').forEach((b) => b.onclick = () => openPeople(b.dataset.person));
     box.querySelector('[data-a="how"]')?.addEventListener('click', () => openHowReads());
+    const wireRetry = (root) => { const rb = root.querySelector('#study-retry'); if (rb) rb.onclick = () => { insCache = null; studyCache = null; renderStudyPage(); }; };
+    wireRetry(box);
     wireTips(box);
     const restore = (root) => {
       if (!keep) return;
@@ -4918,7 +4926,7 @@ async function renderStudyPage() {
           if (my !== paintSeq || curView !== 'study' || !el.isConnected) return;
           el.innerHTML = insHtml(I);
           el.querySelectorAll('[data-person]').forEach((b) => b.onclick = () => openPeople(b.dataset.person));
-          wireTips(el); wireInsights(el, paint); restore(el);
+          wireRetry(el); wireTips(el); wireInsights(el, paint); restore(el);
         });
       }
     }
@@ -5129,7 +5137,13 @@ function persRest(top) {
 // refresh doesn't swallow clicks or reset the scroll for nothing.
 function setPers(box, html) {
   if (html === box.dataset.html || pressing(box)) return false;
-  box.innerHTML = html; box.dataset.html = html; return true;
+  const ae = box.contains(document.activeElement) ? document.activeElement : null;
+  const fsel = ae?.classList?.contains('tog') ? '.pers-rest .tog'
+    : ae?.classList?.contains('pp') && ae.dataset?.k ? `.pp[data-k="${CSS.escape(ae.dataset.k)}"]`
+    : ae?.dataset?.k ? `.pers-rest [data-k="${CSS.escape(ae.dataset.k)}"]` : null;
+  box.innerHTML = html; box.dataset.html = html;
+  if (fsel) (box.querySelector(fsel) || box.querySelector('button'))?.focus({ preventScroll: true });
+  return true;
 }
 // "Mark comes across as calm" under Mark's name reads twice: start at "Comes across as calm"
 function dropLeadName(sentence, name) {
@@ -5390,6 +5404,7 @@ async function openCall(id, scrollToT) {
   filter = null; query = ''; $('#q').value = '';
   chartView.act = chartView.tl = null;
   landAt = null;
+  if (viewRaf) { cancelAnimationFrame(viewRaf); viewRaf = 0; requestAnimationFrame(() => dispatchEvent(new Event('resize'))); }
   await showCall();
   if (scrollToT && !goToLine(scrollToT) && missedOf(ch)) landAt = { id: ch.id, t: scrollToT };       // (its day couldn't be read yet)
 }
@@ -5614,7 +5629,7 @@ function connect() {
     showCall(true); loadUpdate(); loadModels();
     if (curView === 'settings' && document.querySelector('#set-retry')) renderSettingsPage();
     if (curView === 'people' && document.querySelector('#ppl-retry')) renderPeoplePage();
-    if (curView === 'study' && /server isn't running/i.test(document.querySelector('#view-study')?.textContent || '')) { insCache = null; renderStudyPage(); }
+    if (curView === 'study' && (document.querySelector('#view-study #study-retry') || /server isn't running/i.test(document.querySelector('#view-study')?.textContent || ''))) { insCache = null; studyCache = null; renderStudyPage(); }
   };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
@@ -5716,12 +5731,14 @@ if (window.ResizeObserver) {
 
 // ------------------------------------------------------------ pages (the vertical tabs on the left)
 const VIEWS = ['calls', 'people', 'study', 'settings'];
-let curView = 'calls';
+let curView = 'calls', viewRaf = 0;
 const keptScroll = {};
 function showView(v, arg, how = 'replace') {
   if (SHARE || !VIEWS.includes(v)) v = 'calls';
   const was = curView;
   if (v === was && v !== 'people' && v !== 'study') return;            // already here: keep what's on the page (and anything typed)
+  if (viewRaf) { cancelAnimationFrame(viewRaf); viewRaf = 0; }
+  if (v !== 'calls' && editing) setEditing(false);
   if (was === 'calls') { keptScroll.feed = $('#feed').scrollTop; keptScroll.calls = $('#calls').scrollTop; keptScroll.page = document.body.scrollTop; }
   curView = v;
   $('#shell').dataset.view = v;
@@ -5738,7 +5755,7 @@ function showView(v, arg, how = 'replace') {
     // back on the calls: put the transcript and the call list where they were
     if (keptScroll.feed != null) $('#feed').scrollTop = keptScroll.feed;
     if (keptScroll.calls != null) $('#calls').scrollTop = keptScroll.calls;
-    requestAnimationFrame(() => { renderAll(); dispatchEvent(new Event('resize')); });
+    viewRaf = requestAnimationFrame(() => { viewRaf = 0; renderAll(); dispatchEvent(new Event('resize')); });
   }
   if (v !== was) document.querySelector(`#view-${v}`)?.scrollTo?.(0, 0);
   if (v !== was) document.body.scrollTop = v === 'calls' ? keptScroll.page || 0 : 0;   // under 900px the window's own page scrolls: the others open at their top, the calls where they were
@@ -5752,7 +5769,7 @@ addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || dialogOpen() || $('#pop').style.display === 'block' || $('#ctx').style.display === 'block' || mergeSel.size) return;
   const sh = $('#shell');
   if (sh.classList.contains('side-open')) { sh.classList.remove('side-open'); syncSideLabel(); $('#toggle-side').focus({ preventScroll: true }); }
-  else if (editing) setEditing(false);
+  else if (editing) { setEditing(false); $('#customize').focus({ preventScroll: true }); }
 }, true);
 document.querySelectorAll('#rail [data-view]').forEach((b) => b.onclick = () => showView(b.dataset.view, undefined, 'push'));
 addEventListener('keydown', (e) => {

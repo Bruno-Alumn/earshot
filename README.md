@@ -46,7 +46,7 @@ dashboard next to the call, and no audio ever leaves your machine.
 - One log per voice channel: every call in a channel reads as one transcript, with a divider where each call starts. Search covers every transcript, shows how many matches there are, can narrow to one channel, and opens the channel at the matching line.
 - Compact mode puts the transcript and every panel on one screen, no scrolling.
 - Arrange it your way: drag panels between columns, size or hide them, and add new ones from plugins.
-- Personality reads: how each person comes across, as Big Five scores and interpersonal signals (including a narcissistic, self-focused style). The first read comes once they have said 40 lines and a new one after every 400 more, across all their calls, and every read is kept (personas.json). With an Anthropic API key saved in Settings, Claude Sonnet 5.5 doesn't score people directly: it tags each of their lines against a fixed codebook (brags, put-downs, banter, help, plans and so on), two independent passes per line, and only tags both passes agree on count. Fixed rules then turn the tag rates into scores, with minimum evidence for each score and "not rated" when there isn't enough. Their lines, and what others said just before and after, are sent to Anthropic for this. The Study window charts each person's reads over time, compares people, and checks reads against Big Five test scores you enter (for example from the free BFI-2). Without a key, the small local model writes them and nothing leaves your computer. An impression of their style, not a diagnosis.
+- Personality reads: how each person comes across, as Big Five scores and interpersonal signals (including a narcissistic, self-focused style). The first read comes once they have said 40 lines and a new one after every 400 more, across all their calls, and every read is kept (personas.json). With an Anthropic API key saved in Settings, Claude Sonnet 5.5 doesn't score people directly: it tags each of their lines against a fixed codebook (brags, put-downs, banter, help, plans and so on), two independent passes per line, and only tags both passes agree on count. Fixed rules then turn the tag rates into scores, with minimum evidence for each score and "not rated" when there isn't enough. Their lines, and what others said just before and after, are sent to Anthropic for this. **People** charts each person's reads over time and checks them against Big Five test scores you enter (for example from the free BFI-2); **Study** compares people, checks the reads and shows patterns across your calls. Without a key, the small local model writes them and nothing leaves your computer. An impression of their style, not a diagnosis.
 
 **Several accounts, several calls**
 
@@ -54,7 +54,7 @@ dashboard next to the call, and no audio ever leaves your machine.
 - Give any account its own proxy (HTTP, HTTPS or SOCKS5, with or without a username and password, or SOCKS4), so several accounts can sign in from different networks at once. Webshare's proxy list lines work as they come.
 - Listener accounts get a silent microphone and start with their sound off, and are still transcribed.
 - **Transcribe a channel** sends the next free account to any channel you pick; you click Join.
-- **Auto-join** (off by default) lets a free account join channels you flag as it finds them open and not full — favourites first — and move on after a few quiet minutes. A channel counts as open only with at least 2 people in it, not counting your own accounts. An account left in a channel with fewer than 2 for a minute moves to the busiest open flagged channel that none of your other accounts is in. If an account's page reloads or crashes it goes back to its channel; if it is kicked, disconnected by a moderator, or you click Leave, it stops auto-joining in that server until you turn Auto off and on. The **Auto** switch at the top of the dashboard turns all of this on and off. Flag channels with the blue and star icons under **Channels**. Discord's terms forbid automating accounts, so it is yours to turn on and judge.
+- **Auto-join** (off by default) lets a free account join channels you flag as it finds them open and not full (favourites first) and move on after a few quiet minutes. A channel counts as open only with at least 2 people in it, not counting your own accounts. An account left in a channel with fewer than 2 for a minute moves to the busiest open flagged channel that none of your other accounts is in. If an account's page reloads or crashes it goes back to its channel; if it is kicked, disconnected by a moderator, or you click Leave, it stops auto-joining in that server until you turn Auto off and on. The **Auto** switch at the top of the dashboard turns all of this on and off. Flag channels with the blue and star icons under **Channels**. Discord's terms forbid automating accounts, so it is yours to turn on and judge.
 - Share a clean compact view of the call into the call itself when you screen share.
 
 **On your computer only**
@@ -98,20 +98,20 @@ With an NVIDIA graphics card the PC uses it for the most accurate model; without
 | <kbd>⌘</kbd><kbd>⇧</kbd><kbd>K</kbd> | Switches compact mode on and off |
 | <kbd>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd> | Turns the call's sound off for you, while it keeps being transcribed |
 | <kbd>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd> | Searches every transcript |
-| Layout button in the header | Customize: drag, size and hide panels, and change the columns |
+| **Edit layout** in the header | Drag, resize and hide panels, and change the number of columns |
 | <kbd>⌘</kbd><kbd>,</kbd> | Opens Settings: start at login, auto-join, sentence splitting, speech detection, language, personality reads, updates |
 | **Read** next to a name in Talk time | Writes a personality read of that person |
 
-On a PC, use <kbd>Ctrl</kbd> in place of <kbd>⌘</kbd>. Accounts and the speech model are also under the status buttons at the top of the dashboard.
+On a PC, use <kbd>Ctrl</kbd> in place of <kbd>⌘</kbd>. Accounts and the speech model are in **Settings** (and linked from the status button at the top of the dashboard).
 
 **Proxies.** Open **Accounts**, then **Proxy…** next to an account to give
 that account's Discord window its own proxy. It accepts the formats proxied
 services hand out: `host:port`, `host:port:username:password` (a Webshare
 proxy list line, for example), `user:password@host:port`, and URLs such as
 `http://user:password@host:port`, `https://…`, `socks4://…` and `socks5://…`.
-With Webshare, a line from your proxy list (Dashboard → Proxy → List, or the
-`proxy-manager` skill) pastes in as it comes; the rotating endpoint
-`p.webshare.io:80:username:password` works too. Other
+With Webshare, you can paste a Webshare API key in the Proxy dialog to browse
+your list directly, or paste a line from your proxy list (`Dashboard → Proxy → List`);
+the rotating endpoint `p.webshare.io:80:username:password` works too. Other
 accounts keep their own setting, or your system network. The proxy covers that
 window's Discord connection: sign-in, pages and the gateway. Discord's voice
 media is WebRTC and Chromium may still send it outside the proxy, so it is not
@@ -141,7 +141,7 @@ and undeafen it; it stays muted, because listener accounts have no microphone.
 <summary><strong>Lines show up several seconds late</strong></summary>
 
 The model is falling behind. If Granite 2B is the only model on, turn 470M
-back on from the model button at the top of the dashboard: it is much faster.
+back on in **Settings → Transcription** (or from the status button at the top of the dashboard): it is much faster.
 **Server › Show Server Log** shows what the server is doing.
 </details>
 
@@ -213,7 +213,7 @@ an NVIDIA GPU, otherwise ONNX Runtime on the CPU.
 
 A plugin is a folder in `plugins/` with a `manifest.json` and a JavaScript
 module. It can add panels, mark up transcript lines, add header buttons and
-react to new lines as they arrive. Turn plugins on in **Settings › Plugins**.
+react to new lines as they arrive. Turn plugins on in **Settings → App → Plugins**.
 [PLUGINS.md](PLUGINS.md) documents the API, and `plugins/example-questions`
 is a working example. Plugins can read your transcripts, so only turn on
 ones you trust.
@@ -223,7 +223,7 @@ ones you trust.
 <summary><strong>Speech models</strong></summary>
 <br>
 
-Pick them with the model button at the top of the dashboard. Either can be on
+Pick them in **Settings → Transcription** (or from the status button at the top of the dashboard). Either can be on
 alone, and turning both on makes 2B rewrite each line a few seconds after
 470M writes it. Word error rate is on 120 real meeting clips (AMI), measured
 on the maintainer's machines.

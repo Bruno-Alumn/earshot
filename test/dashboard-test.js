@@ -987,6 +987,182 @@ const tests = [
   () => page('a plugin that never finishes starting', { recs: base(), plugins: [{ id: 'stuck', name: 'Stuck', enabled: true, main: 'main.js', js: 'export default () => new Promise(() => {});' }, { id: 'fine', name: 'Fine', enabled: true, main: 'main.js', js: 'export default () => { window.__fine = true; };' }] }, async (h) => {
     ok('doesn\'t hold up the next one', await h.p.waitForFunction(() => window.__fine, null, { timeout: 14000 }).then(() => true, () => false));
   }),
+  () => page('floating drawer, tooltips, and popovers clamp to viewport', { recs: base(), size: { width: 320, height: 600 } }, async (h) => {
+    await h.shows(2);
+    await h.send(live([{ user: ALICE, name: 'Alice' }]));
+    await h.p.route(/\/api\/voice/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ watch: 'recorded', updatedAt: noon, guilds: [{ id: C1.guild, name: 'S1', channels: [{ id: C1.ch, name: C1.chName, recording: true, count: 1, people: [{ id: ALICE, name: 'Alice' }] }] }] }) }));
+    await h.p.evaluate(() => { loadVoice(true); });
+    await h.p.click('#toggle-side');
+    await h.until(() => document.querySelector('#shell').classList.contains('side-open') && document.querySelector('[data-vcall]'));
+    const sideRect = await h.p.evaluate(() => document.querySelector('.side').getBoundingClientRect().right);
+    ok('floating drawer fits inside a 320px viewport', sideRect <= 320.5, sideRect);
+    await h.p.click('[data-vcall]');
+    const afterVcall = await h.p.evaluate(() => ({ open: document.querySelector('#shell').classList.contains('side-open'), label: document.querySelector('#toggle-side').getAttribute('aria-label') }));
+    ok('clicking a voice-now button closes the drawer and syncs Show calls label', !afterVcall.open && afterVcall.label === 'Show calls', afterVcall);
+    const tipBottom = await h.p.evaluate(() => {
+      const svg = document.querySelector('#act');
+      svg.__tip = () => '<div>Tall<br>tip<br>lines</div>';
+      chartTip(svg, 310, 595, svg);
+      return document.querySelector('#tip').getBoundingClientRect().bottom;
+    });
+    ok('chart tooltip near viewport bottom flips above cursor', tipBottom <= 600, tipBottom);
+    const popCheck = await h.p.evaluate(() => {
+      const btn = document.querySelector('#res-pick');
+      btn.scrollIntoView({ block: 'end' });
+      btn.click();
+      const pop = document.querySelector('#pop'), rail = document.querySelector('#rail');
+      const pr = pop.getBoundingClientRect(), rr = rail.getBoundingClientRect(), br = btn.getBoundingClientRect();
+      const pz = Number(getComputedStyle(pop).zIndex), rz = Number(getComputedStyle(rail).zIndex);
+      const opened = getComputedStyle(pop).display === 'block';
+      btn.click();
+      const closed = getComputedStyle(pop).display === 'none';
+      return { opened, closed, pz, rz, leftOk: pr.left >= rr.right, rightOk: pr.right <= 320.5, flippedOrFits: pr.bottom <= 600.5 || pr.bottom <= br.top };
+    });
+    ok('#res-pick popover stays above rail, fits viewport, and toggles closed on second click', popCheck.opened && popCheck.closed && popCheck.pz > popCheck.rz && popCheck.leftOk && popCheck.rightOk && popCheck.flippedOrFits, popCheck);
+  }),
+  () => page('proxy and account modals, labels, Edit layout, and header pills', { recs: base(), app: { state: { autoJoin: true, muted: false, accounts: [{ id: 'a1', label: 'Main', role: 'main', open: true, signedIn: true, proxy: '1.2.3.4:80', autoStopped: [{ guildId: 'g1', guildName: 'S1' }] }] }, accounts: { accounts: [{ id: 'a1', label: 'Main', role: 'main', proxy: '1.2.3.4:80', proxyMode: 'proxy' }] }, webshare: { hasKey: true }, webshareList: { proxies: [{ id: 'p1', host: '1.2.3.4', port: 80, country: 'US', city: 'NY', valid: true, usedBy: [{ id: 'a1', label: 'Main' }] }, { id: 'p2', host: '5.6.7.8', port: 80, country: 'DE', city: 'Berlin', valid: true, usedBy: [] }] } } }, async (h) => {
+    await h.shows(2);
+    const pills = await h.p.evaluate(() => {
+      const a1 = document.querySelector('#p-auto').getAttribute('aria-label');
+      const m1 = document.querySelector('#p-mute').title;
+      window.__state({ muted: true, autoJoin: false, accounts: [] });
+      const a2 = document.querySelector('#p-auto').getAttribute('aria-label');
+      const m2 = document.querySelector('#p-mute').title;
+      return { a1, a2, m1, m2 };
+    });
+    ok('Auto-join aria-label and Mute call title update with state', pills.a1 === 'Auto-join, 1 stopped' && pills.a2 === 'Auto-join' && /Mute the call/.test(pills.m1) && /Turn the call sound back on/.test(pills.m2), pills);
+    await h.p.evaluate(() => {
+      window.__sent = [];
+      desk.setProxy = async (id, v) => { window.__sent.push(['proxy', id, v]); return { ok: true }; };
+      desk.setWebshareKey = async (k) => { window.__sent.push(['wskey', k]); return { error: 'bad' }; };
+      desk.accountDetails = async () => ({ label: 'Main', creds: { email: 'a@b.co' } });
+      openProxy('a1');
+    });
+    await h.until(() => document.querySelector('.wsrow.on'));
+    const wsPre = await h.p.evaluate(() => ({ tab: document.querySelector('.pxmode .on')?.dataset?.mode, sel: document.querySelector('.wsrow.on')?.dataset?.wsid, role: document.querySelector('#pxymsg')?.getAttribute('role') }));
+    ok('openProxy opens Webshare tab with account proxy pre-selected', wsPre.tab === 'webshare' && wsPre.sel === 'p1' && wsPre.role === 'status', wsPre);
+    await h.p.click('[data-ws="changekey"]');
+    await h.p.fill('#wskey', 'my-key');
+    await h.p.press('#wskey', 'Enter');
+    await h.until(() => window.__sent.some((x) => x[0] === 'wskey'));
+    await h.p.click('[data-mode="other"]');
+    await h.p.fill('#pxy', 'http://h.example:8080');
+    await h.p.press('#pxy', 'Enter');
+    await h.until(() => getComputedStyle(document.querySelector('#modal')).display === 'none');
+    ok('Enter submits both #wskey and #pxy in openProxy', await h.p.evaluate(() => window.__sent.some((x) => x[0] === 'wskey' && x[1] === 'my-key') && window.__sent.some((x) => x[0] === 'proxy' && x[2] === 'http://h.example:8080')));
+    await h.p.evaluate(() => openDetails('a1'));
+    await h.until(() => document.querySelector('input[data-k="email"]'));
+    const det = await h.p.evaluate(() => {
+      const ae = document.activeElement?.dataset?.k;
+      const badLabel = document.querySelector('label button');
+      const copyLbl = document.querySelector('[data-d="copy"][data-k="email"]')?.getAttribute('aria-label');
+      const sb = document.querySelector('[data-d="show"]');
+      const p0 = sb.getAttribute('aria-pressed');
+      sb.click();
+      const p1 = sb.getAttribute('aria-pressed');
+      return { ae, badLabel: !!badLabel, copyLbl, p0, p1, dmsg: document.querySelector('#dmsg')?.getAttribute('role'), derr: document.querySelector('#derr')?.getAttribute('role') };
+    });
+    ok('openDetails focuses email, uses valid labels, aria-pressed on Show, and status roles', det.ae === 'email' && !det.badLabel && det.copyLbl === 'Copy email' && det.p0 === 'false' && det.p1 === 'true' && det.dmsg === 'status' && det.derr === 'status', det);
+    await h.p.click('#modal [data-a="close"]');
+    // Edit layout: valid group, disabled bounds with focus fallback, only .pctl draggable, Escape refocuses #customize
+    await h.p.evaluate(() => setEditing(true));
+    const ed = await h.p.evaluate(() => {
+      const grp = !!document.querySelector('#layout-bar [role="group"][aria-label="Columns"]');
+      const cardDrag = document.querySelector('.card[data-panel]').draggable;
+      const pctlDrag = document.querySelector('.card[data-panel] .pctl').draggable;
+      while (!document.querySelector('#layout-bar [data-l="col-"]').disabled) {
+        document.querySelector('#layout-bar [data-l="col-"]').focus();
+        document.querySelector('#layout-bar [data-l="col-"]').click();
+      }
+      const atMin = document.querySelector('#layout-bar [data-l="col-"]').disabled && document.activeElement?.dataset?.l === 'col+';
+      return { grp, cardDrag, pctlDrag, atMin };
+    });
+    ok('Edit layout uses column group, disables at 1 col with focus fallback, and makes only .pctl draggable', ed.grp && !ed.cardDrag && ed.pctlDrag && ed.atMin, ed);
+    await h.p.keyboard.press('Escape');
+    ok('Escape exits Edit layout and refocuses #customize', await h.p.evaluate(() => !editing && document.activeElement?.id === 'customize'));
+    // Leaving Calls while in editingShare exits both and restores compact
+    await h.p.evaluate(() => { setCompact(false, false); setEditing(true); setEditShare(true); showView('settings'); });
+    const leftShare = await h.p.evaluate(() => ({ editing, editingShare, compact }));
+    ok('switching view during shared-view editing exits editing and restores compact', !leftShare.editing && !leftShare.editingShare && !leftShare.compact, leftShare);
+  }),
+  () => page('focus preservation, Settings updates, Study partial failure, and test score confirmation', { recs: base(), settings: { personality: true } }, async (h) => {
+    await h.shows(2);
+    // #talk-clear with personality: false restores focus to .name
+    await h.p.evaluate(() => { document.documentElement.classList.add('no-persona'); document.querySelector('#bars .bar-row').click(); });
+    await h.p.click('#talk-clear');
+    ok('#talk-clear restores focus to speaker .name even when personality reads are off', await h.p.evaluate(() => document.activeElement?.classList?.contains('name')));
+    await h.p.evaluate(() => document.documentElement.classList.remove('no-persona'));
+    // setPers preserves focus on .pers-rest .tog across redraws
+    const persFocus = await h.p.evaluate(() => {
+      const box = document.querySelector('#pers');
+      box.dataset.html = '';
+      setPers(box, '<div class="pers-rest"><button class="tog">+2 more</button></div>');
+      box.querySelector('.pers-rest .tog').focus();
+      setPers(box, '<div class="pers-rest"><button class="tog">+3 more</button></div>');
+      return document.activeElement?.classList?.contains('tog');
+    });
+    ok('setPers keeps focus on .pers-rest .tog across redraws', persFocus);
+    // Jumping from People (.pline) to Calls preserves .new flash across rAF
+    const firstCall = await h.p.evaluate(() => ({ id: calls[0].id, t: lines[0].t, text: lines[0].text }));
+    await h.p.route(/\/api\/people/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify([{ id: ALICE, name: 'Alice', username: 'alice', names: ['Alice'], lines: 2, last: firstCall.t }]) }));
+    await h.p.route(/\/api\/person\b/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ id: ALICE, name: 'Alice', username: 'alice', names: ['Alice'], lines: [{ t: firstCall.t, end: firstCall.t + 500, speaker: 'Alice', text: firstCall.text, ch: C1.ch, chName: C1.chName, guild: C1.guild, guildName: 'S1', call: firstCall.id }] }) }));
+    await h.p.route(/\/api\/persona\/person/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ reads: [], lines: 10, first: 40, next: 40 }) }));
+    let clearCalls = 0;
+    await h.p.route(/\/api\/study\/test/, (r) => { if (r.request().url().includes('clear=1')) clearCalls++; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tests: {} }) }); });
+    await h.p.route(/\/api\/study$/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ method: 'm1', people: [], tests: { [ALICE]: { O: 4, C: 4, E: 3, A: 4, S: 4, instrument: 'BFI-2' } } }) }));
+    await h.p.evaluate((u) => { studyCache = null; openPeople(u); }, ALICE);
+    await h.until(() => document.querySelector('#view-people [data-a="cleartest"]') && document.querySelector('#view-people .pline'));
+    await h.p.click('#view-people [data-a="cleartest"]');
+    await h.until(() => /Remove Alice's test scores/.test(document.querySelector('#modal').innerText));
+    await h.p.click('#modal [data-r="0"]');
+    ok('cancelling Remove test scores does not clear them', clearCalls === 0);
+    await h.p.click('#view-people [data-a="cleartest"]');
+    await h.until(() => document.querySelector('#modal .danger'));
+    await h.p.click('#modal .danger');
+    await h.until(() => clearCalls === 1);
+    ok('confirming Remove test scores sends clear=1', clearCalls === 1);
+    await h.p.click('#view-people .pline');
+    await h.until(() => document.querySelector('#shell').dataset.view === 'calls' && document.querySelector('#feed .line.new'));
+    await h.p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    ok('jumping from People to Calls keeps .line.new highlight after rAF', await h.p.evaluate(() => !!document.querySelector('#feed .line.new')));
+    // Settings: Save key disables in-flight and re-enables on error; loadUpdate updates #set-upd live
+    let releaseKey;
+    await h.p.route(/\/api\/persona\/key/, (r) => new Promise((res) => { releaseKey = () => res(r.fulfill({ contentType: 'application/json', body: JSON.stringify({ error: 'Invalid key' }) })); }));
+    let updNow = { current: '1.13.19', latest: 'v1.13.19', available: false, checked: noon / 1000 };
+    await h.p.route(/\/api\/update$/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(updNow) }));
+    await h.p.evaluate(() => showView('settings'));
+    await h.until(() => document.querySelector('#view-settings [data-a="savekey"]'));
+    await h.p.fill('#view-settings [data-k="key"]', 'sk-ant-testkey123');
+    await h.p.click('#view-settings [data-a="savekey"]');
+    const busyDis = await h.p.evaluate(() => document.querySelector('#view-settings [data-a="savekey"]').disabled);
+    releaseKey();
+    await h.until(() => !document.querySelector('#view-settings [data-a="savekey"]').disabled);
+    ok('Settings Save key disables while checking and re-enables on error', busyDis);
+    updNow = { current: '1.13.19', latest: 'v1.13.20', available: true, checked: noon / 1000 };
+    await h.p.evaluate(() => loadUpdate());
+    await h.until(() => document.querySelector('#view-settings #set-upd [data-a="update"]'));
+    ok('loadUpdate while Settings is open refreshes #set-upd with Update now', /v1\.13\.20 is available/.test(await h.p.textContent('#view-settings #set-upd')));
+    // Study partial failure: /api/study fails 500, insights tabs still work with aria-sort, Compare people shows #study-retry
+    await h.p.unroute(/\/api\/study$/);
+    await h.p.route(/\/api\/study$/, (r) => r.fulfill({ status: 500, body: 'err' }));
+    await h.p.route(/\/api\/insights/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({
+      period: 'all', servers: [], totals: { lines: 40, words: 200, hours: 1, calls: 2, people: 2, channels: 1, questions: 0, answered: 0, swears: 0, vocab: 50 },
+      days: [{ day: '2026-11-10', lines: 40, words: 200, people: 2 }], hours: Array(24).fill(0), heat: [], channels: [],
+      words: [], phrases: [], phrases3: [], rising: [], swearWords: [], pairs: [],
+      people: [{ id: ALICE, name: 'Alice', share: 60, wpl: 5, wordsPerTurn: 10, qRate: 5, asked: 0, askedAnswered: 0, answered: 0, overRate: 0, swearRate: 0, selfShare: 50, variety: 50, peakHour: 12, topReply: null, signature: [], phrases: [] }]
+    }) }));
+    await h.p.evaluate(() => { studyCache = null; insCache = null; studyTab = 'overview'; showView('study'); });
+    await h.until(() => document.querySelector('#view-study .itiles'));
+    await h.p.click('#view-study [data-tab="words"]');
+    await h.until(() => /Not enough words/.test(document.querySelector('#view-study').textContent));
+    await h.p.click('#view-study [data-tab="talk"]');
+    await h.until(() => document.querySelector('#view-study th[aria-sort="descending"]'));
+    await h.p.click('#view-study [data-sort="share"]');
+    const sortAsc = await h.p.evaluate(() => !!document.querySelector('#view-study th[aria-sort="ascending"]'));
+    await h.p.click('#view-study [data-tab="group"]');
+    await h.until(() => document.querySelector('#view-study #study-retry'));
+    ok('Study insights tabs work when /api/study fails, toggle aria-sort, and Compare people offers retry', sortAsc && !!await h.p.$('#view-study #study-retry'));
+  }),
 ];
 (async () => {
   browser = await chromium.launch();
