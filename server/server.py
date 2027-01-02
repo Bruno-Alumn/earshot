@@ -1085,6 +1085,8 @@ def keep_damaged(path: Path, field: str):
         # shared past for it, both computers' lists are put together instead.
         part = {"groups": "merges", "keys": "archive"}[field]
         for f in (TRANSCRIPTS.parent / "sync").glob("base-*.json"):
+            if f.name.endswith(".pending.json"):
+                continue
             b = _read_json(f, None)
             if isinstance(b, dict):
                 # ... and until that has happened, this short list isn't handed out: the other computer
@@ -4483,15 +4485,20 @@ class QAJudge:
 
     def day_results(self, day: str) -> dict:
         if day not in self.res:
-            try:
-                self.res[day] = json.loads(self._path(day).read_text(encoding="utf-8"))
-            except Exception:
-                self.res[day] = {}
+            p = self._path(day)
+            got = read_saved(p)
+            if p in HELD:
+                return {}
+            self.res[day] = got if isinstance(got, dict) else {}
         return self.res[day]
 
+    @in_changing
     def save_day(self, day: str):
-        tmp = self._path(day).with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self.res.get(day, {})), encoding="utf-8"); tmp.replace(self._path(day))
+        p = self._path(day)
+        read_saved(p)                                     # (held: OSError, before anything is written)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self.res.get(day, {})), encoding="utf-8")
+        swap_in(tmp, p)
 
     def request(self, days: list[str], t0: int, t1: int, ch: str, parts: list | None = None) -> dict:
         """What is known for the questions in this stretch; queues the rest."""
@@ -4545,6 +4552,13 @@ class QAJudge:
         """The model's answer after a short, capped stretch of thinking (the thinking is dropped)."""
         return self.reader.think_then_answer([{"role": "system", "content": system}, {"role": "user", "content": user}], prefix)
 
+    def _yes_no(self, system: str, user: str) -> list[str]:
+        p = "Answer (yes or no):"
+        v = self._think(system, user, prefix=p)
+        if v.lower().startswith(p.lower()):
+            v = v[len(p):]
+        return re.findall(r"\b(yes|no)\b", v.lower())
+
     def judge(self, day: str, qid: str) -> dict | None:
         recs = [r for r in day_data(day)[0] if not r.get("bg") and r.get("text")]
         qi = next((i for i, r in enumerate(recs) if r.get("id") == qid), None)
@@ -4571,9 +4585,8 @@ class QAJudge:
         near = "\n".join(f"{r['speaker']}: {r['text']}" for r in before[-3:])
         soon = "\n".join(f"{r['speaker']}: {r['text']}" for r in after[:3])
         if not asks_others:
-            v = self._think(QA_REAL, (f"Before:\n{near}\n\n" if near else "") + f"QUESTION ({q['speaker']}): {q['text']}"
-                            + (f"\n\nAfter:\n{soon}" if soon else ""))
-            yn = re.findall(r"\b(yes|no)\b", v.lower())
+            yn = self._yes_no(QA_REAL, (f"Before:\n{near}\n\n" if near else "") + f"QUESTION ({q['speaker']}): {q['text']}"
+                              + (f"\n\nAfter:\n{soon}" if soon else ""))
         if not asks_others and yn and yn[0] == "no":
             return {"real": False, "answer": None}
         # 2. which later line answers it
@@ -4590,8 +4603,7 @@ class QAJudge:
         if a is not None and (a["end"] <= q["end"] or who(a) == who(q)):
             a = None
         if a is not None:
-            v = self._think(QA_VERIFY, f"Q ({q['speaker']}): {q['text']}\nA ({a['speaker']}): {a['text']}")
-            first = re.findall(r"\b(yes|no)\b", v.lower())
+            first = self._yes_no(QA_VERIFY, f"Q ({q['speaker']}): {q['text']}\nA ({a['speaker']}): {a['text']}")
             if not first or first[0] != "yes":
                 a = None
         return {"real": real, "answer": a["id"] if a is not None else None}
@@ -4619,7 +4631,7 @@ class QAJudge:
                     n = self.tries[(day, qid)] = self.tries.get((day, qid), 0) + 1
                     res = {"real": True, "answer": None} if n >= 2 else None     # twice unclear: call it unanswered
                 if res is not None:
-                    with self.save_lock:
+                    with self.save_lock, changing():
                         got = self.day_results(day)
                         got[qid] = res
                         self.save_day(day)
@@ -6451,7 +6463,7 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                 if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)) or not isinstance(rv, dict):
                     continue
                 alive = {r.get("id") for r in day_data(day)[0] if r.get("id")}
-                with QA_JUDGE.save_lock:
+                with QA_JUDGE.save_lock, changing():
                     got = QA_JUDGE.day_results(day)
                     merged, k = sync.merge_qa(got, rv, alive, gone)
                     if k:
@@ -6471,8 +6483,13 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                 if "merges" in broke:
                     fz = lambda gs: {frozenset(g) for g in gs}
                     then, their = broke["merges"]
-                    was = (fz(was) if "merges" in served else set()) | sync.agreed_base(fz(was), fz(norm(then)), fz(theirs if their is None else norm(their)), fz(theirs))
-                    if landed("merges"): was = fz(norm(pending["merges"]))
+                    ok = landed("merges")
+                    if ok is True:
+                        was = fz(norm(pending["merges"]))
+                    elif ok is False:
+                        was = fz(was)
+                    else:
+                        was = (fz(was) if "merges" in served else set()) | sync.agreed_base(fz(was), fz(norm(then)), fz(theirs if their is None else norm(their)), fz(theirs))
                     if "merges" in handed_out and "merges" in pending:
                         was = sync.agreed_base(was, fz(norm(handed_out["merges"])), fz(theirs), fz(theirs))
                     worked_out["merges"] = sorted(map(sorted, was))
@@ -6488,8 +6505,13 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                 was, theirs = norm_keys(served["archive"] if "archive" in served else base.get("archive")), norm_keys(parts["archive"])
                 if "archive" in broke:
                     then, their = broke["archive"]
-                    was = (was if "archive" in served else set()) | sync.agreed_base(was, norm_keys(then), theirs if their is None else norm_keys(their), theirs)
-                    if landed("archive"): was = norm_keys(pending["archive"])
+                    ok = landed("archive")
+                    if ok is True:
+                        was = norm_keys(pending["archive"])
+                    elif ok is False:
+                        pass
+                    else:
+                        was = (was if "archive" in served else set()) | sync.agreed_base(was, norm_keys(then), theirs if their is None else norm_keys(their), theirs)
                     if "archive" in handed_out and "archive" in pending:
                         was = sync.agreed_base(was, norm_keys(handed_out["archive"]), theirs, theirs)
                     worked_out["archive"] = sorted(was)

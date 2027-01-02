@@ -53,7 +53,7 @@ def both(mine, theirs, k="names"):
     out = sync.merge_people(at(mine), at(theirs))[0]
     return out[U][k] if sync.merge_people(out, at(theirs))[1] == set() else "changes again"
 ok("people: an earlier name from the other machine doesn't become the one shown", both(["A", "B"], ["Old", "A"]) == ["A", "Old", "B"] and both(["A", "B"], ["Old", "B"], "nicks") == ["A", "Old", "B"])
-ok("people: a newer one from there does, after what came before it", both(["A"], ["Old", "A", "New"]) == ["Old", "A", "New"] and both([], ["A", "B"]) == ["A", "B"] and both(["A"], []) == ["A"])
+ok("people: a newer one from there does, after what came before it", both(["A"], ["Old", "A", "New"]) == ["Old", "A", "New"] and both([], ["A", "B", "C"]) == ["A", "B", "C"] and both(["A"], []) == ["A"])
 
 # names
 N, n = sync.merge_names({"1": "Local"}, {"1": "Remote", "2": "New", "3": "user-1234"})

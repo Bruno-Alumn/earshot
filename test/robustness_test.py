@@ -853,5 +853,55 @@ check(n30 <= 20, f"40 people over 5 days: the days are gone through once, not on
 check(body.count("line 7") == 5 and "Lines: 5" in body and body == S.person_markdown(h30, ids[7]), "the file has all their lines")
 S.os.utime(f30, (1, 1)); S.write_people_files(h30, ids); check(f30.stat().st_mtime == 1, "one that hasn't changed isn't written again"); S.day_data = real_day30
 
+# ---- QAJudge: yes/no prefix is stripped, and a locked .qa.json isn't wiped to {}
+r35 = fresh({day: [
+    {**rec(1, T, "is that real?"), "user": ME, "speaker": "Alice"},
+    {**rec(2, T + 3000, "yeah totally"), "user": "222222222222222222", "speaker": "Bob"},
+]})
+class FakeReader:
+    def __init__(self, replies): self.replies = list(replies)
+    def think_then_answer(self, msgs, prefix): return prefix + self.replies.pop(0)
+qa35 = S.QAJudge.__new__(S.QAJudge)
+qa35.res, qa35.save_lock = {}, S.threading.Lock()
+qa35.reader = FakeReader([" no"])
+check(qa35.judge(day, "r00000001") == {"real": False, "answer": None}, "QA_REAL saying no isn't masked by the prompt prefix")
+qa35.reader = FakeReader([" yes", " 1}", " no"])
+check(qa35.judge(day, "r00000001") == {"real": True, "answer": None}, "QA_VERIFY saying no drops the candidate answer")
+qa35.reader = FakeReader([" yes", " 1}", " yes"])
+check(qa35.judge(day, "r00000001") == {"real": True, "answer": "r00000002"}, "QA_VERIFY saying yes keeps the answer")
+qap = qa35._path(day); qap.write_text(json.dumps({"old": {"real": True, "answer": None}}), encoding="utf-8")
+real_rt35, real_sl35 = Path.read_text, S.time.sleep
+S.time.sleep = lambda *_: None
+def lock_qa(self, *a, **k):
+    if self == qap: raise PermissionError("locked")
+    return real_rt35(self, *a, **k)
+Path.read_text = lock_qa
+try:
+    qa35.res.clear()
+    try:
+        with S.changing():
+            qa35.day_results(day)
+        locked_ok = False
+    except OSError:
+        locked_ok = True
+finally:
+    Path.read_text, S.time.sleep = real_rt35, real_sl35; S.HELD.discard(qap)
+check(locked_ok and json.loads(qap.read_text(encoding="utf-8")) == {"old": {"real": True, "answer": None}}, "a locked .qa.json raises inside changing() and stays intact")
+
+# ---- sync_import_parts: when pushes proves a pending push never landed, peer's independent archive survives
+r36 = fresh({day: [rec(1, T, "hello")]})
+k36 = "channel:g:1|900000000000000001"
+S.save_archived(set())
+S._write_json(S._base_file("peer36"), {"archive": []})
+S._write_json(S._base_file("peer36", pending=True), {"archive": [k36], "theirs": {"archive": []}, "pushes": {"archive": 5}})
+S.sync_import_parts({"archive": [k36], "pushes": {"archive": 5}}, "peer36", "pull")
+check(k36 in S.archived_keys(), "an unlanded pending push does not undo the peer's independent archive")
+# keep_damaged leaves base-*.pending.json alone
+pend36 = S._base_file("peer36", pending=True)
+S._write_json(pend36, {"theirs": {"archive": []}, "round": 1, "pushes": {"archive": 5}})
+S.archive_path().write_text("{broken", encoding="utf-8")
+S.keep_damaged(S.archive_path(), "keys")
+check("reset" not in (S._read_json(pend36, {}) or {}), "keep_damaged does not write reset into base-*.pending.json")
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)
