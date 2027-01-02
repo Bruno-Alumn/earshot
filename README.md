@@ -87,7 +87,7 @@ With an NVIDIA graphics card the PC uses it for the most accurate model; without
 
 ## Using Earshot
 
-1. **Sign in, once.** Show the call window with <kbd>⌘</kbd><kbd>D</kbd> and sign in to your voice platform there. Your Mac asks for the microphone the first time.
+1. **Sign in, once.** Show the call window with <kbd>⌘</kbd><kbd>D</kbd> and sign in to your voice platform there.
 2. **Join a voice channel.** Transcription starts on its own; the dashboard fills in as people talk.
 3. **Leave it running.** Closing a window keeps transcribing. Quit with <kbd>⌘</kbd><kbd>Q</kbd>, or from the tray icon on a PC.
 
@@ -163,15 +163,19 @@ your computer. Its own network requests are:
 - **Speech and language models**, downloaded from Hugging Face the first time each is used (about 1.6 GB for the default speech model, 2 GB for personality reads).
 - **Update checks** against this repository with `git`, when the app starts and every 6 hours.
 - **The voice platform itself**, in the call window, as in a browser.
+- **Personality reads with Claude**, if you save an Anthropic API key in Settings: the lines of the person being read (and nearby lines for context) are sent to Anthropic for each read. Without a key, or with LFM3 picked, reads stay on your computer.
+- **Webshare**, if you save a Webshare API key to list your proxies.
+- **Sync**, directly with another computer you pair in Settings → Sync, over your local network or Tailscale.
 
 Transcripts, learned names, call history and any proxy credentials you enter
 stay in the app's folder and are never committed to git.
 
 ### Permissions
 
+Earshot never asks for or sends your microphone; talk from your usual Discord app.
+
 | Permission | Why it's needed |
 |:--|:--|
-| **Microphone** | Lets your main account talk in calls. Listener accounts never get it. |
 | **Screen & System Audio Recording** <sub>Mac</sub> | Only for sharing a screen or another app's window into a call. Sharing Earshot's own views works without it. |
 
 ## Contribute
