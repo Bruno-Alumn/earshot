@@ -17,7 +17,7 @@ zmodload zsh/system
 zsystem flock -t 900 build.lock || { echo "Another build is still running. Try again when it is done."; exit 1; }
 
 # 1. Electron (pinned in app/desktop/package.json)
-want=$(node -p "require('$DESKTOP/package.json').devDependencies.electron")
+want=$(node -e "console.log(require(process.argv[1]).devDependencies.electron)" "$DESKTOP/package.json")
 have=$(cat "$DESKTOP/node_modules/electron/dist/version" 2>/dev/null || true)
 # (path.txt is written last: without it, Electron was only partly unpacked)
 if [[ "$have" != "$want" || ! -f "$DESKTOP/node_modules/electron/path.txt" ]]; then

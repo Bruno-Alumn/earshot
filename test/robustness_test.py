@@ -833,12 +833,15 @@ R33._engine_ok, R33._engine_bad, R33._find_engine, importlib.util.find_spec, sys
 
 # ---- the Windows installer fetches the model the app then starts with
 ps1 = (Path(__file__).resolve().parent.parent / "install.ps1").read_text(encoding="utf-8")
-load34 = "".join(re.findall(r'"([^"]*)"', ps1[ps1.index("$load = "):ps1.index("& $Py -c $load")])).replace("$Root\\server", ".")
-keep34 = S.engines_here, S.load_engine, S.load_settings; got34 = []; S.load_engine = lambda engine, repo, lang: got34.append((engine, repo))
+load34 = "".join(re.findall(r'"([^"]*)"', ps1[ps1.index("$load = "):ps1.index("& $Py -c $load")]))
+keep34 = S.engines_here, S.load_engine, S.load_settings, os.environ.get("CT_SERVER_DIR"); got34 = []; S.load_engine = lambda engine, repo, lang: got34.append((engine, repo))
+os.environ["CT_SERVER_DIR"] = str(Path(__file__).resolve().parent.parent / "server")
 for here, chosen in ((["onnx"], {}), (["torch", "onnx"], {}), (["torch", "onnx"], {"models": ["granite-2b"]})):
     S.engines_here, S.load_settings = lambda: here, lambda: chosen
     exec(load34, {}); plan34 = S.model_plan()["live"]; check(got34.pop() == (plan34["engine"], plan34["repo"]), f"the installer fetches what the app starts with: {plan34['repo']}")
-S.engines_here, S.load_engine, S.load_settings = keep34
+S.engines_here, S.load_engine, S.load_settings = keep34[:3]
+if keep34[3] is None: os.environ.pop("CT_SERVER_DIR", None)
+else: os.environ["CT_SERVER_DIR"] = keep34[3]
 
 # ---- people/<name>.md: one pass over the days for everyone, and a file that is right isn't written again
 r30 = fresh({f"2026-10-{d:02d}": [{**rec(d * 100 + i, int(S.dt.datetime(2026, 10, d, 20, 0, i).timestamp() * 1000), f"line {i}"), "user": str(500000000000000000 + i % 40)} for i in range(40)] for d in range(1, 6)})
@@ -902,6 +905,31 @@ S._write_json(pend36, {"theirs": {"archive": []}, "round": 1, "pushes": {"archiv
 S.archive_path().write_text("{broken", encoding="utf-8")
 S.keep_damaged(S.archive_path(), "keys")
 check("reset" not in (S._read_json(pend36, {}) or {}), "keep_damaged does not write reset into base-*.pending.json")
+
+# ---- server hardening: _log_odds domain guard, Windows reserved filenames, deleted old username cleanup, partial GPU install fallback
+check(S._log_odds({"nice": 30}, {"nice": 0}, {"nice": 30}) == [], "_log_odds handles single dominant word without math domain error")
+check(all(not S.safe_file_name(n).split(".", 1)[0].lower() in {"con", "aux", "nul", "prn", "com1", "lpt1"} for n in ("con", "AUX.1", "nul", "COM1")), "safe_file_name avoids Windows reserved device names")
+r37 = fresh({day: [{**rec(1, T, "hi there"), "user": ME, "speaker": "Alice"}]})
+h37 = S.Hub("m"); h37.people_dir[ME] = {"username": "oldname", "usernames": ["oldname"], "names": ["Alice"], "nicks": []}
+S.write_people_files(h37, [ME]); check((r37 / "people" / "oldname.md").exists(), "old username file written")
+h37.people_dir[ME]["username"] = "newname"; h37.people_dir[ME]["usernames"].append("newname")
+S.write_people_files(h37, [ME])
+check((r37 / "people" / "newname.md").exists() and not (r37 / "people" / "oldname.md").exists(), "old username file removed on rename")
+# voice_only cleanup when all lines are deleted
+h37.people_dir[ME]["seen"] = "voice"; (S.TRANSCRIPTS / f"{day}.jsonl").unlink(); S._day_cache.clear(); S._people_cache = None
+S.write_people_files(h37, [ME])
+check(not (r37 / "people" / "newname.md").exists(), "stale people file removed when voice-only user has no lines left")
+# partial GPU install: torch.cuda available but transformers missing -> omits torch
+fake_torch = type("T", (), {"cuda": type("C", (), {"is_available": staticmethod(lambda: True)})()})()
+keep_t37 = sys.modules.get("torch"), importlib.util.find_spec
+sys.modules["torch"] = fake_torch
+importlib.util.find_spec = lambda n, _r=keep_t37[1]: None if n == "transformers" else _r(n)
+try:
+    check("torch" not in S.engines_here(), "engines_here omits torch when transformers is not installed")
+finally:
+    if keep_t37[0] is None: sys.modules.pop("torch", None)
+    else: sys.modules["torch"] = keep_t37[0]
+    importlib.util.find_spec = keep_t37[1]
 
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

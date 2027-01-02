@@ -113,7 +113,10 @@ class Embedder:
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = 2               # leave the cores to speech recognition
                 opts.inter_op_num_threads = 1
-                path = hf_hub_download(REPO, FILE)
+                try:
+                    path = hf_hub_download(REPO, FILE, local_files_only=True)
+                except Exception:
+                    path = hf_hub_download(REPO, FILE)
                 try:
                     self.sess = ort.InferenceSession(path, opts, providers=["CPUExecutionProvider"])
                 except Exception:                           # the saved copy is damaged: it would fail at every start

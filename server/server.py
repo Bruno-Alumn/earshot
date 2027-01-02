@@ -1541,8 +1541,14 @@ def parse_parts(raw: str) -> list | None:
 # Everyone ever heard, by their Discord id (it never changes, unlike display
 # names). people.json holds the usernames and names each id has used; every
 # person with a known username also gets people/<username>.md with all their lines.
+_WIN_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
 def safe_file_name(name: str) -> str:
-    return re.sub(r"[^\w.-]+", "_", name).strip("._")[:60] or "person"
+    base = re.sub(r"[^\w.-]+", "_", name).strip("._")[:60] or "person"
+    if base.split(".", 1)[0].lower() in _WIN_RESERVED:
+        base = f"_{base}"
+    return base
 
 
 def lines_of(uids) -> dict[str, list]:
@@ -1655,7 +1661,16 @@ def write_people_files(hub, uids) -> int:
     said = lines_of([u for u in todo if u not in skip and hub.username_of(u)])
     for uid in todo:
         un = hub.username_of(uid)
+        p_rec = hub.people_dir.get(uid) or {}
         if not un or uid in skip:
+            # All lines deleted (or voice-only again): remove any stale people/<name>.md left behind.
+            for old_u in {*(p_rec.get("usernames") or []), *([un] if un else [])}:
+                if old_u:
+                    cand = safe_file_name(old_u)
+                    if cand.lower() not in names:
+                        (folder / f"{cand}.md").unlink(missing_ok=True)
+                    (folder / f"{cand}-{uid[-4:]}.md").unlink(missing_ok=True)
+                    (folder / f"{cand}-{uid}.md").unlink(missing_ok=True)
             continue
         try:
             folder.mkdir(exist_ok=True)
@@ -1671,6 +1686,12 @@ def write_people_files(hub, uids) -> int:
             old = name if uid in twins else f"{name}-{uid[-4:]}"     # from before the name was shared, or while it was
             if uid in twins or old.lower() not in names:
                 (folder / f"{old}.md").unlink(missing_ok=True)
+            for prev_u in p_rec.get("usernames") or []:
+                if prev_u and prev_u != un:
+                    prev_name = safe_file_name(prev_u)
+                    if prev_name.lower() != name.lower() and prev_name.lower() not in names:
+                        (folder / f"{prev_name}.md").unlink(missing_ok=True)
+                        (folder / f"{prev_name}-{uid[-4:]}.md").unlink(missing_ok=True)
             n += 1
         except OSError as e:
             print("people file:", e, flush=True)
@@ -1777,18 +1798,31 @@ class Presence:
     # ---- storage
     def _load(self):
         recs: dict[str, dict] = {}
+        raw_lines: list[str] = []
+        loaded = False
         if self.file.exists():
-            for line in read_lines(self.file):
+            for i in range(6):
+                try:
+                    raw_lines = read_lines(self.file)
+                    loaded = True
+                    break
+                except OSError as e:
+                    if i < 5:
+                        time.sleep(0.1)
+                        continue
+                    print("presence file (startup):", e, flush=True)
+            for line in raw_lines:
                 try:
                     r = json.loads(line)
                 except ValueError:
                     continue
                 if presence_ok(r):
                     recs[r["id"]] = r                       # a stint that went on after a cut: the later line wins
-        n_lines = len(read_lines(self.file)) if self.file.exists() else 0
+        n_lines = len(raw_lines)
         self._set_closed(list(recs.values()))
         self.lines = n_lines
-        self.prune(force=n_lines != len(self.closed))     # old stints dropped; duplicate lines compacted
+        if loaded:
+            self.prune(force=n_lines != len(self.closed))     # old stints dropped; duplicate lines compacted
         # Stints still open when the server last stopped: closed where they were last seen.
         try:
             saved = json.loads(self.open_file.read_text(encoding="utf-8"))
@@ -1816,8 +1850,14 @@ class Presence:
 
     def _append(self, rec: dict):
         try:
+            lead = ""
+            if self.file.exists() and self.file.stat().st_size > 0:
+                with self.file.open("rb") as f:
+                    f.seek(-1, os.SEEK_END)
+                    if f.read(1) != b"\n":
+                        lead = "\n"
             with self.file.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                f.write(lead + json.dumps(rec, ensure_ascii=False) + "\n")
             self.lines += 1
         except OSError as e:
             print("presence file:", e, flush=True)
@@ -1825,8 +1865,10 @@ class Presence:
     def _write_open(self):
         try:
             tmp = self.open_file.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({"at": self.updated, "open": list(self.open.values()), "own": sorted(self.own_seen)},
-                                      ensure_ascii=False), encoding="utf-8")
+            with tmp.open("w", encoding="utf-8") as f:
+                f.write(json.dumps({"at": self.updated, "open": list(self.open.values()), "own": sorted(self.own_seen)},
+                                   ensure_ascii=False))
+                f.flush(); os.fsync(f.fileno())
             os.replace(tmp, self.open_file)
             self._open_dirty = False
         except OSError as e:
@@ -1844,7 +1886,9 @@ class Presence:
                 self._set_closed(keep)
                 try:
                     tmp = self.file.with_suffix(".jsonl.tmp")
-                    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in keep), encoding="utf-8")
+                    with tmp.open("w", encoding="utf-8") as f:
+                        f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in keep))
+                        f.flush(); os.fsync(f.fileno())
                     os.replace(tmp, self.file)
                     self.lines = len(keep)
                 except OSError as e:
@@ -2685,12 +2729,11 @@ class Hub:
                                               "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3,
                                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.splitlines()[0]
                         u, used, tot, name = [x.strip() for x in out.split(",", 3)]
-                        gpu = {"gpuLoad": float(u), "gpuName": name}
+                        gpu = {"gpuLoad": float(u), "gpuName": name,
+                               "vramUsedMB": round(float(used)), "vramTotalMB": round(float(tot))}
                         vram_used, vram_total = float(used) * 2**20, float(tot) * 2**20
                     except Exception:
                         gpu = {}
-                elif gpu and vram_used is None:
-                    pass
                 MB = lambda b: round(b / 2**20) if b else None
                 self.res = {
                     "cores": cores,
@@ -2782,8 +2825,8 @@ def engines_here() -> list[str]:
         except Exception:
             pass
     try:
-        import torch
-        if torch.cuda.is_available():
+        import importlib.util, torch
+        if torch.cuda.is_available() and importlib.util.find_spec("transformers"):
             out.append("torch")
     except Exception:
         pass
@@ -3131,8 +3174,8 @@ class PersonalityReader:
             except Exception as e:                 # (there, but broken)
                 return None, f"The reading model's library doesn't load ({type(e).__name__}). Install it again: cd server && uv sync --reinstall-package mlx-vlm"
         try:
-            import torch
-            if torch.cuda.is_available():
+            import importlib.util, torch
+            if torch.cuda.is_available() and importlib.util.find_spec("transformers"):
                 return "torch", ""
         except Exception:
             pass
@@ -3297,19 +3340,27 @@ def load_secrets() -> dict:
     return read_saved(secrets_path())
 
 
+SECRET_LOCK = threading.Lock()
+
+
 @in_changing
 def save_secret(key: str, val: str | None):
-    st = load_secrets()
-    if val:
-        st[key] = val
-    else:
-        st.pop(key, None)
-    tmp = secrets_path().with_suffix(".json.tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # only this user can ever read it
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps(st))
-    swap_in(tmp, secrets_path())
+    with SECRET_LOCK:
+        st = load_secrets()
+        if val:
+            st[key] = val
+        else:
+            st.pop(key, None)
+        tmp = secrets_path().with_name(f"{secrets_path().name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # only this user can ever read it
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(st))
+            swap_in(tmp, secrets_path())
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 def claude_key() -> str:
@@ -3902,7 +3953,10 @@ def _log_odds(a: dict, b: dict, prior: dict, a0: float = 1000.0, min_a: int = 5,
             continue
         al = a0 * prior.get(w, 0) / N + 0.01
         y = b.get(w, 0)
-        d = math.log((x + al) / (A + a0 - x - al)) - math.log((y + al) / (B + a0 - y - al))
+        denom_a, denom_b = A + a0 - x - al, B + a0 - y - al
+        if denom_a <= 0 or denom_b <= 0:
+            continue
+        d = math.log((x + al) / denom_a) - math.log((y + al) / denom_b)
         z = d / math.sqrt(1 / (x + al) + 1 / (y + al))
         if z > 2:
             out.append((w, round(z, 1), x))
@@ -4245,7 +4299,8 @@ class PersonaBook:
                 if not built.get("data"):
                     continue
                 keep = {k: v for k, v in d.items() if k not in built["data"]}
-                rec["data"] = {**keep, **built["data"], "method": READ_METHOD, "rescoredFrom": rec["method"]}
+                rec["data"] = {**keep, **built["data"], "counts": sc["counts"], "rates": sc["rates"],
+                               "confidence": sc["confidence"], "method": READ_METHOD, "rescoredFrom": rec["method"]}
                 rec["text"], rec["method"] = built["text"], READ_METHOD
                 n_done += 1
         if n_done:
@@ -4267,7 +4322,8 @@ class PersonaBook:
 
     def view(self, uid: str) -> dict:
         p = self._person(uid) or {}
-        reads = (self.data.get(uid) or {}).get("reads", [])
+        with self.lock:
+            reads = list((self.data.get(uid) or {}).get("reads", []))
         lines = p.get("lines", 0)
         nxt = (reads[-1]["lines"] + PERSONA_EVERY) if reads else PERSONA_FIRST
         st = self.status.get(uid)
@@ -4657,8 +4713,8 @@ def pick_engine(requested: str) -> str:
     if sys.platform == "darwin" and platform.machine() == "arm64":
         return "mlx"
     try:
-        import torch
-        if torch.cuda.is_available():
+        import importlib.util, torch
+        if torch.cuda.is_available() and importlib.util.find_spec("transformers"):
             return "torch"
     except Exception:
         pass
@@ -4964,14 +5020,18 @@ def ctc_boosted(logp: np.ndarray, blank: int, v: Vocab, texts: list[str], starts
     return ids
 
 
+_VOCAB_UNSET = object()
+
+
 class VocabBias:
     """Granite 2B: once the text it has written so far is partway through a
     listed word, the tokens that continue that word get a push."""
     def __init__(self, tok):
         self.tok = tok
 
-    def bias(self, out_ids: list[int], size: int):
-        v = vocab_now()
+    def bias(self, out_ids: list[int], size: int, v=_VOCAB_UNSET):
+        if v is _VOCAB_UNSET:
+            v = vocab_now()
         if not v or v.weight <= 0:
             return None
         texts, starts, cont = v.table(self.tok, size)
@@ -5254,11 +5314,12 @@ def _load_engine(engine: str, repo: str, language: str | None):
                             m[i] = True
                     mask = mx.array(np.where(m, 0.0, -np.inf).astype(np.float32))
                 return logits.astype(mx.float32) + mask
-            vb, plen = VocabBias(tok), [0]
+            vb, plen, cur_v = VocabBias(tok), [0], [None]
             def listed_words(tokens, logits):            # words to listen for: a push towards them
-                b = vb.bias(np.array(tokens).reshape(-1)[plen[0]:].tolist(), logits.shape[-1])
+                b = vb.bias(np.array(tokens).reshape(-1)[plen[0]:].tolist(), logits.shape[-1], cur_v[0])
                 return logits if b is None else logits + mx.array(b)
             def run_en(audio):
+                cur_v[0] = vocab_now()
                 feats, n_audio = model._extract_features(model._load_audio(mx.array(audio)))
                 audio_feats = model.get_audio_features(feats)
                 ids = model._build_prompt(n_audio, ask, system_prompt=system)
@@ -5336,9 +5397,9 @@ def _load_engine(engine: str, repo: str, language: str | None):
                             self.bad = torch.from_numpy(~m).to(scores.device)
                         return scores.masked_fill(self.bad, -float("inf"))
                 class ListedWords(LogitsProcessor):          # words to listen for: a push towards them
-                    vb, start = VocabBias(tok), 0
+                    vb, start, v = VocabBias(tok), 0, None
                     def __call__(self, input_ids, scores):
-                        b = self.vb.bias(input_ids[0, self.start:].tolist(), scores.shape[-1])
+                        b = self.vb.bias(input_ids[0, self.start:].tolist(), scores.shape[-1], self.v)
                         return scores if b is None else scores + torch.from_numpy(b).to(scores.device, scores.dtype)
                 listed = ListedWords()
                 gen["logits_processor"] = LogitsProcessorList([OnlyEnglish(), listed])
@@ -5347,6 +5408,7 @@ def _load_engine(engine: str, repo: str, language: str | None):
                     inp = proc(prompt, torch.from_numpy(audio).unsqueeze(0), device=dev, return_tensors="pt").to(dev)
                     if gen:
                         gen["logits_processor"][1].start = inp["input_ids"].shape[-1]
+                        gen["logits_processor"][1].v = vocab_now()
                     cap = min(200, en_token_cap(len(audio))) if gen else 200
                     out = model.generate(**inp, max_new_tokens=cap, do_sample=False, num_beams=1, **gen)
                     new = out[0, inp["input_ids"].shape[-1]:].tolist()
@@ -5611,9 +5673,10 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                         free_memory(hub.engine)
                 elif loader.get("target") != target:
                     # Load (and on first use download) 2B in the background: live lines keep coming.
-                    loader.clear(); loader["target"] = target
+                    lid = loader.get("seq", 0) + 1
+                    loader.clear(); loader.update(target=target, seq=lid, active=lid)
                     hub.refine_loading = target[0]
-                    def load_refine(tg=target, lg=language):
+                    def load_refine(tg=target, lg=language, my=lid):
                         try:
                             print(f"Loading {tg[2]} for the rewrite pass…", flush=True)
                             if tg[1] == "mlx":
@@ -5621,11 +5684,18 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                                 # (the slow part); the transcriber thread loads it, in seconds.
                                 from huggingface_hub import snapshot_download
                                 snapshot_download(tg[2])
-                                loader.update(done=True, run=None, target=tg)
+                                if loader.get("active") == my:
+                                    loader.update(done=True, run=None, target=tg)
                             else:
-                                loader.update(done=True, run=load_engine(tg[1], tg[2], lg), target=tg, lang=lg)
+                                loaded = load_engine(tg[1], tg[2], lg)
+                                if loader.get("active") == my:
+                                    loader.update(done=True, run=loaded, target=tg, lang=lg)
+                                else:
+                                    del loaded
+                                    free_memory(tg[1])
                         except Exception as e:
-                            loader.update(done=True, error=load_problem(tg[0], e), target=tg)
+                            if loader.get("active") == my:
+                                loader.update(done=True, error=load_problem(tg[0], e), target=tg)
                     threading.Thread(target=load_refine, daemon=True).start()
                 elif loader.get("done"):
                     if loader.get("error"):
@@ -5633,7 +5703,8 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                         hub.model_error = loader["error"]
                         hub.want_refine = None
                     elif loader.get("run") is not None and (loader.get("lang") == "en") != (language == "en"):
-                        loader.clear()                                         # English only changed while loading: load again
+                        seq = loader.get("seq", 0)
+                        loader.clear(); loader["seq"] = seq                    # English only changed while loading: load again
                     else:
                         try:
                             run = loader["run"] or load_engine(target[1], target[2], language)
@@ -5646,9 +5717,11 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                             print("Rewrite pass ready.", flush=True)
                         except Exception as e:
                             hub.model_error = load_problem(target[0], e); hub.want_refine = None
-                    loader.clear(); hub.refine_loading = None
-            elif loader and loader.get("target") != target:
-                loader.clear(); hub.refine_loading = None      # turned off again while it was loading
+                    seq = loader.get("seq", 0)
+                    loader.clear(); loader["seq"] = seq; hub.refine_loading = None
+            elif loader.get("target") and loader.get("target") != target:
+                seq = loader.get("seq", 0)
+                loader.clear(); loader["seq"] = seq; hub.refine_loading = None      # turned off again while it was loading
             writer.flush_md()
             # Live lines first; the rewrite pass uses the time in between.
             if refine_run and hub.refine_q and q.empty():
@@ -6746,7 +6819,7 @@ async def main():
                 body = json.dumps(body, ensure_ascii=False)
             if isinstance(body, str):
                 body = body.encode("utf-8", "replace")
-            return Response(status, {200: "OK", 400: "Bad Request", 403: "Forbidden"}.get(status, "Not Found"),
+            return Response(status, {200: "OK", 400: "Bad Request", 403: "Forbidden", 500: "Internal Server Error"}.get(status, "Not Found"),
                             Headers([("Content-Type", ctype), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
                                      ("Cross-Origin-Resource-Policy", "same-origin"), ("X-Frame-Options", "SAMEORIGIN"),
                                      # (one answer per connection: said, so nobody sends the next request on one that is closing)
@@ -6902,9 +6975,10 @@ async def main():
                 from urllib.parse import unquote_plus
                 day_q = ",".join(d for d in unquote_plus(params.get("day", "")).split(",") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
                 await asyncio.to_thread(persona.engine_here)       # (see /api/persona/info)
-                res = persona.start(day_q, int(params.get("from", 0)), int(params.get("to", 0)),
-                                    unquote_plus(params.get("ch", "")), unquote_plus(params.get("user", "")), unquote_plus(params.get("name", "")),
-                                    fresh=params.get("fresh") == "1", parts=parse_parts(params.get("parts", "")))
+                res = await asyncio.to_thread(
+                    persona.start, day_q, int(params.get("from", 0)), int(params.get("to", 0)),
+                    unquote_plus(params.get("ch", "")), unquote_plus(params.get("user", "")), unquote_plus(params.get("name", "")),
+                    fresh=params.get("fresh") == "1", parts=parse_parts(params.get("parts", "")))
             except (ValueError, OSError) as e:
                 res = {"error": str(e)}
             return respond(res, status=400 if "error" in res else 200)
@@ -6932,7 +7006,10 @@ async def main():
             uid = params.get("user", "")
             if not re.fullmatch(r"\d{15,22}", uid):
                 return respond({"error": "bad request"}, status=400)
-            res = save_test(uid, {k: unquote_plus(v) for k, v in params.items()})
+            try:
+                res = await asyncio.to_thread(save_test, uid, {k: unquote_plus(v) for k, v in params.items()})
+            except OSError as e:
+                return respond({"error": str(e)}, status=500)
             return respond(res, status=400 if "error" in res else 200)
         if path == "/api/persona/key":
             # the key comes in a header, never the URL, so it can't end up in a log or history
@@ -6945,7 +7022,10 @@ async def main():
                 why = await asyncio.to_thread(check_claude_key, key)
                 if why:
                     return respond({"error": why}, status=400)
-            save_secret("anthropicKey", key or None)
+            try:
+                await asyncio.to_thread(save_secret, "anthropicKey", key or None)
+            except OSError as e:
+                return respond({"error": str(e)}, status=500)
             return respond(await asyncio.to_thread(persona.info))      # (on Windows it loads a large library the first time: calls go on meanwhile)
         if path == "/api/persona":
             job = persona.jobs.get(params.get("id", ""))
@@ -6970,10 +7050,13 @@ async def main():
             if request.headers.get("X-CT") != "1":
                 return respond({"error": "forbidden"}, status=403)
             from urllib.parse import unquote_plus
-            if path == "/api/merge":
-                res = await asyncio.to_thread(merge_calls, [i for i in unquote_plus(params.get("ids", "")).split(",") if i])
-            else:
-                res = await asyncio.to_thread(unmerge_call, unquote_plus(params.get("id", "")))
+            try:
+                if path == "/api/merge":
+                    res = await asyncio.to_thread(merge_calls, [i for i in unquote_plus(params.get("ids", "")).split(",") if i])
+                else:
+                    res = await asyncio.to_thread(unmerge_call, unquote_plus(params.get("id", "")))
+            except OSError as e:
+                return respond({"error": str(e)}, status=500)
             if "error" not in res:
                 hub.publish({"type": "sync", "days": [], "deleted": 0})     # other open windows read the calls list again
             return respond(res, status=400 if "error" in res else 200)
@@ -6987,7 +7070,10 @@ async def main():
             if kind not in ("call", "channel", "server") or not key:
                 return respond({"error": "bad request"}, status=400)
             if path == "/api/archive":
-                await asyncio.to_thread(set_archived, f"{kind}:{key}", params.get("on", "1") == "1")
+                try:
+                    await asyncio.to_thread(set_archived, f"{kind}:{key}", params.get("on", "1") == "1")
+                except OSError as e:
+                    return respond({"error": str(e)}, status=500)
                 hub.publish({"type": "sync", "days": [], "deleted": 0})
                 return respond({"ok": True})
             if params.get("dry") == "1":
@@ -6996,7 +7082,10 @@ async def main():
                     hits = [c for d in all_days() for c in day_data(d)[1] if group_match(c, kind, key, parts)]
                     return {"calls": len(hits), "lines": sum(c["total"] for c in hits)}
                 return respond(await asyncio.to_thread(count))
-            res = await asyncio.to_thread(delete_group, kind, key)
+            try:
+                res = await asyncio.to_thread(delete_group, kind, key)
+            except OSError as e:
+                return respond({"error": str(e)}, status=500)
             _people_changed()
             hub.publish({"type": "sync", "days": [], "deleted": res["lines"]})    # and every open window drops the lines
             return respond(res)
