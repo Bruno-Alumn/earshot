@@ -130,7 +130,7 @@ button.vpn:hover { color: var(--text-primary); text-decoration-color: currentCol
 .ctx .sep { height: 1px; background: var(--border); margin: 4px 2px; }
 .ctx .ttl { color: var(--text-muted); font-size: 11.5px; padding: 4px 10px 6px; max-width: 240px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .modal-bg { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.35); display: none; place-items: center; }
-.modal { width: 380px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 20px 60px rgba(0,0,0,.35); padding: 18px; }
+.modal { width: 380px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 20px 60px rgba(0,0,0,.35); padding: 18px; }
 .modal h3 { margin: 0 0 8px; font-size: 15px; }
 .modal p { margin: 0 0 6px; color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
 .modal .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
@@ -716,7 +716,7 @@ body.compact #feedmeta { display: none; }
 /* layout editor + plugins */
 #layout-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; border: 1px dashed var(--accent); border-radius: var(--radius); background: var(--surface-1); font-size: 12.5px; }
 #layout-bar .lb-hint, .lcol-head .lb-hint { color: var(--text-muted); font-size: 11.5px; }
-#layout-bar label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+#layout-bar label, #layout-bar .lb-grp { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
 #layout-bar button, #layout-bar select { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); cursor: pointer; height: auto; }
 #layout-bar button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
 #layout-bar b { font-weight: 600; }
@@ -725,7 +725,6 @@ body.compact #feedmeta { display: none; }
 body.editing .lcol { outline: 1px dashed var(--border); outline-offset: 3px; border-radius: 4px; min-height: 80px; overflow-y: auto; }
 body.editing .lcol.drop-end { outline-color: var(--accent); }
 body.editing .lcol > .card.grow { min-height: 120px; }   /* while arranging, no panel shrinks to just its title: the column scrolls instead */
-body.editing .card[data-panel] { cursor: grab; }
 body.editing .card.dragging { opacity: .4; }
 body.editing .card.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
 .pctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px dashed var(--border); background: color-mix(in srgb, var(--accent) 7%, var(--surface-1)); font-size: 11.5px; }
@@ -738,7 +737,7 @@ body.editing .card.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
 .share #customize, .share .side { display: none !important; }
 .plug-deco { margin-left: 6px; }
 .plug-panel .body { font-size: 12.5px; }
-#toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 60; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; font-size: 12.5px; box-shadow: 0 8px 28px rgba(0,0,0,.18); display: none; }
+#toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 32px); z-index: 60; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; font-size: 12.5px; box-shadow: 0 8px 28px rgba(0,0,0,.18); display: none; }
 .mrow input[type=checkbox] { grid-row: 1 / span 3; grid-column: 2; align-self: center; width: 16px; height: 16px; accent-color: var(--accent); }
 label.mrow { cursor: pointer; }
 .mrow i { font-style: normal; color: var(--accent); font-weight: 500; }
@@ -843,7 +842,8 @@ body.compact .bars { grid-template-columns: minmax(56px, 96px) minmax(32px, 1fr)
 .bar-row .num { white-space: nowrap; }
 /* with a mouse, Read shows over the end of the bar of the row you point at: no empty column kept for it */
 @media (hover: hover) {
-  .bars, body.compact .bars { grid-template-columns: minmax(64px, 130px) minmax(48px, 1fr) auto; }
+  .bars { grid-template-columns: minmax(64px, 130px) minmax(48px, 1fr) auto; }
+  body.compact .bars { grid-template-columns: minmax(56px, 96px) minmax(32px, 1fr) auto; }
   .bar-row .name { grid-area: 1 / 1; } .bar-row .track { grid-area: 1 / 2; } .bar-row .num { grid-area: 1 / 3; }
   .bar-row .read { grid-area: 1 / 2; justify-self: end; }
 }
@@ -1209,7 +1209,7 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
     <div class="where" id="where"></div>
     <div class="pills">
       <button class="pill" id="p-status" aria-haspopup="dialog" aria-expanded="false" aria-controls="pop" title="Calls, server and speech model"><span class="dot"></span><span>Connecting…</span></button>
-      <button class="pill" id="p-auto" hidden role="switch" aria-checked="false"><span class="dot"></span><span id="p-auto-t">Auto</span></button>
+      <button class="pill" id="p-auto" hidden role="switch" aria-checked="false" aria-label="Auto-join"><span class="dot"></span><span id="p-auto-t">Auto</span></button>
       <button class="pill" id="p-mute" hidden title="Mute the call for you; transcription still hears everyone (⌘⇧M / Ctrl+Shift+M)"><span id="p-mute-ic"></span><span id="p-mute-t">Mute call</span></button>
       <button class="pill discord-btn" id="p-discord" hidden title="Show the Discord window (⌘D / Ctrl+D)"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M19.3 5.3A16.6 16.6 0 0 0 15.2 4l-.5 1a15 15 0 0 0-5.4 0L8.8 4a16.5 16.5 0 0 0-4.1 1.3C2.1 9.2 1.4 13 1.7 16.7a16.7 16.7 0 0 0 5 2.6l1.1-1.7a11 11 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11 0l.4.3-1.7.8 1.1 1.7a16.6 16.6 0 0 0 5-2.6c.4-4.3-.7-8-3-11.4ZM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2Zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2Z"/></svg><span>Discord</span></button>
     </div>
@@ -2307,7 +2307,7 @@ function foldChips(box) {
 addEventListener('resize', () => fitChips());
 
 function spark(vals, max) {
-  if (vals.length < 2) return '<svg></svg>';
+  if (vals.length < 2) return '<svg aria-hidden="true"></svg>';
   const W = 100, H = 26, n = vals.length;
   const pts = vals.map((v, i) => `${(i / (n - 1)) * W},${H - 2 - (H - 4) * Math.min(1, v / max)}`).join(' ');
   return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`;
@@ -2581,17 +2581,20 @@ function renderAuto() {
   $('#p-auto-t').textContent = stops.length ? `Auto · ${stops.length} stopped` : 'Auto';
   b.classList.toggle('ok', on && !stops.length); b.classList.toggle('warn', on && !!stops.length);
   b.setAttribute('aria-checked', String(on));
-  b.title = !on ? 'Turn on Auto: your accounts join, leave and move between the channels you flagged (the blue icon in Channels) on their own'
-    : (stops.length ? stops.map((x) => `${x.who} stopped in ${x.guildName || 'a server'}: it was taken out of voice without the app moving it.`).join('\n') + '\nTurn Auto off and on again to start it there.\n\n' : '')
-      + 'Turn off Auto';
+  b.setAttribute('aria-label', stops.length ? `Auto-join, ${stops.length} stopped` : 'Auto-join');
+  b.title = !on ? 'Turn on Auto-join: your accounts join, leave and move between the channels you flagged (the blue icon in Channels) on their own'
+    : (stops.length ? stops.map((x) => `${x.who} stopped in ${x.guildName || 'a server'}: it was taken out of voice without the app moving it.`).join('\n') + '\nTurn Auto-join off and on again to start it there.\n\n' : '')
+      + 'Turn off Auto-join';
 }
 const ICON_SOUND = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M7.4 2.6a.6.6 0 0 1 1 .45v9.9a.6.6 0 0 1-1 .45L4.6 10.9H2.6a.6.6 0 0 1-.6-.6V5.7c0-.33.27-.6.6-.6h2l2.8-2.5Zm3.2 2.1a.6.6 0 0 1 .85 0 4.6 4.6 0 0 1 0 6.6.6.6 0 1 1-.85-.85 3.4 3.4 0 0 0 0-4.9.6.6 0 0 1 0-.85Z"/></svg>';
 const ICON_MUTED = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M7.4 2.6a.6.6 0 0 1 1 .45v9.9a.6.6 0 0 1-1 .45L4.6 10.9H2.6a.6.6 0 0 1-.6-.6V5.7c0-.33.27-.6.6-.6h2l2.8-2.5Zm3.03 3.13a.6.6 0 0 1 .85 0L12.5 6.95l1.22-1.22a.6.6 0 1 1 .85.85L13.35 7.8l1.22 1.22a.6.6 0 1 1-.85.85L12.5 8.65l-1.22 1.22a.6.6 0 1 1-.85-.85l1.22-1.22-1.22-1.22a.6.6 0 0 1 0-.85Z"/></svg>';
 function renderMute() {
   if (!desk) return;
+  const b = $('#p-mute');
   $('#p-mute-ic').innerHTML = appState.muted ? ICON_MUTED : ICON_SOUND;
   $('#p-mute-t').textContent = appState.muted ? 'Unmute call' : 'Mute call';
-  $('#p-mute').classList.toggle('on', !!appState.muted);
+  b.classList.toggle('on', !!appState.muted);
+  b.title = appState.muted ? 'Turn the call sound back on for you (⌘⇧M / Ctrl+Shift+M)' : 'Mute the call for you; transcription still hears everyone (⌘⇧M / Ctrl+Shift+M)';
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest?.('[data-desk]'); if (!b || !desk) return;
@@ -3586,7 +3589,7 @@ function layoutFocus() {
   const a = document.activeElement, bar = a?.closest?.('#layout-bar'), pn = a?.closest?.('.pctl'), col = a?.closest?.('.lcol-head');
   if (!bar && !pn && !col) return null;
   const id = pn?.closest('[data-panel]').dataset.panel, what = a.dataset.l || a.dataset.p, ci = col?.closest('.lcol').dataset.col;
-  return () => (bar ? $(`#layout-bar [data-l="${what}"]`)
+  return () => (bar ? $(`#layout-bar [data-l="${what}"]:not(:disabled)`) || (what === 'col-' ? $('#layout-bar [data-l="col+"]') : what === 'col+' ? $('#layout-bar [data-l="col-"]') : null)
     : pn ? document.querySelector(`#layout [data-panel="${CSS.escape(id)}"] .pctl [data-p="${what}"]:not(:disabled)`) || document.querySelector(`#layout [data-panel="${CSS.escape(id)}"] .pctl button:not(:disabled)`) || $('#layout-bar [data-l="add"]')
     : document.querySelector(`#layout .lcol[data-col="${ci}"] .lcol-head select`))?.focus({ preventScroll: true });
 }
@@ -3606,13 +3609,14 @@ function decorateLayout() {
   let bar = $('#layout-bar');
   if (!bar) { bar = document.createElement('div'); bar.id = 'layout-bar'; $('#layout').before(bar); }
   const hidden = [...panels.keys()].filter((id) => !panelShown(id) && !((SHARE || editingShare) && PRIVATE_PANELS.has(id)));
+  const spots = serverSettings?.personality === false ? [] : spotPeople().filter((k) => !panelShown('spot:' + k));
   bar.innerHTML = `<select data-l="which" aria-label="Which screen to arrange"><option value="mine" ${editingShare ? '' : 'selected'}>Arranging this window</option><option value="share" ${editingShare ? 'selected' : ''}>Arranging the shared view</option></select>
     ${((h) => `<span class="lb-hint">${h}</span>`)(editingShare ? 'What others see when you share Earshot in a call. An open shared view changes as you edit.' : 'Drag a panel by its title to move it. Normal and compact view each keep their own layout.')}
-    <label>Columns <button data-l="col-" aria-label="Remove a column" title="Remove a column">−</button><span>${curLayout.cols.length}</span><button data-l="col+" aria-label="Add a column" title="Add a column">+</button></label>
+    <span class="lb-grp" role="group" aria-label="Columns">Columns <button data-l="col-" aria-label="Remove a column" title="Remove a column"${curLayout.cols.length <= 1 ? ' disabled' : ''}>−</button><span>${curLayout.cols.length}</span><button data-l="col+" aria-label="Add a column" title="Add a column"${curLayout.cols.length >= 4 ? ' disabled' : ''}>+</button></span>
     <label><input type="checkbox" data-l="kpis" ${curLayout.kpis !== false ? 'checked' : ''}> Stats strip</label>
     <select data-l="add" aria-label="Add a panel"><option value="">Add a panel…</option>${hidden.filter((id) => !id.startsWith('spot:')).map((id) => `<option value="${esc(id)}">${esc(panels.get(id).title || id)}</option>`).join('')}
-      ${serverSettings?.personality === false ? '' : `<optgroup label="Personality read of…">${spotPeople().filter((k) => !panelShown('spot:' + k)).map((k) => `<option value="spot:${esc(k)}">${esc(nameFor(k))}</option>`).join('')}</optgroup>`}</select>
-    <span class="lb-end"><button data-l="reset">Reset</button><button data-l="done" class="primary">Done</button></span>`;
+      ${spots.length ? `<optgroup label="Personality read of…">${spots.map((k) => `<option value="spot:${esc(k)}">${esc(nameFor(k))}</option>`).join('')}</optgroup>` : ''}</select>
+    <span class="lb-end"><button data-l="reset" title="Restore the default layout for this view">Reset</button><button data-l="done" class="primary">Done</button></span>`;
   bar.querySelector('[data-l="col-"]').onclick = () => changeLayout((L) => {
     if (L.cols.length <= 1) return; const last = L.cols.pop(); L.cols[L.cols.length - 1].panels.push(...last.panels); });
   bar.querySelector('[data-l="col+"]').onclick = () => changeLayout((L) => { if (L.cols.length < 4) L.cols.push({ w: 1, panels: [] }); });
@@ -3644,13 +3648,13 @@ function decorateLayout() {
     for (const b of ctl.querySelectorAll('.moves button')) b.onclick = () => changeLayout((L) => movePanel(L, id, b.dataset.p));
     ctl.querySelector('[data-p="height"]').onchange = (e) => changeLayout((L) => { L.cols.flatMap((c) => c.panels).find((p) => p.id === id).grow = +e.target.value; });
     ctl.querySelector('[data-p="hide"]').onclick = () => changeLayout(() => removePanel(id));
+    ctl.draggable = true;
     pn.el.prepend(ctl);
-    pn.el.draggable = true;
   }
 }
 let dragId = null;
 document.addEventListener('dragstart', (e) => {
-  const card = editing && e.target.closest?.('.card[data-panel]'); if (!card) return;
+  const ctl = editing && e.target.closest?.('.pctl'), card = ctl?.closest('.card[data-panel]'); if (!card) return;
   dragId = card.dataset.panel; card.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move';
   try { e.dataTransfer.setData('text/plain', dragId); } catch {}
 });
@@ -3690,7 +3694,7 @@ function setEditing(on) {
   editing = !!on && !SHARE;
   document.body.classList.toggle('editing', editing);
   $('#customize').classList.toggle('on', editing); $('#customize').setAttribute('aria-pressed', editing);
-  if (!editing) { document.querySelectorAll('.pctl, .lcol-head, #layout-bar').forEach((x) => x.remove()); for (const pn of panels.values()) pn.el.draggable = false; }
+  if (!editing) { document.querySelectorAll('.pctl, .lcol-head, #layout-bar').forEach((x) => x.remove()); }
   else decorateLayout();
 }
 $('#customize').onclick = () => setEditing(!editing);
@@ -4097,7 +4101,7 @@ function accountLine(a) {
     : a.proxy ? `<div class="ap">Proxy ${esc(a.proxy)}</div>` : '';
   return `<div class="acct${a.deafened ? ' bad' : ''}"><div class="an">${esc(a.label)}<span class="ar">${a.role === 'main' ? 'main' : 'listener'}</span></div>
     <div class="as">${st}</div>${px}
-    <div class="ab"><button data-acct-show="${esc(a.id)}">Show</button>${a.role === 'listener' ? `<button data-acct-mute="${esc(a.id)}" data-on="${a.muted ? 0 : 1}">${a.muted ? 'Sound on' : 'Sound off'}</button><button data-acct-main="${esc(a.id)}" title="Make this your main account. Reloads both Discord windows. No account ever sends your microphone">Make main</button>` : ''}<button data-acct-details="${esc(a.id)}" title="Its email, username, display name and password, saved on this computer">Details…</button><button data-acct-proxy="${esc(a.id)}" title="Choose this account's proxy: one of your Webshare proxies or any other">Proxy…</button>${a.role === 'listener' ? `<button data-acct-rm="${esc(a.id)}" class="danger">Remove</button>` : ''}</div></div>`;
+    <div class="ab"><button data-acct-show="${esc(a.id)}" title="Show ${esc(a.label)}'s Discord window" aria-label="Show ${esc(a.label)}'s Discord window">Show</button>${a.role === 'listener' ? `<button data-acct-mute="${esc(a.id)}" data-on="${a.muted ? 0 : 1}" title="${a.muted ? `Turn call sound on for ${esc(a.label)}` : `Turn call sound off for ${esc(a.label)}`}" aria-label="${a.muted ? `Turn call sound on for ${esc(a.label)}` : `Turn call sound off for ${esc(a.label)}`}">${a.muted ? 'Sound on' : 'Sound off'}</button><button data-acct-main="${esc(a.id)}" title="Make this your main account. Reloads both Discord windows. No account ever sends your microphone" aria-label="Make ${esc(a.label)} your main account">Make main</button>` : ''}<button data-acct-details="${esc(a.id)}" title="Its email, username, display name and password, saved on this computer" aria-label="Sign-in details for ${esc(a.label)}">Details…</button><button data-acct-proxy="${esc(a.id)}" title="Choose this account's proxy: one of your Webshare proxies or any other" aria-label="Proxy for ${esc(a.label)}">Proxy…</button>${a.role === 'listener' ? `<button data-acct-rm="${esc(a.id)}" class="danger" title="Remove ${esc(a.label)} from Earshot" aria-label="Remove ${esc(a.label)}">Remove</button>` : ''}</div></div>`;
 }
 function accountsHtml(inline) {
   const list = appState.accounts || [];
@@ -4134,7 +4138,7 @@ document.addEventListener('click', async (e) => {
 // How an account connects: your own network, one of your Webshare proxies, or a proxy you type.
 // Used by an account's Proxy dialog and by Add account / Create account (set before its window opens).
 // The Webshare key and the proxies' passwords never reach this page: the app keeps them.
-function proxyChooser(root, { mode = 'network', value = '', forId = null, onChange = () => {} } = {}) {
+function proxyChooser(root, { mode = 'network', value = '', forId = null, onChange = () => {}, onSubmit = null } = {}) {
   let ws = null, wsSel = null, wsErr = '', wsBusy = false, keyEdit = false, cc = '', q = '', hideUsed = false;
   const ccName = (c) => { try { return new Intl.DisplayNames([], { type: 'region' }).of(c) || c; } catch { return c; } };
   const usedByOther = (p) => (p.usedBy || []).filter((u) => u.id !== forId);
@@ -4144,12 +4148,20 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
     if (!info?.hasKey) { ws = { needKey: true }; wsBusy = false; draw(); return; }
     const r = await desk.webshareList(fresh);
     wsBusy = false;
-    if (r?.error) wsErr = r.error; else ws = r || { proxies: [] };
+    if (r?.error) wsErr = r.error;
+    else {
+      ws = r || { proxies: [] };
+      if (!wsSel && forId) {
+        const mine = (ws.proxies || []).find((p) => (p.usedBy || []).some((u) => u.id === forId));
+        if (mine) wsSel = mine.id;
+      }
+    }
     draw();
+    root.querySelector('.wsrow.on')?.scrollIntoView({ block: 'nearest' });
   }
   function keyForm(again) {
     return `<div class="wskey"><div class="pnote">${again ? 'Paste a new Webshare API key, or remove the saved one.' : 'Pick from your Webshare proxies: paste your Webshare API key once (Webshare dashboard, API keys page). It\'s saved on this computer, encrypted, and used only to list your proxies.'}</div>
-      <div class="wskrow"><input class="pxin" id="wskey" type="password" autocomplete="off" spellcheck="false" placeholder="Webshare API key"><button data-ws="savekey" class="primary">Save key</button></div>
+      <div class="wskrow"><input class="pxin" id="wskey" type="password" autocomplete="off" spellcheck="false" placeholder="Webshare API key" aria-label="Webshare API key"><button data-ws="savekey" class="primary">Save key</button></div>
       ${again ? '<div class="wskrow"><button data-ws="cancelkey">Keep the saved key</button><button data-ws="rmkey" class="danger">Remove key</button></div>' : ''}</div>`;
   }
   function wsListItems() {
@@ -4192,7 +4204,7 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
     const free = all.filter((p) => p.valid && !usedByOther(p).length).length;
     return `<div class="wsfilter">
         <select id="wscc" aria-label="Country"><option value="">All countries (${all.length})</option>${countries.map(([c, n]) => `<option value="${esc(c)}" ${c === cc ? 'selected' : ''}>${esc(c ? ccName(c) : 'Unknown')} (${n})</option>`).join('')}</select>
-        <input id="wsq" type="search" placeholder="Search address or city…" value="${esc(q)}">
+        <input id="wsq" type="search" placeholder="Search address or city…" aria-label="Search Webshare proxies" value="${esc(q)}">
         <label class="wsck"><input type="checkbox" id="wshide" ${hideUsed ? 'checked' : ''}> Hide ones in use</label></div>
       <div class="wslist" role="listbox" aria-label="Your Webshare proxies">${wsRowsHtml(list)}</div>
       <div class="pnote" id="wsmore"${list.length > 300 ? '' : ' hidden'}>${list.length > 300 ? `Showing 300 of ${list.length}: narrow it down with the country or search.` : ''}</div>
@@ -4205,11 +4217,17 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
     root.innerHTML = `<div class="seg pxmode" role="tablist" aria-label="How this account connects">
         ${[['network', 'Your network'], ['webshare', 'Webshare proxy'], ['other', 'Other proxy']].map(([k, l]) => `<button role="tab" data-mode="${k}" class="${mode === k ? 'on' : ''}" aria-selected="${mode === k}">${l}</button>`).join('')}</div>
       <div class="pxbody">${mode === 'network' ? '<div class="pnote">No proxy of its own: the account uses this computer\'s network, like the rest of the app.</div>'
-        : mode === 'other' ? `<input class="pxin" id="pxy" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://user:password@host:port" value="${esc(value)}">
+        : mode === 'other' ? `<input class="pxin" id="pxy" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://user:password@host:port" aria-label="Proxy address" value="${esc(value)}">
           <div class="pnote">host:port, host:port:user:password, socks5://… and Webshare's list lines all work. Kept on this computer only.</div>`
         : wsHtml()}</div>`;
     root.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => { mode = b.dataset.mode; if (mode === 'webshare' && !ws && !wsBusy) loadWs(); draw(); onChange(); });
-    const inp = root.querySelector('#pxy'); if (inp) inp.oninput = () => { value = inp.value; onChange(); };
+    const inp = root.querySelector('#pxy');
+    if (inp) {
+      inp.oninput = () => { value = inp.value; onChange(); };
+      inp.onkeydown = (e) => { if (e.key === 'Enter' && onSubmit) { e.preventDefault(); onSubmit(); } };
+    }
+    const wk = root.querySelector('#wskey');
+    if (wk) wk.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); root.querySelector('[data-ws="savekey"]')?.click(); } };
     root.querySelectorAll('[data-wsid]').forEach((b) => b.onclick = () => { wsSel = b.dataset.wsid; drawWsList(true); onChange(); });
     const sel = root.querySelector('#wscc'); if (sel) sel.onchange = () => { cc = sel.value; drawWsList(false); };
     const qi = root.querySelector('#wsq'); if (qi) qi.oninput = () => { q = qi.value; drawWsList(false); };
@@ -4265,10 +4283,10 @@ async function openProxy(id) {
   box.innerHTML = `<h3 id="modal-h">Proxy for ${esc(a.label)}</h3>
     <div class="psub">Only this account's Discord window uses it: sign-in, pages and the voice gateway. ${saved}</div>
     <div id="pxch"></div>
-    <div class="pnote" id="pxymsg"></div>
+    <div class="pnote" id="pxymsg" role="status"></div>
     <div class="btns"><button data-a="close">Cancel</button><button data-a="save" class="primary">Save and reload its window</button></div>`;
   const msg = box.querySelector('#pxymsg');
-  const ch = proxyChooser(box.querySelector('#pxch'), { mode: a.proxy && a.proxyMode !== 'direct' ? 'other' : hasKey ? 'webshare' : a.proxy ? 'other' : 'network', forId: a.id, onChange: () => { msg.textContent = ''; msg.classList.remove('bad'); } });
+  const ch = proxyChooser(box.querySelector('#pxch'), { mode: hasKey ? 'webshare' : (a.proxy && a.proxyMode !== 'direct' ? 'other' : 'network'), forId: a.id, onChange: () => { msg.textContent = ''; msg.classList.remove('bad'); }, onSubmit: () => box.querySelector('[data-a="save"]')?.click() });
   box.querySelector('[data-a="close"]').onclick = close;
   box.querySelector('[data-a="save"]').onclick = async (ev) => {
     const v = ch.get();
@@ -4279,7 +4297,7 @@ async function openProxy(id) {
     if (r?.error) { msg.textContent = r.error; msg.classList.add('bad'); return; }
     close();
   };
-  release = openModal(close, { focus: '[data-a="close"]' });
+  release = openModal(close, { focus: box.querySelector('#pxy') || box.querySelector('#wskey') || box.querySelector('#wsq') || box.querySelector('[role="tab"][aria-selected="true"]') });
 }
 window.openProxy = openProxy;
 
@@ -4303,15 +4321,26 @@ function detailsForm(root, init = {}, { suggest = false } = {}) {
   const v = { email: '', username: '', displayName: '', password: '', ...init };
   if (suggest && !v.password) v.password = securePassword();
   const F = [['email', 'Email', 'email', 'you@example.com'], ['username', 'Username', 'text', 'lowercase, numbers, _ and .'], ['displayName', 'Display name', 'text', 'what people see'], ['password', 'Password', 'password', '']];
-  root.innerHTML = `<div class="dform">${F.map(([k, l, t, ph]) => `<label class="drow"><span>${l}</span>
-      <span class="dfield"><input class="pxin" data-k="${k}" type="${t}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(ph)}" value="${esc(v[k])}">
-      ${k === 'password' ? `<button type="button" data-d="show" title="Show or hide the password">Show</button><button type="button" data-d="gen" title="Suggest a new random 20-character password">New password</button>` : ''}
-      <button type="button" data-d="copy" data-k="${k}" title="Copy the ${l.toLowerCase()}, to paste into Discord">Copy</button></span></label>`).join('')}
-    <div class="pnote" id="dmsg">${suggest ? 'A strong password is filled in: choose New password for another. ' : ''}Saved on this computer, encrypted. Discord never gets these from Earshot: copy each one into its form.</div></div>`;
+  root.innerHTML = `<div class="dform">${F.map(([k, l, t, ph]) => `<div class="drow"><label for="df-${k}">${l}</label>
+      <span class="dfield"><input class="pxin" id="df-${k}" data-k="${k}" type="${t}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(ph)}" value="${esc(v[k])}">
+      ${k === 'password' ? `<button type="button" data-d="show" aria-pressed="false" aria-label="Show password" title="Show or hide the password">Show</button><button type="button" data-d="gen" title="Suggest a new random 20-character password">New password</button>` : ''}
+      <button type="button" data-d="copy" data-k="${k}" aria-label="Copy ${l.toLowerCase()}" title="Copy the ${l.toLowerCase()}, to paste into Discord">Copy</button></span></div>`).join('')}
+    <div class="pnote" id="dmsg" role="status">${suggest ? 'A strong password is filled in: choose New password for another. ' : ''}Saved on this computer, encrypted. Discord never gets these from Earshot: copy each one into its form.</div></div>`;
   const inp = (k) => root.querySelector(`input[data-k="${k}"]`), msg = root.querySelector('#dmsg');
   root.querySelectorAll('input[data-k]').forEach((i) => i.oninput = () => { v[i.dataset.k] = i.value; });
-  root.querySelector('[data-d="show"]').onclick = (e) => { const p = inp('password'); p.type = p.type === 'password' ? 'text' : 'password'; e.target.textContent = p.type === 'password' ? 'Show' : 'Hide'; };
-  root.querySelector('[data-d="gen"]').onclick = () => { v.password = securePassword(); inp('password').value = v.password; inp('password').type = 'text'; root.querySelector('[data-d="show"]').textContent = 'Hide'; msg.textContent = 'New password suggested. It\'s saved when you continue.'; };
+  root.querySelector('[data-d="show"]').onclick = (e) => {
+    const p = inp('password'), shown = p.type === 'password';
+    p.type = shown ? 'text' : 'password';
+    e.target.textContent = shown ? 'Hide' : 'Show';
+    e.target.setAttribute('aria-pressed', String(shown));
+    e.target.setAttribute('aria-label', shown ? 'Hide password' : 'Show password');
+  };
+  root.querySelector('[data-d="gen"]').onclick = () => {
+    v.password = securePassword(); inp('password').value = v.password; inp('password').type = 'text';
+    const sb = root.querySelector('[data-d="show"]');
+    sb.textContent = 'Hide'; sb.setAttribute('aria-pressed', 'true'); sb.setAttribute('aria-label', 'Hide password');
+    msg.textContent = 'New password suggested. It\'s saved when you continue.';
+  };
   root.querySelectorAll('[data-d="copy"]').forEach((b) => b.onclick = async () => {
     const k = b.dataset.k; if (!v[k]) { msg.textContent = 'Nothing to copy yet.'; return; }
     msg.textContent = (await copyText(v[k])) ? `${F.find((f) => f[0] === k)[1]} copied.` : 'Couldn\'t copy: select it and copy by hand.';
@@ -4328,7 +4357,7 @@ async function openDetails(id) {
   const close = () => { if (release() !== false) box.classList.remove('persona', 'pxmodal'); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
   box.innerHTML = `<h3 id="modal-h">Sign-in details${d?.label ? ' for ' + esc(d.label) : ''}</h3>
-    <div class="psub">What you used for this Discord account, kept here so you don't lose it.</div><div id="dch"></div><div class="pnote" id="derr"></div>
+    <div class="psub">What you used for this Discord account, kept here so you don't lose it.</div><div id="dch"></div><div class="pnote" id="derr" role="status"></div>
     <div class="btns"><button data-a="close">Cancel</button><button data-a="save" class="primary">Save details</button></div>`;
   if (d?.error) { box.querySelector('#derr').textContent = d.error; box.querySelector('#derr').classList.add('bad'); }
   const f = detailsForm(box.querySelector('#dch'), d?.creds || {});
@@ -4340,7 +4369,7 @@ async function openDetails(id) {
     if (r?.error) { err.textContent = r.error; err.classList.add('bad'); return; }
     close();
   };
-  release = openModal(close, { focus: '[data-a="close"]' });
+  release = openModal(close, { focus: 'input[data-k="email"]' });
 }
 window.openDetails = openDetails;
 // Add account / Create account: choose its proxy first, then its window opens on Discord's sign-in or sign-up page.
@@ -4358,12 +4387,12 @@ async function openNewAccount(kind = 'signin') {
     <div id="dch"></div>
     <h4 class="sh2">Connection <small>its window uses this from the very first page</small></h4>
     <div id="pxch"></div>
-    <div class="pnote" id="pxymsg"></div>
+    <div class="pnote" id="pxymsg" role="status"></div>
     ${create ? '<div class="pnote">Then fill in Discord\'s sign-up form in the window that opens, and confirm the email Discord sends.</div>' : ''}
     <div class="btns"><button data-a="close">Cancel</button><button data-a="go" class="primary">${create ? 'Open the sign-up page' : 'Open the sign-in page'}</button></div>`;
   const msg = box.querySelector('#pxymsg');
   const df = detailsForm(box.querySelector('#dch'), {}, { suggest: create });
-  const ch = proxyChooser(box.querySelector('#pxch'), { mode: hasKey ? 'webshare' : 'network', onChange: () => { msg.textContent = ''; msg.classList.remove('bad'); } });
+  const ch = proxyChooser(box.querySelector('#pxch'), { mode: hasKey ? 'webshare' : 'network', onChange: () => { msg.textContent = ''; msg.classList.remove('bad'); }, onSubmit: () => box.querySelector('[data-a="go"]')?.click() });
   box.querySelector('[data-a="close"]').onclick = close;
   box.querySelector('[data-a="go"]').onclick = async (ev) => {
     const bad = df.check();
@@ -4375,7 +4404,7 @@ async function openNewAccount(kind = 'signin') {
     if (r?.error) { ev.target.disabled = false; ev.target.textContent = create ? 'Open the sign-up page' : 'Open the sign-in page'; msg.textContent = r.error; msg.classList.add('bad'); return; }
     close();
   };
-  release = openModal(close, { focus: '[data-a="close"]' });
+  release = openModal(close, { focus: 'input[data-k="email"]' });
 }
 window.openNewAccount = openNewAccount;
 desk?.onCommand?.((c) => { if (c === 'new-account:create') openNewAccount('create'); else if (c === 'new-account:signin') openNewAccount('signin'); });
@@ -4398,7 +4427,7 @@ async function openTranscribe() {
   const favOf = (id) => (flags[id]?.fav ? 1 : 0);
   const ajNote = as ? (as.autoJoin ? 'Auto-join is on in Settings.' : 'Turn Auto-join on in Settings to use the blue flag.') : '';
   box.innerHTML = `<h3 id="modal-h">Channels</h3><div class="psub" id="tsub"></div>
-    <input type="search" id="tq" placeholder="Search servers and channels…" style="width:100%;margin-bottom:8px">
+    <input type="search" id="tq" placeholder="Search servers and channels…" aria-label="Search servers and channels" style="width:100%;margin-bottom:8px">
     <div class="pbody tr" id="tlist"></div>
     <div class="notice" id="tunsaved" role="status"${unsavedText() ? '' : ' hidden'}>${esc(unsavedText())}</div><div class="pnote" id="tmsg" role="status"></div>
     <div class="btns"><button data-a="add">Add account</button><button data-a="close">Close</button></div>`;
@@ -4726,7 +4755,7 @@ function insTalk(I) {
   const pmax = Math.max(1, ...I.pairs.map((p) => p.ab + p.ba));
   return `${insControls(I)}
     <p class="hint" style="margin-top:0">The 40 people who talk most, each with at least 30 lines in this span. Select a heading to sort by it.<span class="with-mouse"> Point at one to see what it counts.</span></p>
-    <div class="itable-wrap"><table class="stable itable"><tr>${cols.map(([k, l, d]) => `<th title="${esc(d)}"><button class="isort${k === insSort.k ? ' on' : ''}" data-sort="${k}">${esc(l)}${k === insSort.k ? (insSort.dir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('')}</tr>
+    <div class="itable-wrap"><table class="stable itable"><tr>${cols.map(([k, l, d]) => `<th title="${esc(d)}" aria-sort="${k === insSort.k ? (insSort.dir < 0 ? 'descending' : 'ascending') : 'none'}"><button class="isort${k === insSort.k ? ' on' : ''}" data-sort="${k}">${esc(l)}${k === insSort.k ? (insSort.dir < 0 ? ' ↓' : ' ↑') : ''}</button></th>`).join('')}</tr>
       ${rows.map((p) => `<tr>${cols.map((c) => `<td>${c[3](p)}</td>`).join('')}</tr>`).join('')}</table></div>
     <h2 class="sh2">Who replies to whom <small>a line said within 3 seconds of someone else's counts as a reply</small></h2>
     <div class="ipairs">${I.pairs.map((p) => `<div class="ipair"><span>${insWho(p.a, p.aName)} <span class="un">and</span> ${insWho(p.b, p.bName)}</span><i><em ${p.ab ? '' : 'hidden'} style="width:${(100 * p.ab / pmax).toFixed(1)}%" data-tip="${esc(`${insName(p.b, p.bName)} replying to ${insName(p.a, p.aName)}: ${p.ab}`)}"></em><em class="b" ${p.ba ? '' : 'hidden'} style="width:${(100 * p.ba / pmax).toFixed(1)}%" data-tip="${esc(`${insName(p.a, p.aName)} replying to ${insName(p.b, p.bName)}: ${p.ba}`)}"></em></i><b>${nf(p.ab + p.ba)}</b></div>`).join('')}</div>
