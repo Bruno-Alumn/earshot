@@ -636,6 +636,20 @@ const tests = [
     await h.p.evaluate(() => { window.__hide = false; document.dispatchEvent(new Event('visibilitychange')); });
     ok('and shows it when it is back', same(await h.feed(), ['old one', 'old two', 'second try']), await h.feed());
   }),
+  () => page('the shared view opened from the menu', { url: '/?view=share', recs: [L('a1', noon - 60000, 'planning the party'), L('x0', noon - 50000, 'not for them', ELSE, { user: BOB, speaker: 'Cara' })], split: 'server' }, async (h) => {
+    const look = () => h.p.evaluate(() => [document.querySelector('#where b')?.textContent, [...document.querySelectorAll('#feed .line .text')].map((x) => x.textContent).join(), [...document.querySelectorAll('#now .chip')].map((x) => x.textContent).join()]);
+    await h.until(() => callsGot > 0); await h.w(200); ok('shows nothing before it knows which call is yours', !(await h.feed()).length, await look());
+    const st = (main, lag = 0, at = 0) => live([{ user: ALICE, name: 'Alice', talking: true }, { user: BOB, name: 'Cara', ch: ELSE.ch }], { accounts: [{ account: 'l', role: 'listener', inCall: true, lastReport: noon, channel: { id: ELSE.ch, name: 'Secret' } }, { account: 'm', role: 'main', inCall: !!main && !lag, lastReport: noon + at - lag, channel: main && !lag ? { id: main.ch, name: main.chName } : null }], now: noon + at });
+    await h.send(st(C1)); await h.shows(1); ok('then the call your main account is in', same(await look(), ['V1', 'planning the party', 'Alice']), await look());
+    await h.line(L('x1', noon + 1000, 'still not for them', ELSE, { user: BOB, speaker: 'Cara' })); await h.w(600); await h.send(st(C1, 60000)); await h.line(L('a2', noon + 2000, 'bring the cake')); await h.w(400);
+    ok('and stays with it while another of your accounts hears another one', same(await look(), ['V1', 'planning the party,bring the cake', 'Alice']), await look());
+    await h.send(st(null, 0, 1000)); await h.send(st(null, 0, 3000)); await h.w(300); ok('also when your account seems to be in no call for a moment', (await look())[0] === 'V1', await look());
+    await h.send(st(C2)); await h.until(() => /V2/.test(document.querySelector('#where').textContent) || !document.querySelector('#feed .line')); await h.line(L('b1', noon + 3000, 'over here', C2)); await h.shows(1);
+    ok('it goes with your main account', same((await look()).slice(0, 2), ['V2', 'over here']), await look());
+    await h.send(st(null, 0, 4000)); await h.line(L('c1', noon + 5000, 'a call without it', { ...C1, ch: '900000000000000003', chName: 'V3' })); await h.w(600); const before = await look();
+    await h.send(st(null, 0, 15000)); await h.until(() => /V3/.test(document.querySelector('#where').textContent));
+    ok('with it in no call for a while, it shows what is live', before[0] === 'V2' && (await look())[0] === 'V3', [before, await look()]);
+  }),
   () => page('a nickname in another server', { recs: [L('a', noon - 90000, 'at home', C1, { speaker: 'Mum' }), L('p', noon - 80000, 'hi', C1, { user: BOB, speaker: 'user-0012' }), L('b', noon - 3600000, 'raid time', ELSE, { speaker: 'DragonSlayer99' })], split: 'server' }, async (h) => {
     await h.shows(2); await h.send(live([{ user: ALICE, name: 'DragonSlayer99', ch: ELSE.ch }])); await h.p.evaluate((b) => { names[b] = 'Bob'; renderAll(); }, BOB);
     const who = () => h.p.evaluate(() => [...document.querySelectorAll('#feed .who')].map((x) => x.textContent.trim()));

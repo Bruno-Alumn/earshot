@@ -1289,7 +1289,8 @@ const STOP = new Set(("a an the and or but if so to of in on at for with from by
 let compact = false;   // one-screen layout (see setCompact)
 // ?view=share: the window the app shares into Discord — compact, read-only, nothing private
 const SHARE = new URLSearchParams(location.search).get('view') === 'share';
-const SHARE_CH = SHARE ? new URLSearchParams(location.search).get('ch') || '' : '';
+let SHARE_CH = SHARE ? new URLSearchParams(location.search).get('ch') || '' : '';
+const SHARE_MENU = SHARE && !SHARE_CH;      // opened from the menu, for no channel in particular (see shareFollow)
 if (SHARE) document.documentElement.classList.add('share');
 let allLines = [], lines = [], names = {}, filter = null, query = '', liveState = null, range = 60;
 const GAP = 15 * 60000;   // 15 quiet minutes = a new call session
@@ -2219,7 +2220,8 @@ function renderState() {
   const al = $('#audio-lost');
   al.hidden = !lost.length;
   if (lost.length) al.innerHTML = `<b>No call audio is coming through.</b> Discord can't decrypt the call in ${lost.map((a) => esc(a.label || 'your account')).join(', ')}'s window, so nothing is being transcribed. Leave the voice channel and join it again to fix it.`;
-  const ppl = st.people.filter((p) => !SHARE_CH || p.ch === SHARE_CH).sort((a, b) => (b.talking - a.talking) || (b.lastSeen - a.lastSeen));
+  const only = SHARE ? SHARE_CH || currentCall()?.ch : '';        // (the shared view: the people of the call it shows)
+  const ppl = st.people.filter((p) => !only || p.ch === only).sort((a, b) => (b.talking - a.talking) || (b.lastSeen - a.lastSeen));
   const here = currentCall()?.ch;
   for (const p of ppl) if (!isPlaceholder(p.name)) { nameNow.set(p.user, { ch: p.ch, name: p.name }); names[p.user] = p.name; if (p.ch === here || !latestName.has(p.user)) latestName.set(p.user, p.name); }
   $('#nowmeta').textContent = ppl.length ? `${ppl.filter((p) => p.talking).length} talking · ${ppl.length} heard recently` : '';
@@ -5125,8 +5127,24 @@ function fitWhere() {
 }
 new ResizeObserver(() => fitWhere()).observe(document.querySelector('#where'));
 new MutationObserver(() => fitWhere()).observe(document.querySelector('#where'), { childList: true });
+// The shared view opened from the menu shows the call your main account is in: that is the account you share with, so the
+// people watching are in its call. Another of your accounts can be in a call in another server meanwhile, which is not for
+// them. Nothing is drawn until the server has said where the main account is. When it is in no call, it shows what is live.
+let shareWaits = false, shareLeft = 0;      // shareLeft: since when the main account seems to be in no call
+function shareFollow(st) {
+  if (!SHARE_MENU) return;
+  const a = (st.accounts || []).find((x) => x.role === 'main'), heard = a && st.now - (a.lastReport || 0) < 15000;
+  const ch = heard ? a.channel?.id || '' : SHARE_CH;            // (no word from it for a while: it may well still be there)
+  if (ch || !SHARE_CH) shareLeft = 0;
+  else if (st.now - (shareLeft ||= st.now) < 10000) return;       // (on its way from one channel to the next, say)
+  if (ch === SHARE_CH && !shareWaits) return;
+  if (ch !== SHARE_CH) { SHARE_CH = ch; selected = 'live'; }
+  shareWaits = false;
+  loadCalls().then(() => showCall(true));
+}
 let shownCallId = null;
 async function showCall(fresh = false) {
+  if (SHARE_MENU && !liveState) { shareWaits = true; return; }
   let c = currentCall();
   if ((c?.id || null) !== shownCallId) {
     // a filter or search was meant for the call that was open (not when it only moved to or from the archive, nor while you type)
@@ -5347,8 +5365,8 @@ function connect() {
   ws.onopen = async () => { backoff = 500; await loadCalls(); { const open = new Set(currentCall() ? daysOf(currentCall()) : []); for (const d of [...dayCache.keys()]) if (!open.has(d)) dayCache.delete(d); } showCall(true); loadUpdate(); loadModels(); };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    if (m.type === 'state' && document.hidden) { liveState = m; sampleRes(m); stateDirty = true; emit('state', m); }   // hidden: catch up when shown
-    else if (m.type === 'state') { liveState = m; renderState(); loadVoice(); if (voiceRedraw) redrawVoice(); if (!calls.length) renderWhere(); emit('state', m); }
+    if (m.type === 'state' && document.hidden) { liveState = m; shareFollow(m); sampleRes(m); stateDirty = true; emit('state', m); }   // hidden: catch up when shown
+    else if (m.type === 'state') { liveState = m; shareFollow(m); renderState(); loadVoice(); if (voiceRedraw) redrawVoice(); if (!calls.length) renderWhere(); emit('state', m); }
     else if (m.type === 'sync') syncArrived(m);
     else if (m.type === 'replace') {
       // the 2B pass rewrote some live lines: swap them in place (in the day each line belongs to:
@@ -5378,7 +5396,7 @@ function connect() {
       setTimeout(() => emit('replace', m), 0);
     }
     else if (m.type === 'line') {
-      if (SHARE_CH && m.ch !== SHARE_CH) return;      // another call: not for the shared view
+      if ((SHARE_CH && m.ch !== SHARE_CH) || (SHARE_MENU && !liveState)) return;      // another call (or perhaps one): not for the shared view
       setTimeout(() => emit('line', m), 0);
       if (!/^user-\d{4}$/.test(m.speaker) && m.user) names[m.user] = m.speaker;
       const d = dayOf(m.t);                     // the day file the server put it in (just after midnight: maybe yesterday)
