@@ -3600,7 +3600,10 @@ function decorateLayout() {
   document.querySelectorAll('#layout .lcol').forEach((col) => {
     const ci = +col.dataset.col, c = curLayout.cols[ci];
     const head = document.createElement('div'); head.className = 'lcol-head';
-    head.innerHTML = `Width <select aria-label="Column width">${[0.5, 0.62, 0.8, 1, 1.25, 1.5, 2].map((w) => `<option ${Math.abs(w - c.w) < 0.01 ? 'selected' : ''} value="${w}">${w}×</option>`).join('')}</select>${c.panels.length ? '' : '<span class="lb-hint">Drop panels here</span>'}`;
+    const widths = [0.5, 0.62, 0.8, 1, 1.25, 1.5, 2];
+    if (!widths.some((w) => Math.abs(w - c.w) < 0.01)) widths.push(c.w);
+    widths.sort((a, b) => a - b);
+    head.innerHTML = `Width <select aria-label="Column width">${widths.map((w) => `<option ${Math.abs(w - c.w) < 0.01 ? 'selected' : ''} value="${w}">${w}×</option>`).join('')}</select>${c.panels.length ? '' : '<span class="lb-hint">Drop panels here</span>'}`;
     head.querySelector('select').onchange = (e) => changeLayout((L) => { L.cols[ci].w = +e.target.value; });
     col.prepend(head);
   });

@@ -800,6 +800,16 @@ const tests = [
     h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
     ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
   }),
+  () => page('Edit layout column width on a wide window', { recs: base(), size: { width: 1920, height: 1000 } }, async (h) => {
+    await h.shows(2);
+    await h.p.evaluate(() => setEditing(true));
+    const sel = '#layout .lcol[data-col="0"] .lcol-head select';
+    const before = await h.p.evaluate((s) => ({ val: document.querySelector(s).value, w: document.querySelector('#layout .lcol[data-col="0"]').getBoundingClientRect().width }), sel);
+    ok('shows the widest column\'s real width instead of 0.5×', before.val === '1.3', before);
+    await h.p.selectOption(sel, '0.5');
+    const after = await h.p.evaluate((s) => ({ val: document.querySelector(s).value, w: document.querySelector('#layout .lcol[data-col="0"]').getBoundingClientRect().width }), sel);
+    ok('choosing 0.5× makes that column narrower', after.val === '0.5' && after.w < before.w * 0.7, [before, after]);
+  }),
   () => page('Make main while an account is in a call', { recs: base(), app: { state: { accounts: [{ id: 'a1', label: 'Main', role: 'main', open: true, signedIn: true, inCall: true, capturing: true, channel: { id: C1.ch, name: 'V1' } }, { id: 'a2', label: 'Helper', role: 'listener', open: true, signedIn: true, inCall: false }] }, accounts: { accounts: [] } } }, async (h) => {
     await h.p.evaluate(() => { window.__roles = []; desk.setRole = async (id, role) => { window.__roles.push([id, role]); }; showView('settings'); });
     await h.until(() => document.querySelector('[data-acct-main="a2"]'));
