@@ -4035,7 +4035,7 @@ function accountLine(a) {
     : a.proxy ? `<div class="ap">Proxy ${esc(a.proxy)}</div>` : '';
   return `<div class="acct${a.deafened ? ' bad' : ''}"><div class="an">${esc(a.label)}<span class="ar">${a.role === 'main' ? 'main' : 'listener'}</span></div>
     <div class="as">${st}</div>${px}
-    <div class="ab"><button data-acct-show="${esc(a.id)}">Show</button>${a.role === 'listener' ? `<button data-acct-mute="${esc(a.id)}" data-on="${a.muted ? 0 : 1}">${a.muted ? 'Sound on' : 'Sound off'}</button><button data-acct-main="${esc(a.id)}" title="Make this your main account. No account ever sends your microphone">Make main</button>` : ''}<button data-acct-details="${esc(a.id)}" title="Its email, username, display name and password, saved on this computer">Details…</button><button data-acct-proxy="${esc(a.id)}" title="Choose this account's proxy: one of your Webshare proxies or any other">Proxy…</button>${a.role === 'listener' ? `<button data-acct-rm="${esc(a.id)}" class="danger">Remove</button>` : ''}</div></div>`;
+    <div class="ab"><button data-acct-show="${esc(a.id)}">Show</button>${a.role === 'listener' ? `<button data-acct-mute="${esc(a.id)}" data-on="${a.muted ? 0 : 1}">${a.muted ? 'Sound on' : 'Sound off'}</button><button data-acct-main="${esc(a.id)}" title="Make this your main account. Reloads both Discord windows. No account ever sends your microphone">Make main</button>` : ''}<button data-acct-details="${esc(a.id)}" title="Its email, username, display name and password, saved on this computer">Details…</button><button data-acct-proxy="${esc(a.id)}" title="Choose this account's proxy: one of your Webshare proxies or any other">Proxy…</button>${a.role === 'listener' ? `<button data-acct-rm="${esc(a.id)}" class="danger">Remove</button>` : ''}</div></div>`;
 }
 function accountsHtml(inline) {
   const list = appState.accounts || [];
@@ -4050,7 +4050,21 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.desk === 'transcribe') { closePop?.(); openTranscribe(); }
   if (t.dataset.acctShow) desk.openDiscord(t.dataset.acctShow);
   if (t.dataset.acctMute) desk.setMuted(t.dataset.on === '0' ? false : true, t.dataset.acctMute);
-  if (t.dataset.acctMain) await desk.setRole(t.dataset.acctMain, 'main');
+  if (t.dataset.acctMain) {
+    const id = t.dataset.acctMain, list = appState.accounts || [];
+    const target = list.find((x) => x.id === id), curMain = list.find((x) => x.role === 'main');
+    const inCalls = [curMain, target].filter((x, i, a) => x && x.inCall && a.indexOf(x) === i);
+    if (inCalls.length) {
+      closePop?.();
+      if (!(await confirmBox(
+        `Make ${target?.label || 'this account'} the main account?`,
+        `Both Discord windows reload, which drops ${inCalls.length === 1 ? `the call ${inCalls[0].label} is in` : 'the calls they are in'}.`,
+        'You can also switch after the call.',
+        'Make main',
+      ))) return;
+    }
+    await desk.setRole(id, 'main');
+  }
   if (t.dataset.acctProxy) openProxy(t.dataset.acctProxy);
   if (t.dataset.acctDetails) openDetails(t.dataset.acctDetails);
   if (t.dataset.acctRm) await desk.removeAccount(t.dataset.acctRm);

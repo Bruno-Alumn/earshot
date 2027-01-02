@@ -800,6 +800,21 @@ const tests = [
     h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
     ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
   }),
+  () => page('Make main while an account is in a call', { recs: base(), app: { state: { accounts: [{ id: 'a1', label: 'Main', role: 'main', open: true, signedIn: true, inCall: true, capturing: true, channel: { id: C1.ch, name: 'V1' } }, { id: 'a2', label: 'Helper', role: 'listener', open: true, signedIn: true, inCall: false }] }, accounts: { accounts: [] } } }, async (h) => {
+    await h.p.evaluate(() => { window.__roles = []; desk.setRole = async (id, role) => { window.__roles.push([id, role]); }; showView('settings'); });
+    await h.until(() => document.querySelector('[data-acct-main="a2"]'));
+    await h.p.click('[data-acct-main="a2"]');
+    await h.until(() => /Make Helper the main account/.test(document.querySelector('#modal').innerText));
+    ok('asks before reloading Discord while in a call', (await h.p.evaluate(() => window.__roles.length)) === 0);
+    await h.p.click('#modal [data-r="0"]');
+    ok('cancelling leaves roles alone', (await h.p.evaluate(() => window.__roles.length)) === 0);
+    await h.p.click('[data-acct-main="a2"]'); await h.until(() => document.querySelector('#modal .danger'));
+    await h.p.click('#modal .danger'); await h.until(() => window.__roles.length === 1);
+    ok('confirming makes it main', same(await h.p.evaluate(() => window.__roles), [['a2', 'main']]));
+    await h.p.evaluate(() => { window.__roles = []; window.__state({ accounts: [{ id: 'a1', label: 'Main', role: 'main', open: true, signedIn: true, inCall: false }, { id: 'a2', label: 'Helper', role: 'listener', open: true, signedIn: true, inCall: false }] }); });
+    await h.w(100); await h.p.click('[data-acct-main="a2"]'); await h.until(() => window.__roles.length === 1);
+    ok('with nobody in a call, switches at once', same(await h.p.evaluate(() => window.__roles), [['a2', 'main']]));
+  }),
   () => page('a personality read being made when another dialog opens', { recs: base(), app: { state: {}, accounts: { accounts: [{ id: 'a1', label: 'Main', role: 'main', inCall: false }], guilds: [{ id: 'g1', name: 'S1', channels: [{ id: 'c1', name: 'V1' }] }] }, channelFlags: {}, appSettings: { autoJoin: false } } }, async (h) => {
     await h.p.route(/\/api\/persona\/person/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ reads: [], state: 'reading', working_model: 'Claude', lines: 50, first: 40, next: 440 }) }));
     await h.p.evaluate((u) => personReadModal(u, 'Alice'), ALICE);
