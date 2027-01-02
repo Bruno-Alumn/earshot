@@ -4497,7 +4497,10 @@ async function getInsights() {
 }
 const insName = (id, fb) => { if (/^\d{15,22}$/.test(id)) { const n = nameFor(id); if (n && n !== id && !/^\d{15,22}$/.test(n)) return n; } return fb || id; };
 const insWho = (id, fb) => /^\d{15,22}$/.test(id) ? `<button class="linkbtn" data-person="${esc(id)}" title="Open ${esc(insName(id, fb))} in People">${esc(insName(id, fb))}</button>` : `<b>${esc(insName(id, fb))}</b>`;
-const hourName = (h) => new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' });
+const hourName = (h) => {
+  const d = new Date(2000, 0, 1, h), s = d.toLocaleTimeString([], { hour: 'numeric' });
+  return /^\d{1,2}$/.test(s.trim()) ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : s;
+};
 const nf = (n) => Number(n).toLocaleString();
 const iPct = (a, b) => b ? Math.round(100 * a / b) : 0;
 const iPlural = (n, w, ws) => `${nf(n)} ${n === 1 ? w : (ws || w + 's')}`;
@@ -4544,7 +4547,7 @@ function insFindings(I) {
   return out;
 }
 
-function insBars(vals, labels, tips, H = 150) {
+function insBars(vals, labels, tips, H = 150, label = '') {
   const W = 640, L = 36, R = 6, T = 8, B = 22, n = vals.length, max = Math.max(1, ...vals);
   const step = (W - L - R) / n, bw = Math.max(2, Math.min(28, step - 2));
   const nice = (m) => { const p = 10 ** Math.floor(Math.log10(m)); return [1, 2, 5, 10].map((k) => k * p).find((k) => k >= m / 4) || p; };
@@ -4557,7 +4560,7 @@ function insBars(vals, labels, tips, H = 150) {
     g += `<rect x="${L + i * step}" y="${T}" width="${step}" height="${H - T - B}" class="hit" data-tip="${esc(tips[i])}"/>`;
     if (labels[i]) g += `<text x="${x + bw / 2}" y="${H - 6}" class="sx" text-anchor="middle">${esc(labels[i])}</text>`;
   });
-  return `<svg viewBox="0 0 ${W} ${H}" class="ichart" role="img">${g}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" class="ichart" role="img"${label ? ` aria-label="${esc(label)}"` : ''}>${g}</svg>`;
 }
 function insHeat(I) {
   if (I.heat.length < 2) return '';
@@ -4580,12 +4583,12 @@ function insOverview(I) {
   if (!T.lines) return `${insNothing(I)}`;
   const tile = (l, v, sub) => `<div class="stile itile"><div class="sth"><span>${l}</span></div><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
   const f = insFindings(I);
-  const days = I.days.length > 1 ? `<h2 class="sh2">Lines per day</h2>${insBars(I.days.map((d) => d.lines), I.days.map((d, i) => I.days.length <= 14 || i % Math.ceil(I.days.length / 10) === 0 ? fmtDay(new Date(d.day + 'T12:00')) : ''), I.days.map((d) => `${fmtDay(new Date(d.day + 'T12:00'))}: ${iPlural(d.lines, 'line')}, ${iPlural(d.words, 'word')}, ${iPlural(d.people, 'person', 'people')}`))}` : '';
+  const days = I.days.length > 1 ? `<h2 class="sh2">Lines per day</h2>${insBars(I.days.map((d) => d.lines), I.days.map((d, i) => I.days.length <= 14 || i % Math.ceil(I.days.length / 10) === 0 ? fmtDay(new Date(d.day + 'T12:00')) : ''), I.days.map((d) => `${fmtDay(new Date(d.day + 'T12:00'))}: ${iPlural(d.lines, 'line')}, ${iPlural(d.words, 'word')}, ${iPlural(d.people, 'person', 'people')}`), 150, 'Lines per day')}` : '';
   return `${insControls(I, true)}
     <div class="sgrid itiles">${tile('Talking', `${T.hours}h`, `over ${iPlural(T.calls, 'call')}`)}${tile('Lines', nf(T.lines), `${nf(T.words)} words`)}${tile('People', nf(T.people), `in ${iPlural(T.channels, 'channel')}`)}${tile('Different words', nf(T.vocab))}${T.questions ? tile('Questions', nf(T.questions), `${iPct(T.answered, T.questions)}% answered`) : ''}</div>
     ${f.length ? `<h2 class="sh2">What stands out</h2><ul class="ifind">${f.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
     ${days}
-    <h2 class="sh2">Time of day <small>lines said in each hour</small></h2>${insBars(I.hours, I.hours.map((_, h) => h % 3 ? '' : hourName(h)), I.hours.map((v, h) => `${hourName(h)}: ${iPlural(v, 'line')}`))}
+    <h2 class="sh2">Time of day <small>lines said in each hour</small></h2>${insBars(I.hours, I.hours.map((_, h) => h % 3 ? '' : hourName(h)), I.hours.map((v, h) => `${hourName(h)}: ${iPlural(v, 'line')}`), 150, 'Lines by hour of day')}
     ${insHeat(I)}
     <h2 class="sh2">Channels</h2>
     <div class="itable-wrap"><table class="stable"><tr><th>Channel</th><th>Lines</th><th>People</th><th>Busiest hour</th><th>Who talks most</th></tr>${I.channels.map((c) => `<tr><td>${esc(c.name)}<small class="un"> · ${esc(c.server || '')}</small></td><td>${nf(c.lines)}</td><td>${c.people}</td><td>${esc(hourName(c.peakHour))}</td><td>${c.top.map((t) => `${insWho(t.id, t.name)} ${t.share}%`).join(', ')}</td></tr>`).join('')}</table></div>`;
@@ -4642,10 +4645,17 @@ function insTalk(I) {
 }
 
 function wireInsights(box, repaint) {
-  box.querySelectorAll('[data-i]').forEach((s) => s.addEventListener('change', () => { insOpts[s.dataset.i] = s.value; repaint(); }));
+  box.querySelectorAll('[data-i]').forEach((s) => s.addEventListener('change', () => {
+    insOpts[s.dataset.i] = s.value;
+    repaint({ focus: `[data-i="${CSS.escape(s.dataset.i)}"]` });
+  }));
   box.querySelectorAll('[data-q]').forEach((b) => b.onclick = () => openSearchAll(b.dataset.q));
   box.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { showView('calls'); openCall(b.dataset.open, +b.dataset.t); });
-  box.querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => { const k = b.dataset.sort; insSort = { k, dir: insSort.k === k ? -insSort.dir : (k === 'name' ? 1 : -1) }; repaint(); });
+  box.querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => {
+    const k = b.dataset.sort, wrap = b.closest('.itable-wrap');
+    insSort = { k, dir: insSort.k === k ? -insSort.dir : (k === 'name' ? 1 : -1) };
+    repaint({ focus: `[data-sort="${CSS.escape(k)}"]`, scrollLeft: wrap ? wrap.scrollLeft : null });
+  });
 }
 async function renderStudyPage() {
   const box = $('#view-study');
@@ -4758,7 +4768,7 @@ async function renderStudyPage() {
     <h2 class="sh2">Agreement per code</h2>${codeTable()}
     <p class="hint"><button class="linkbtn" data-a="how">How reads work</button>: the steps, the full codebook and the rules.</p>`;
 
-  function paint() {
+  function paint(keep = null) {
     const tabs = [['overview', 'Overview', 'What stands out and when people talk'], ['words', 'Word patterns', 'Words, phrases and what\'s new'],
       ['talk', 'How people talk', 'Each person\'s style and who replies to whom'],
       ...(S ? [['group', 'Compare people', 'Everyone on one personality trait'], ['check', 'Check the reads', 'Fairness, tests and coder agreement']] : [])];
@@ -4776,16 +4786,21 @@ async function renderStudyPage() {
     box.querySelectorAll('[data-person]').forEach((b) => b.onclick = () => openPeople(b.dataset.person));
     box.querySelector('[data-a="how"]')?.addEventListener('click', () => openHowReads());
     wireTips(box);
+    const restore = (root) => {
+      if (!keep) return;
+      if (keep.scrollLeft != null) { const w = root.querySelector('.itable-wrap'); if (w) w.scrollLeft = keep.scrollLeft; }
+      if (keep.focus && (document.activeElement === document.body || box.contains(document.activeElement))) root.querySelector(keep.focus)?.focus({ preventScroll: true });
+    };
     if (insTab) {
       const el = box.querySelector('.ins-body');
-      if (ready) wireInsights(el, paint);
+      if (ready) { wireInsights(el, paint); restore(el); }
       else {
         const my = ++paintSeq;
         getInsights().then((I) => {
           if (my !== paintSeq || curView !== 'study' || !el.isConnected) return;
           el.innerHTML = insHtml(I);
           el.querySelectorAll('[data-person]').forEach((b) => b.onclick = () => openPeople(b.dataset.person));
-          wireTips(el); wireInsights(el, paint);
+          wireTips(el); wireInsights(el, paint); restore(el);
         });
       }
     }

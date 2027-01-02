@@ -800,6 +800,34 @@ const tests = [
     h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
     ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
   }),
+  () => page('Study focus, table scroll, chart labels and 24-hour clock', { recs: base(), size: { width: 760, height: 700 } }, async (h) => {
+    const hrs = Array(24).fill(1); hrs[23] = 50;
+    const mk = (id, name, share) => ({ id, name, lines: 50, share, wpl: 5, wordsPerTurn: 10, qRate: 2, asked: 0, askedAnswered: 0, answered: 0, overRate: 1, swearRate: 0, selfShare: 50, variety: 40, peakHour: 23, topReply: { id: BOB, name: 'Bob', n: 5 }, signature: [], phrases: [] });
+    h.st.insights = { from: noon - 9e7, to: noon, servers: [{ key: 'g:g1', name: 'S1' }], totals: { lines: 900, words: 9000, people: 2, calls: 2, channels: 1, hours: 2, vocab: 200, questions: 0, answered: 0, swears: 0 }, people: [mk(ALICE, 'Alice', 60), mk(BOB, 'Bob', 40)], pairs: [], days: [{ day: '2026-11-19', lines: 400, words: 4000, people: 2 }, { day: '2026-11-20', lines: 500, words: 5000, people: 2 }], hours: hrs, words: [], rising: [], phrases: [], phrases3: [], heat: [], swearWords: [], channels: [{ name: 'V1', server: 'S1', lines: 900, people: 2, peakHour: 23, top: [{ id: ALICE, name: 'Alice', share: 60 }] }] };
+    await h.p.evaluate(() => showView('study'));
+    await h.until(() => document.querySelector('#view-study [data-i="period"]'));
+    const svgs = await h.p.evaluate(() => [...document.querySelectorAll('#view-study svg[role="img"]')].map((s) => s.getAttribute('aria-label')));
+    ok('every Study chart svg has an aria-label', svgs.length === 2 && svgs.every((x) => x && x.length > 0), svgs);
+    await h.p.focus('#view-study [data-i="period"]');
+    await h.p.selectOption('#view-study [data-i="period"]', '7d');
+    await h.until(() => document.querySelector('#view-study [data-i="period"]')?.value === '7d');
+    ok('changing Time span keeps focus on that menu', await h.p.evaluate(() => document.activeElement?.dataset?.i === 'period'), await h.p.evaluate(() => document.activeElement?.tagName));
+    await h.p.click('#view-study [data-tab="talk"]');
+    await h.until(() => document.querySelector('#view-study [data-sort="reply"]'));
+    await h.p.evaluate(() => { const w = document.querySelector('#view-study .itable-wrap'); w.scrollLeft = 200; document.querySelector('#view-study [data-sort="reply"]').focus(); });
+    const leftBefore = await h.p.evaluate(() => document.querySelector('#view-study .itable-wrap').scrollLeft);
+    await h.p.keyboard.press('Enter');
+    await h.w(100);
+    const afterSort = await h.p.evaluate(() => ({ sort: document.activeElement?.dataset?.sort, left: document.querySelector('#view-study .itable-wrap').scrollLeft }));
+    ok('sorting keeps focus on the column heading and keeps scrollLeft', afterSort.sort === 'reply' && afterSort.left === leftBefore && leftBefore > 0, [leftBefore, afterSort]);
+    // 24-hour clock format check (simulate a 24h locale where hour: 'numeric' returns a bare number)
+    const hr24 = await h.p.evaluate(() => {
+      const orig = Date.prototype.toLocaleTimeString;
+      Date.prototype.toLocaleTimeString = function (loc, opts) { return opts?.minute ? '23:00' : '23'; };
+      try { return hourName(23); } finally { Date.prototype.toLocaleTimeString = orig; }
+    });
+    ok('24-hour clock formats bare hour numbers with minutes', hr24 === '23:00', hr24);
+  }),
   () => page('Settings Sync status message and focus', { recs: base(), app: { state: {}, sync: { name: 'Mac', peers: [{ id: 'p1', name: 'PC', last: {} }], busy: false } } }, async (h) => {
     await h.p.evaluate(() => {
       let cur = { name: 'Mac', peers: [{ id: 'p1', name: 'PC', last: {} }], busy: false };
