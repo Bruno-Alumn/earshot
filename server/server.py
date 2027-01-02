@@ -2181,12 +2181,10 @@ def presence_feed(hub, ws, now: float):
 
 
 def best_name(hub, uid: str, style: str | None = None) -> str | None:
-    """How to show someone: the name their call lines use, else their Discord names by the nameStyle setting."""
-    if hub.names.get(uid):
-        return hub.names[uid]
+    """How to show someone, by the nameStyle setting. Nickname: the name their call lines use, else what Discord last had for them."""
     p = hub.people_dir.get(uid) or {}
-    nick, disp, user = (p.get("nicks") or [None])[-1], (p.get("names") or [None])[-1], p.get("username")
-    order = {"display": (disp, nick, user), "username": (user, disp, nick)}.get(style or "nick", (nick, disp, user))
+    heard, nick, disp, user = hub.names.get(uid), (p.get("nicks") or [None])[-1], (p.get("names") or [None])[-1], p.get("username")
+    order = {"display": (disp, heard, nick, user), "username": (user, heard, disp, nick)}.get(style or "nick", (heard, nick, disp, user))
     return next((x for x in order if x), None)
 
 
@@ -2207,6 +2205,9 @@ def voice_view(hub, now: float) -> dict:
     with pr.lock:
         view, src, upd = pr.view, pr.source, pr.updated
         opened = {u: r for u, r in pr.open.items()}
+    def name(uid):                                   # (nickname: the one they have in the server they are in voice in)
+        a = pr.told.get(uid) if (style or "nick") == "nick" else None
+        return (a.get("n") or a.get("g") if isinstance(a, dict) else None) or best_name(hub, uid, style)
     stale = not upd or now_ms - upd > PRESENCE_STALE_MS or presence_source(hub, now) is None
     guilds = []
     for g in (view or {}).get("guilds", []) if mode != "off" else []:
@@ -2216,7 +2217,7 @@ def voice_view(hub, now: float) -> dict:
             for p in c.get("people") or []:
                 uid = p.get("id")
                 rec = opened.get(uid)
-                people.append({"id": uid, "name": best_name(hub, uid, style), "username": hub.username_of(uid),
+                people.append({"id": uid, "name": name(uid), "username": hub.username_of(uid),
                                "since": rec["s"] if rec and rec["c"] == c.get("id") else p.get("since"),
                                "mute": bool(p.get("mute")), "deaf": bool(p.get("deaf")), "stream": bool(p.get("stream")),
                                "video": bool(p.get("video")), "own": uid in own})

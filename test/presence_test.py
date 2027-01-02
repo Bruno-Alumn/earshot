@@ -188,6 +188,13 @@ pa = next(p for p in ch["people"] if p["id"] == A)
 check(ch["recording"] and ch["ours"][0]["account"] == "main" and ch["ours"][0]["recording"], "channel shows your account recording it")
 check(pa["name"] == "Annie" and pa["mute"] and pa["since"] == nms - 120_000 and not pa["own"], f"person: name by nameStyle (nick), flags, since ({pa['name']})")
 check(v["source"]["role"] == "main" and v["source"]["fallback"] is False, "source named, not a fallback")
+hub.names[A] = "Dragon99"                                      # heard in a call in another server, under the nickname they have there
+def shown(style):
+    S.set_setting("nameStyle", style); return next(p for p in S.voice_view(hub, now)["guilds"][0]["channels"][0]["people"] if p["id"] == A)["name"], S.voice_person(hub, A, now)["name"]
+got = [shown(s) for s in ("username", "display", "nick")]
+check(got[:2] == [("ann", "ann"), ("Ann", "Ann")], f"the Names setting counts for someone you have heard too ({got})")
+check(got[2] == ("Annie", "Dragon99"), f"and a server's list shows the nickname they have in that server ({got[2]})")
+del hub.names[A]
 del hub.ext_reports[main_ws]; del hub.conns[main_ws]; hub.presence.gone(id(main_ws))
 S.presence_feed(hub, lis_ws, now + 1)
 v2 = S.voice_view(hub, now + 1)
