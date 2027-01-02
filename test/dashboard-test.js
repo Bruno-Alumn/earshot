@@ -557,6 +557,14 @@ const tests = [
     await h.p.evaluate(() => showView('calls')); await h.until(() => document.querySelector('#act .hit'));
     ok('Activity has one too', /Bob: /.test(await over('#act .hit[data-i="9"], #act .hit[data-i="8"], #act .hit[data-i="6"]') || '') || await h.p.evaluate(() => [...document.querySelectorAll('#act .hit')].some((x) => /Bob: /.test(document.querySelector('#act').__tip?.(x) || ''))), await says());
   }),
+  () => page('a nickname in another server', { recs: [L('a', noon - 90000, 'at home', C1, { speaker: 'Mum' }), L('p', noon - 80000, 'hi', C1, { user: BOB, speaker: 'user-0012' }), L('b', noon - 3600000, 'raid time', ELSE, { speaker: 'DragonSlayer99' })], split: 'server' }, async (h) => {
+    await h.shows(2); await h.send(live([{ user: ALICE, name: 'DragonSlayer99', ch: ELSE.ch }])); await h.p.evaluate((b) => { names[b] = 'Bob'; renderAll(); }, BOB);
+    const who = () => h.p.evaluate(() => [...document.querySelectorAll('#feed .who')].map((x) => x.textContent.trim()));
+    ok('isn\'t shown in this one', same(await who(), ['Mum', 'Bob']), await who());
+    const file = await h.p.evaluate(async () => { let out = ''; saveFile = (n, t) => { out = t; }; await exportCalls({ label: 'x', calls }, 'txt'); return out; });
+    ok('nor in a file', /Mum: at home/.test(file) && /DragonSlayer99: raid time/.test(file) && /Bob: hi/.test(file), file);
+    await h.send(live([{ user: ALICE, name: 'Mummy' }])); await h.p.evaluate(() => renderAll()); ok('a new one in this server is', same(await who(), ['Mummy', 'Bob']), await who());
+  }),
   // ---- a log of many days
   ...[[3, 3], [14, 5], [60, 3], [400, 3]].map(([days, least]) => () => page(`the charts of a log of ${days} days`, { recs: Array.from({ length: days }, (_, i) => [L('m' + i, noon - (days - 1 - i) * 86400000 - 7200000, 'good morning'), L('e' + i, noon - (days - 1 - i) * 86400000 - 3600000, 'good evening')]).flat(), split: 'server' }, async (h) => {
     await h.shows(4); await h.p.evaluate(() => { document.querySelector('#act-range [data-r="0"]').click(); document.querySelector('#tl-range [data-m="0"]').click(); });
@@ -572,6 +580,13 @@ const tests = [
     const d = await h.p.evaluate(() => { const ls = []; for (let i = 0; i < 38; i++) for (const hour of [0, 23]) { const t = new Date(2026, 1, 10 + i, hour, 30).getTime(); ls.push({ t, end: t + 60000, user: '100000000000000011', speaker: 'Alice', text: 'x' }); }
       allLines = lines = ls; rebuildKeys(); range = 0; renderActivity(stats()); const s = document.querySelector('#act'); return [...s.querySelectorAll('.hit')].map((x) => s.__tip(x)); });
     ok('each day has its own lines', d.length === 38 && d.every((x) => /Alice: 2m 00s/.test(x)) && /Mar 8</.test(d[26]), d.map((x) => x.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).slice(24, 30));
+  }),
+  () => page('someone who changed their name', { recs: [L('a', noon - 3 * 86400000, 'one'), L('b', noon - 86400000, 'two', C1, { speaker: 'Ali' }), L('c', noon - 60000, 'three', C1, { speaker: 'alice (afk)' }), L('d', noon - 50000, 'hi', C1, { user: BOB, speaker: 'Bob' })], split: 'server' }, async (h) => {
+    await h.shows(4); const n = () => h.p.evaluate(() => document.querySelector('#calls .t3n').textContent.split(' · ')[0]);
+    h.st.people = [{ id: ALICE, name: 'alice (afk)', names: ['alice (afk)', 'Ali', 'Alice'] }, { id: BOB, name: 'Bob', names: ['Bob'] }]; await h.p.evaluate(() => loadPeople());
+    ok('is one person in the list of channels', await n() === '2 people', await n());
+    h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
+    ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
   }),
   () => page('a plugin that never finishes starting', { recs: base(), plugins: [{ id: 'stuck', name: 'Stuck', enabled: true, main: 'main.js', js: 'export default () => new Promise(() => {});' }, { id: 'fine', name: 'Fine', enabled: true, main: 'main.js', js: 'export default () => { window.__fine = true; };' }] }, async (h) => {
     ok('doesn\'t hold up the next one', await h.p.waitForFunction(() => window.__fine, null, { timeout: 14000 }).then(() => true, () => false));

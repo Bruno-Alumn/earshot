@@ -1296,6 +1296,8 @@ const GAP = 15 * 60000;   // 15 quiet minutes = a new call session
 const keyOf = new Map();        // record -> speaker key
 const colorIndex = new Map();   // key -> colour number (order of first line in the call)
 const latestName = new Map();   // key -> most recent display name
+const nameNow = new Map();      // user id -> { ch, name }: what they are called in the call they are in (the name can change before they speak again)
+const isPlaceholder = (n) => /^user-\d{4}$/.test(n);
 
 function speakerKey(r, uidBySuffix, nameToUid) {
   if (r.user) return r.user;
@@ -1324,9 +1326,12 @@ function rebuildKeys() {
   for (const r of lines) {
     const k = keyOf.get(r);
     if (!colorIndex.has(k)) colorIndex.set(k, colorIndex.size);
-    if (!/^user-\d{4}$/.test(r.speaker) || !latestName.has(k)) latestName.set(k, r.speaker);
+    if (!isPlaceholder(r.speaker) || !latestName.has(k)) latestName.set(k, r.speaker);
   }
-  for (const k of latestName.keys()) if (names[k]) latestName.set(k, names[k]);
+  // Everyone is shown under the last name they had here. names[] has the last one heard anywhere, which can be their nickname
+  // in another server: it only stands in where this log has nothing but "user-1234".
+  const here = currentCall()?.ch;
+  for (const [k, n] of latestName) { const now = nameNow.get(k); if (now && now.ch === here) latestName.set(k, now.name); else if (isPlaceholder(n) && names[k]) latestName.set(k, names[k]); }
 }
 // The first 24 people get the hand-picked slots; after that a colour is generated
 // from the number (golden-angle hue steps, two lightness levels; the start hue is
@@ -1340,7 +1345,7 @@ const colorFor = (k) => {
   return `oklch(calc(var(--fb-l) + var(--fb-dl) * ${n % 2}) 0.13 ${hue.toFixed(1)})`;
 };
 // Names setting: the server nickname (as heard), their display name, or their username
-let peopleById = new Map();
+let peopleById = new Map(), nameOwner = new Map();      // nameOwner: a name -> the account it belongs to, when only one ever used it
 const nameFor = (k) => {
   const style = serverSettings?.nameStyle || 'nick', p = peopleById.get(k);
   if (p && style === 'username' && p.username) return p.username;
@@ -1352,6 +1357,10 @@ async function loadPeople() {
   if (!Array.isArray(list)) return;
   const before = JSON.stringify([...peopleById.values()].map((p) => [p.id, p.username, p.display]));
   peopleById = new Map(list.map((p) => [p.id, p]));
+  const had = JSON.stringify([...nameOwner]);
+  nameOwner = new Map();
+  for (const p of list) for (const n of new Set([p.name, ...(p.names || [])])) nameOwner.set(n, nameOwner.has(n) ? null : p.id);
+  if (had !== JSON.stringify([...nameOwner]) && calls.length) renderCalls();      // (the list counts people by account)
   if (before !== JSON.stringify(list.map((p) => [p.id, p.username, p.display])) && (serverSettings?.nameStyle || 'nick') !== 'nick') renderAll();
 }
 setInterval(loadPeople, 60000);
@@ -2204,7 +2213,8 @@ function renderState() {
   al.hidden = !lost.length;
   if (lost.length) al.innerHTML = `<b>No call audio is coming through.</b> Discord can't decrypt the call in ${lost.map((a) => esc(a.label || 'your account')).join(', ')}'s window, so nothing is being transcribed. Leave the voice channel and join it again to fix it.`;
   const ppl = st.people.filter((p) => !SHARE_CH || p.ch === SHARE_CH).sort((a, b) => (b.talking - a.talking) || (b.lastSeen - a.lastSeen));
-  for (const p of ppl) if (!/^user-\d{4}$/.test(p.name)) { latestName.set(p.user, p.name); names[p.user] = p.name; }
+  const here = currentCall()?.ch;
+  for (const p of ppl) if (!isPlaceholder(p.name)) { nameNow.set(p.user, { ch: p.ch, name: p.name }); names[p.user] = p.name; if (p.ch === here || !latestName.has(p.user)) latestName.set(p.user, p.name); }
   $('#nowmeta').textContent = ppl.length ? `${ppl.filter((p) => p.talking).length} talking · ${ppl.length} heard recently` : '';
   const nowHtml = ppl.length ? ppl.map((p) => {
     const c = colorIndex.has(p.user) ? colorFor(p.user) : 'var(--other)';
@@ -2578,7 +2588,12 @@ const FORMATS = [
   ['csv', 'CSV', 'Spreadsheets', 'text/csv'],
   ['json', 'JSON', 'For scripts and tools', 'application/json'],
 ];
-const speakerOf = (r) => (r.user && names[r.user]) || bySuffix(r.speaker);
+// In a file everyone has one name per server too: the last one they had there, as on screen.
+function speakersOf(recs) {
+  const last = new Map(), key = (r) => (r.guild || r.guildName || r.ch || '') + '|' + r.user;
+  for (const r of recs) if (r.user && !isPlaceholder(r.speaker) && !(last.get(key(r))?.t > r.t)) last.set(key(r), r);
+  return (r) => (r.user && (last.get(key(r))?.speaker || names[r.user])) || bySuffix(r.speaker);
+}
 const iso = (t) => new Date(t).toISOString();
 const oneLine = (s) => String(s ?? '').replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ');        // a line break would start a new subtitle or entry
 const fileDay = (d) => new Date(d + 'T12:00').toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });   // (a file outlives "Today")
@@ -2592,7 +2607,7 @@ const fileWords = (x, keep = '') => [...String(x || '').normalize('NFKD').replac
 const slug = (x) => [...fileWords(x).trim().replace(/\s+/g, '-')].slice(0, 40).join('') || 'call';
 // sections: [{call, lines}]
 function render(fmt, sections, title) {
-  const all = sections.flatMap((x) => x.lines.map((r) => ({ r, c: x.call })));
+  const all = sections.flatMap((x) => x.lines.map((r) => ({ r, c: x.call }))), speakerOf = speakersOf(all.map((x) => x.r));
   if (fmt === 'json') return JSON.stringify(sections.map(({ call: c, lines: ls }) => ({
     server: c.guildName || null, channel: chTitle(c), day: c.day, start: iso(c.start), end: iso(c.end),
     lines: ls.map((r) => ({ start: iso(r.t), end: iso(r.end), speaker: speakerOf(r), text: r.text })),
@@ -2769,7 +2784,9 @@ const bySuffix = (p) => { const m = /^user-(\d{4})$/.exec(p); if (!m) return p; 
 // a channel in the list: one row, its whole log opens on the right
 function channelRow(ch, cur, srv) {
   const lv = isLiveCall(ch), n = ch.calls.length, last = ch.parts.at(-1);
-  const ppl = [...new Set(ch.people.map(bySuffix))];
+  // by account: someone who changed their name is one person, under the last one they had here (the calls are oldest first)
+  const whose = (p) => nameOwner.get(p) || 'name:' + p, goesBy = new Map(ch.calls.flatMap((c) => c.people.map(bySuffix)).map((p) => [whose(p), p]));
+  const ppl = [...new Set(ch.people.map((p) => whose(bySuffix(p))))].map((k) => goesBy.get(k));
   // direct calls are all called "Private call": say whose
   const title = chTitle(ch) + (ch.srvKey === 'dm' && ppl.length ? ` · ${ppl.slice(0, 3).join(', ')}${ppl.length > 3 ? '…' : ''}` : '');
   const when = lv ? 'Live now' : `Last call ${dayLabel(last.day, 'short').replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())} ${fmtHM(last.start)}`;
