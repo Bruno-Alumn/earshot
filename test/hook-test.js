@@ -160,6 +160,12 @@ const TESTS = {
     c.gone(mic); clk += 2000; ok('without it the other track is heard again', heard(cam) === 'cam', out);
     c.gone(cam); const was = add('old', false, { fromVoiceOp5: true }); heard(was); was.pc.connectionState = 'closed'; clk += 1600;
     ok('after a reconnect the new track isn\'t held back by the closed one', heard(add('new', false)) === 'new', out);
+    // they leave and come back on the same connection: the old track goes out of its stream, but never ends
+    for (const video of [false, true]) {
+      c.readers.clear(); clk += 5000; const track = {}, left = add('left', false, { fromVoiceOp5: true, track }); let has = [track]; left.stream.getAudioTracks = () => has;
+      const before = heard(left), back = add('back', video), held = heard(back); has = [];
+      ok(`someone who comes back on the same connection is heard at once${video ? ', also with their camera on' : ''}`, before === 'left' && held === '' && heard(back) === 'back', [before, held, out]);
+    }
   }
   // who the page says was in the call: someone who left isn't told about for days, under a name they had then
   const users = {}, timers = [], posts = [], G = '800000000000000001', C = '900000000000000001', at = (n) => String(100000000000000000n + BigInt(n));

@@ -456,16 +456,19 @@
   function releaseOwner(entry) {
     for (const [uid, own] of owner) if (own.entry === entry) owner.delete(uid);
   }
+  // Someone who leaves and comes back can get a new track on the connection the call already has. The old
+  // one never ends: it only goes out of its own stream, and must not hold the new one back.
+  const replaced = (r) => !!r.track && !!r.stream?.getAudioTracks && !r.stream.getAudioTracks().includes(r.track);
   function emit(entry, t, pcm, rms) {
     const entryStream = hasStreamVideo(entry);
     for (const r of readers.values()) {
-      if (r === entry || r.userId !== entry.userId || r.pc?.connectionState === 'closed') continue;
+      if (r === entry || r.userId !== entry.userId || r.pc?.connectionState === 'closed' || replaced(r)) continue;
       if (entryStream && !hasStreamVideo(r)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
       if (!entry.fromVoiceOp5 && r.fromVoiceOp5 && !hasStreamVideo(r)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
     }
     const own = owner.get(entry.userId), now = Date.now();
     const preempt = own && ((hasStreamVideo(own.entry) && !entryStream) || (entry.fromVoiceOp5 && !own.entry.fromVoiceOp5 && !entryStream));
-    if (own && own.entry !== entry && !preempt && now - own.at < 1500
+    if (own && own.entry !== entry && !preempt && !replaced(own.entry) && now - own.at < 1500
       && readers.get(own.entry.trackId) === own.entry && own.entry.userId === entry.userId) {
       H.dupDropped = (H.dupDropped || 0) + 1; return;
     }
