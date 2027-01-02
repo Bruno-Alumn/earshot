@@ -1057,12 +1057,12 @@ const tests = [
       const badLabel = document.querySelector('label button');
       const copyLbl = document.querySelector('[data-d="copy"][data-k="email"]')?.getAttribute('aria-label');
       const sb = document.querySelector('[data-d="show"]');
-      const p0 = sb.getAttribute('aria-pressed');
+      const p0 = sb.getAttribute('aria-label') + sb.hasAttribute('aria-pressed');
       sb.click();
-      const p1 = sb.getAttribute('aria-pressed');
+      const p1 = sb.getAttribute('aria-label') + sb.hasAttribute('aria-pressed');
       return { ae, badLabel: !!badLabel, copyLbl, p0, p1, dmsg: document.querySelector('#dmsg')?.getAttribute('role'), derr: document.querySelector('#derr')?.getAttribute('role') };
     });
-    ok('openDetails focuses email, uses valid labels, aria-pressed on Show, and status roles', det.ae === 'email' && !det.badLabel && det.copyLbl === 'Copy email' && det.p0 === 'false' && det.p1 === 'true' && det.dmsg === 'status' && det.derr === 'status', det);
+    ok('openDetails focuses email, uses valid labels, a Show button that says its state once, and status roles', det.ae === 'email' && !det.badLabel && det.copyLbl === 'Copy email' && det.p0 === 'Show passwordfalse' && det.p1 === 'Hide passwordfalse' && det.dmsg === 'status' && det.derr === 'status', det);
     await h.p.click('#modal [data-a="close"]');
     // Edit layout: valid group, disabled bounds with focus fallback, only .pctl draggable, Escape refocuses #customize
     await h.p.evaluate(() => setEditing(true));
@@ -1216,14 +1216,16 @@ const tests = [
     }));
     ok('Escape closes floating Calls drawer, clears dialog role, and refocuses #toggle-side', !drawerClosed.open && !drawerClosed.role && drawerClosed.exp === 'false' && drawerClosed.active === 'toggle-side', drawerClosed);
 
-    // 3. #toggle-compact and #p-mute update aria-pressed; earshot.ui.toast does not clobber active toastUndo; earshot.ui.modal focuses close
+    // 3. #toggle-compact and #p-mute say their state once, in their label; earshot.ui.toast does not clobber active toastUndo; earshot.ui.modal focuses close
     const uiA11y = await h.p.evaluate(() => {
       setCompact(true, false);
-      const cpOn = document.querySelector('#toggle-compact').getAttribute('aria-pressed');
+      const said = (q) => { const b = document.querySelector(q); return b.textContent.trim() + '|' + b.hasAttribute('aria-pressed'); };
+      const cpOn = said('#toggle-compact');
       setCompact(false, false);
-      const cpOff = document.querySelector('#toggle-compact').getAttribute('aria-pressed');
+      const cpOff = said('#toggle-compact');
       window.__state({ muted: true });
-      const muOn = document.querySelector('#p-mute').getAttribute('aria-pressed');
+      const muOn = said('#p-mute');
+      window.__state({ muted: false }); const muOff = said('#p-mute');
       toastUndo('Archived item', () => {});
       earshot.ui.toast('Background notice');
       const undoKept = !!document.querySelector('#toast .undo');
@@ -1231,9 +1233,9 @@ const tests = [
       earshot.ui.modal('Plug', '<p>Hi</p>');
       const modalCloseFocused = document.activeElement?.dataset?.a === 'close';
       document.querySelector('#modal [data-a="close"]').click();
-      return { cpOn, cpOff, muOn, undoKept, modalCloseFocused };
+      return { cpOn, cpOff, muOn, muOff, undoKept, modalCloseFocused };
     });
-    ok('aria-pressed tracks compact/mute, toast preserves active Undo toast, plugin modal focuses Close', uiA11y.cpOn === 'true' && uiA11y.cpOff === 'false' && uiA11y.muOn === 'true' && uiA11y.undoKept && uiA11y.modalCloseFocused, uiA11y);
+    ok('the compact and mute buttons say what they do next, toast preserves active Undo toast, plugin modal focuses Close', uiA11y.cpOn === 'Full view|false' && uiA11y.cpOff === 'Compact|false' && uiA11y.muOn === 'Unmute call|false' && uiA11y.muOff === 'Mute call|false' && uiA11y.undoKept && uiA11y.modalCloseFocused, uiA11y);
 
     // 4. Webshare roving tabindex + arrow keys + changekey/cancelkey focus
     await h.p.evaluate(() => openProxy('a1'));
@@ -1288,6 +1290,85 @@ const tests = [
     await h.p.evaluate(() => showView('calls'));
     for (let i = 0; i < 40 && savedVocab !== 'alpha\nbeta'; i++) await h.w(50);
     ok('Settings reverts failed toggles, toggles How reads work live, flushes dirty vocabulary on leave, and Sync preserves code draft and focusable busy button', reverted && howHid && syncUi.draft === '100.64.1.2 ABCD-EFGH' && !syncUi.nowDis && syncUi.nowAria === 'true' && savedVocab === 'alpha\nbeta', { reverted, howHid, syncUi, savedVocab });
+  }),
+  () => page('a scroll over a chart', { recs: Array.from({ length: 60 }, (_, i) => L('w' + i, noon - 3000000 + i * 50000, 'line ' + i)), size: { width: 880, height: 600 } }, async (h) => {
+    await h.shows(20); await h.p.waitForFunction(() => document.querySelector('#act').__geo);
+    const top = () => h.p.evaluate(() => document.body.scrollTop), view = () => h.p.evaluate(() => !!chartView.act || !!chartView.tl);
+    await h.p.evaluate(() => { const b = document.querySelector('#act').getBoundingClientRect(); document.body.scrollTop += b.top - 300; }); await h.w(100);
+    const b = await h.p.evaluate(() => { const r = document.querySelector('#act').getBoundingClientRect(), c = document.querySelector('#act').closest('.card').querySelector('.head').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, hy: c.y + 8 }; });
+    const was = await top();
+    await h.p.mouse.move(b.x, b.hy);                                   // begins on the title, and the chart comes under the pointer
+    for (let i = 0; i < 12; i++) { await h.p.mouse.wheel(0, -4); await h.p.mouse.move(b.x, b.y); await h.w(15); }
+    ok('a scroll that began beside a chart goes on over it', was - await top() > 20 && !await view(), [was, await top(), await view()]);
+    await h.w(400); await h.p.mouse.wheel(0, -60); await h.w(150);
+    ok('one that begins on the chart still zooms it', await view(), await view());
+  }),
+  () => page('the floating list keeps the keyboard', { recs: base(), size: { width: 880, height: 700 } }, async (h) => {
+    await h.shows(2); await h.p.click('#toggle-side'); await h.p.focus('#calls .call[data-kind="channel"], #calls .call'); await h.p.keyboard.press('Enter');
+    ok('a call picked with Enter: the list closes and the keyboard is in the transcript', await h.until(() => !document.querySelector('#shell').classList.contains('side-open') && document.querySelector('#feed').contains(document.activeElement)), await h.p.evaluate(() => document.activeElement.outerHTML.slice(0, 80)));
+    await h.p.click('#toggle-side'); await h.p.locator('#calls .call-row .more').first().click({ force: true }); await h.p.click('#ctx [data-a="delete"]');
+    await h.until(() => dialogOpen()); ok('Delete in a row\'s menu leaves the list open behind its question', await h.p.evaluate(() => document.querySelector('#shell').classList.contains('side-open')));
+    await h.p.keyboard.press('Escape');
+    ok('and Cancel goes back to that row', await h.p.evaluate(() => document.querySelector('#shell').classList.contains('side-open') && document.querySelector('#side').contains(document.activeElement)), await h.p.evaluate(() => document.activeElement.outerHTML.slice(0, 80)));
+    await h.p.focus('#hq'); const ends = await h.p.evaluate(() => { const fs = [...document.querySelectorAll('#side ' + POP_FOCUSABLE.split(', ').join(', #side '))].filter((x) => x.offsetParent !== null); window.__ends = [fs[0], fs.at(-1)]; fs.at(-1).focus(); return fs.length; });
+    await h.p.keyboard.press('Tab'); const fwd = await h.p.evaluate(() => document.activeElement === __ends[0]); await h.p.keyboard.press('Shift+Tab');
+    ok('Tab goes round inside the open list, both ways', ends > 2 && fwd && await h.p.evaluate(() => document.activeElement === __ends[1]), [ends, fwd]);
+    await h.p.mouse.click(860, 690); await h.p.setViewportSize({ width: 1400, height: 800 }); await h.until(() => !sideFloats()); await h.p.focus('#hq'); await h.p.evaluate(() => toggleSide());
+    ok('hiding the list on a wide window moves the keyboard to its button', await h.p.evaluate(() => document.activeElement.id === 'toggle-side'));
+  }),
+  () => page('what is drawn every second leaves a press alone', { recs: base() }, async (h) => {
+    await h.shows(2); await h.p.evaluate(() => { const d = document.createElement('div'); d.id = 'set-models'; document.body.append(d);
+      window.__html = (n, on) => `<div class="hint">${n}× real time</div><label><input type="radio" name="t" data-mlive="a" ${on === 'a' ? 'checked' : ''}></label><label><input type="radio" name="t" data-mlive="b" ${on === 'b' ? 'checked' : ''}></label>`;
+      paintInline(d, __html(1, 'a')); });
+    const r = await h.p.evaluate(() => { const d = document.querySelector('#set-models'), x = d.querySelector('[data-mlive="a"]'); x.focus(); paintInline(d, __html(2, 'a')); const same = document.activeElement === x && /2×/.test(d.textContent);
+      d.querySelector('[data-mlive="b"]').click(); paintInline(d, __html(3, 'a')); const back = x.checked; paintInline(d, __html(4, 'b')); return { same, back, on: d.querySelector(':checked').dataset.mlive }; });
+    ok('a speech model you are on stays that control while the speed changes', r.same, r);
+    ok('and the one shown as chosen is the one the server uses', r.back && r.on === 'b', r);
+    ok('nothing in it is replaced while it is pressed', await h.p.evaluate(() => { const d = document.querySelector('#set-models'); d.querySelector('input').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); paintInline(d, __html(5, 'b')); const held = /4×/.test(d.textContent); dispatchEvent(new PointerEvent('pointercancel')); paintInline(d, __html(5, 'b')); return held && /5×/.test(d.textContent); }));
+    const box = await h.p.locator('#bars .name').first().boundingBox(); await h.p.mouse.move(box.x + 5, box.y + 5); await h.p.mouse.down();
+    const kept = await h.p.evaluate(() => { const b = document.querySelector('#bars .name'), s = stats(); s.per[0].talk += 60000; renderBars(s); return b.isConnected; }); await h.p.mouse.up();
+    ok('nor a name in Talk time', kept);
+  }),
+  () => page('boxes that float close with their page', { recs: base() }, async (h) => {
+    await h.shows(2); await h.p.click('#p-status'); await h.p.evaluate(() => showView('people'));
+    ok('the status box goes when you go to People, and the keyboard to its tab', await h.p.evaluate(() => document.querySelector('#pop').style.display === 'none' && document.activeElement.dataset.view === 'people'), await h.p.evaluate(() => document.activeElement.outerHTML.slice(0, 80)));
+    await h.p.evaluate(() => showView('calls')); await h.p.locator('#calls .call').first().click({ button: 'right' }); await h.p.evaluate(() => showView('settings'));
+    ok('and so does a row\'s menu', await h.p.evaluate(() => document.querySelector('#ctx').style.display === 'none'));
+  }),
+  () => page('letting go outside a dialog', { recs: base(), app: { state: { accounts: [] }, accountDetails: { creds: { email: 'someone@example.com' } }, setAccountDetails: { ok: true } } }, async (h) => {
+    const open = () => h.p.evaluate(() => dialogOpen());
+    await h.p.evaluate(() => openDetails('a1')); await h.p.waitForSelector('#df-email'); await h.p.fill('#df-username', 'typed');
+    const b = await h.p.locator('#df-username').boundingBox(); await h.p.mouse.move(b.x + 20, b.y + 8); await h.p.mouse.down(); await h.p.mouse.move(5, 5, { steps: 4 }); await h.p.mouse.up(); await h.w(100);
+    ok('selecting text out of a field doesn\'t close it, and what you typed is still there', await open() && await h.p.inputValue('#df-username') === 'typed');
+    await h.p.evaluate(() => { ctApp.setAccountDetails = async () => { throw new Error('gone'); }; }); await h.p.click('#modal [data-a="save"]');
+    ok('the app not answering is said', await h.until(() => /didn't work/.test(document.querySelector('#derr').textContent)) && await open());
+    await h.p.mouse.click(5, 5); ok('a click beside it does close it', !await open());
+    await h.p.evaluate(() => { ctApp.addAccount = async () => { throw new Error('gone'); }; return openNewAccount('signin'); }); await h.p.click('#modal [data-a="go"]');
+    ok('and the button to open a sign-in page can be pressed again', await h.until(() => { const b = document.querySelector('#modal [data-a="go"]'); return b && !b.disabled && /Open the sign-in page/.test(b.textContent) && /didn't work/.test(document.querySelector('#pxymsg').textContent); }));
+  }),
+  () => page('a Webshare key that is wrong', { recs: base(), app: { state: { accounts: [] }, accounts: { accounts: [{ id: 'a1', label: 'One' }] }, webshare: { hasKey: true }, webshareList: { proxies: [{ id: 'x', host: '10.0.0.1', port: 1, country: 'ES', city: 'M', valid: true, usedBy: [] }] }, setWebshareKey: { error: 'Webshare refused that key.' } } }, async (h) => {
+    await h.p.evaluate(() => openProxy('a1')); await h.p.waitForSelector('#modal [data-wsid]');
+    await h.p.click('#modal [data-ws="changekey"]'); await h.p.fill('#wskey', 'bad'); await h.p.click('#modal [data-ws="savekey"]');
+    ok('the error shows', await h.until(() => /refused/.test(document.querySelector('#modal .pnote.bad')?.textContent || '')));
+    await h.p.click('#modal [data-ws="cancelkey"]'); ok('Keep the saved key goes back to the list', await h.until(() => document.querySelector('#modal [data-wsid]') && !document.querySelector('#modal .pnote.bad')), await h.p.textContent('#modal'));
+  }),
+  () => page('a person while the server is away', { recs: base(), people: 1, settings: { personality: false } }, async (h) => {
+    h.st.people = [{ id: ALICE, name: 'Alice', names: ['Alice'], lines: 2, first: noon - 1000, last: noon }]; let up = false;
+    await h.p.route(/\/api\/person\?/, (r) => up ? r.fulfill({ contentType: 'application/json', body: JSON.stringify({ lines: [{ ...L('a1', noon - 60000, 'with a call'), day: dayOf(noon), call: dayOf(noon) + C1.ch }, { ...L('a9', noon - 50000, 'without one'), day: dayOf(noon), call: null }] }) }) : r.abort());
+    await h.p.evaluate(() => loadPeople().then(() => showView('people'))); await h.p.waitForSelector('#pd-retry');
+    up = true; await h.p.evaluate(() => __ws.onopen());
+    ok('their lines are read when it is back', await h.until(() => /without one/.test(document.querySelector('#pdetail').textContent)));
+    ok('only a line that is in a call is a button', await h.p.evaluate(() => [...document.querySelectorAll('.plines .pline')].map((x) => x.tagName).join()) === 'BUTTON,DIV');
+    await h.p.focus('.plines'); await h.p.keyboard.press('Home'); await h.p.keyboard.press('Enter');
+    ok('Enter on a line goes to it in its call, with the keyboard', await h.until(() => curView === 'calls' && document.activeElement.matches('#feed .who.link, #feed')), await h.p.evaluate(() => document.activeElement.outerHTML.slice(0, 80)));
+  }),
+  () => page('colours that can be told apart', { recs: base() }, async (h) => {
+    const low = await h.p.evaluate(() => {
+      const lum = (c) => { const v = c.match(/[\d.]+/g).slice(0, 3).map((x) => { x /= 255; return x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; }); return .2126 * v[0] + .7152 * v[1] + .0722 * v[2]; };
+      const d = document.createElement('div'); document.body.append(d); const at = (v) => { d.style.color = `var(${v})`; return lum(getComputedStyle(d).color); }, out = [];
+      for (const th of ['light', 'dark']) { document.documentElement.dataset.theme = th; for (const v of ['--sig-1', '--sig-2', '--sig-3', '--sig-good', '--fav']) { const set = getComputedStyle(d).getPropertyValue(v), a = at(v), b = at('--surface-2'), r = !set ? 0 : (Math.max(a, b) + .05) / (Math.min(a, b) + .05); if (!(r >= 3)) out.push([th, v, r]); } }
+      return out; });
+    ok('the meters of a read and the star in Channels have 3:1 on both themes', !low.length, low);
   }),
 ];
 (async () => {

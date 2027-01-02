@@ -19,6 +19,7 @@
   --s17:#c16ae2; --s18:#9084b2; --s19:#397d87; --s20:#9aa900; --s21:#c4917b; --s22:#a35b47; --s23:#5b6637; --s24:#4327a7;
   --fb-l: .56; --fb-dl: -.08;   /* lightness (and its step) of the generated colours for person 25 and up */
   --other:#a3a29c;
+  --sig-1:#a67400; --sig-2:#b0560f; --sig-3:#c93534; --sig-good:#1f8a5b; --fav:#a67400;   /* a read's meters and the star in Channels: 3:1 on their box */
   --radius: 14px;
   --shadow: 0 1px 2px rgba(0,0,0,.04), 0 4px 16px rgba(0,0,0,.04);
   --scrim: rgba(0,0,0,.35);
@@ -35,6 +36,7 @@
     --s9:#97dbe8; --s10:#fb9df8; --s11:#ffbe8a; --s12:#84648b; --s13:#7f7221; --s14:#25b8e4; --s15:#83c575; --s16:#db6dd9;
     --s17:#a44dc4; --s18:#b5a9d9; --s19:#397d87; --s20:#c9da51; --s21:#ce9a84; --s22:#a35b47; --s23:#8f9c6b; --s24:#7162e4;
     --fb-l: .74; --fb-dl: -.12;
+    --sig-1:#e3b341; --sig-2:#e0813c; --sig-3:#e5565b; --sig-good:#3fb27f; --fav:#e3b341;
     --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.25);
     --scrim: rgba(0,0,0,.6);
   }
@@ -49,6 +51,7 @@
   --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s6:#0ca30c; --s7:#9085e9; --s8:#e66767; --other:#6b6a65;
   --s9:#97dbe8; --s10:#fb9df8; --s11:#ffbe8a; --s12:#84648b; --s13:#7f7221; --s14:#25b8e4; --s15:#83c575; --s16:#db6dd9;
   --s17:#a44dc4; --s18:#b5a9d9; --s19:#397d87; --s20:#c9da51; --s21:#ce9a84; --s22:#a35b47; --s23:#8f9c6b; --s24:#7162e4;
+  --sig-1:#e3b341; --sig-2:#e0813c; --sig-3:#e5565b; --sig-good:#3fb27f; --fav:#e3b341;
   --fb-l: .74; --fb-dl: -.12;
   --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.25);
   --scrim: rgba(0,0,0,.6);
@@ -694,8 +697,7 @@ body.compact #feedmeta { display: none; }
 .tr .flag svg { width: 15px; height: 15px; }
 .tr .flag.on { opacity: 1; }
 .tr .flag.auto.on { color: var(--accent-text); }
-.tr .flag.fav.on { color: #a67400; }
-@media (prefers-color-scheme: dark) { .tr .flag.fav.on { color: #e3b341; } }
+.tr .flag.fav.on { color: var(--fav); }
 /* settings */
 .modal.settings .sh { font-size: 11.5px; font-weight: 600; color: var(--text-muted); margin: 14px 0 4px; }
 .modal.settings .sh:first-child { margin-top: 0; }
@@ -742,6 +744,7 @@ body.editing .card.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
 .share #customize, .share .side { display: none !important; }
 .plug-deco { margin-left: 6px; }
 .plug-panel .body { font-size: 12.5px; }
+.card.grow.plug-panel > .body { overflow-y: auto; }   /* a plugin's panel at a set height scrolls: it can hold more than fits */
 #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 32px); z-index: 60; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; font-size: 12.5px; box-shadow: 0 8px 28px rgba(0,0,0,.18); display: none; }
 .mrow input[type=checkbox] { grid-row: 1 / span 3; grid-column: 2; align-self: center; width: 16px; height: 16px; accent-color: var(--accent); }
 label.mrow { cursor: pointer; }
@@ -1151,14 +1154,14 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
 .btn, .pd-act button, .view .btns button:not(.linkbtn), .pd-read .btns button, .modal .btns button:not(.linkbtn), .srow button:not(.linkbtn), .pop .btns button, #layout-bar button, .merge-bar button {
   min-height: 30px; height: auto; padding: 5px 12px; font: inherit; font-size: 12.5px; line-height: 1.25; border-radius: 5px;
   border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); cursor: pointer; box-shadow: none; }
-:is(.btn, .pd-act button, .view .btns button:not(.linkbtn), .pd-read .btns button, .modal .btns button:not(.linkbtn), .srow button:not(.linkbtn), .pop .btns button, .merge-bar button):not(:disabled):hover, #layout-bar button:not(:disabled):not(.primary):hover { border-color: var(--text-muted); }
+:is(.btn, .pd-act button, .view .btns button:not(.linkbtn), .pd-read .btns button, .modal .btns button:not(.linkbtn), .srow button:not(.linkbtn), .pop .btns button, .merge-bar button):not(:disabled, [aria-disabled="true"]):hover, #layout-bar button:not(:disabled):not(.primary):hover { border-color: var(--text-muted); }
 :is(.btn, .pd-act button, .view .btns button, .pd-read .btns button, .modal .btns button, .srow button, .pop .btns button, #layout-bar button, .merge-bar button):is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 :is(.btn, .pd-act button, .view .btns button, .pd-read .btns button, .modal .btns button, .srow button, .pop .btns button, #layout-bar button, .merge-bar button).primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
-:is(.btn, .pd-act button, .view .btns button, .pd-read .btns button, .modal .btns button, .srow button, .pop .btns button, #layout-bar button, .merge-bar button).primary:not(:disabled):hover { background: color-mix(in srgb, var(--accent-fill) 86%, #000); border-color: color-mix(in srgb, var(--accent-fill) 86%, #000); }
+:is(.btn, .pd-act button, .view .btns button, .pd-read .btns button, .modal .btns button, .srow button, .pop .btns button, #layout-bar button, .merge-bar button).primary:not(:disabled, [aria-disabled="true"]):hover { background: color-mix(in srgb, var(--accent-fill) 86%, #000); border-color: color-mix(in srgb, var(--accent-fill) 86%, #000); }
 .btn.danger, .modal button.danger, .modal .btns button.danger { background: var(--bad-fill); border-color: var(--bad-fill); color: #fff; }
-.modal button.danger:not(:disabled):hover, .modal .btns button.danger:not(:disabled):hover { background: color-mix(in srgb, var(--bad-fill) 86%, #000); border-color: color-mix(in srgb, var(--bad-fill) 86%, #000); }
+.modal button.danger:not(:disabled, [aria-disabled="true"]):hover, .modal .btns button.danger:not(:disabled, [aria-disabled="true"]):hover { background: color-mix(in srgb, var(--bad-fill) 86%, #000); border-color: color-mix(in srgb, var(--bad-fill) 86%, #000); }
 :is(.pop .btns, .srow, .view .btns) button.danger:not(.primary) { color: var(--bad); }
-:is(.btn, .pd-act button, .view .btns button:not(.linkbtn), .pd-read .btns button, .modal .btns button:not(.linkbtn), .srow button:not(.linkbtn), .pop .btns button, #layout-bar button, .merge-bar button):not(:disabled):active { transform: translateY(.5px); filter: brightness(.96); }
+:is(.btn, .pd-act button, .view .btns button:not(.linkbtn), .pd-read .btns button, .modal .btns button:not(.linkbtn), .srow button:not(.linkbtn), .pop .btns button, #layout-bar button, .merge-bar button):not(:disabled, [aria-disabled="true"]):active { transform: translateY(.5px); filter: brightness(.96); }
 #layout-bar select { min-height: 30px; }
 .srow select { padding-top: 0; padding-bottom: 0; }   /* a 28px select keeps room for its text */
 .pop .btns { flex-wrap: wrap; gap: 6px; }
@@ -1205,7 +1208,7 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
     <button class="iconbtn" id="toggle-side" aria-controls="side" aria-expanded="true" title="Show or hide the list of calls (⌘\ / Ctrl+\)" aria-label="Hide calls"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M2.5 3.2h11v9.6h-11zM6 3.2v9.6"/></svg><span class="bl" id="side-l">Hide calls</span></button>
     <button class="iconbtn" id="open-settings" title="Settings (⌘, / Ctrl+,)" aria-label="Settings"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M6.9 1.5h2.2l.35 1.7c.4.15.77.36 1.1.62l1.65-.55 1.1 1.9-1.3 1.15a4.6 4.6 0 0 1 0 1.26l1.3 1.15-1.1 1.9-1.65-.55c-.33.26-.7.47-1.1.62l-.35 1.7H6.9l-.35-1.7a4.4 4.4 0 0 1-1.1-.62l-1.65.55-1.1-1.9 1.3-1.15a4.6 4.6 0 0 1 0-1.26L2.7 5.17l1.1-1.9 1.65.55c.33-.26.7-.47 1.1-.62L6.9 1.5ZM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg><span class="bl">Settings</span></button>
     <button class="iconbtn" id="customize" title="Move, resize and hide panels" aria-label="Edit layout" aria-pressed="false"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M2 3.25C2 2.56 2.56 2 3.25 2h3.5C7.44 2 8 2.56 8 3.25v1.5C8 5.44 7.44 6 6.75 6h-3.5C2.56 6 2 5.44 2 4.75v-1.5ZM2 9.25C2 8.56 2.56 8 3.25 8h3.5C7.44 8 8 8.56 8 9.25v3.5c0 .69-.56 1.25-1.25 1.25h-3.5C2.56 14 2 13.44 2 12.75v-3.5ZM10 3.25c0-.69.56-1.25 1.25-1.25h1.5c.69 0 1.25.56 1.25 1.25v9.5c0 .69-.56 1.25-1.25 1.25h-1.5c-.69 0-1.25-.56-1.25-1.25v-9.5Z"/></svg><span class="bl">Edit layout</span></button>
-    <button class="iconbtn" id="toggle-compact" aria-pressed="false" title="Fit every panel and the live transcript on one screen (⌘⇧K / Ctrl+Shift+K)"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M6.5 2.5v4h-4M9.5 2.5v4h4M6.5 13.5v-4h-4M9.5 13.5v-4h4"/></svg><span class="bl" id="compact-l">Compact</span></button>
+    <button class="iconbtn" id="toggle-compact" title="Fit every panel and the live transcript on one screen (⌘⇧K / Ctrl+Shift+K)"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M6.5 2.5v4h-4M9.5 2.5v4h4M6.5 13.5v-4h-4M9.5 13.5v-4h4"/></svg><span class="bl" id="compact-l">Compact</span></button>
     <div class="brand" style="display:none">
       <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--text-primary)"/>
         <g stroke="var(--bg)" stroke-width="2.4" stroke-linecap="round"><line x1="9" y1="13" x2="9" y2="19"/><line x1="13.5" y1="9" x2="13.5" y2="23"/><line x1="18" y1="12" x2="18" y2="20"/><line x1="22.5" y1="14.5" x2="22.5" y2="17.5"/></g></svg>
@@ -1215,7 +1218,7 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
     <div class="pills">
       <button class="pill" id="p-status" aria-haspopup="dialog" aria-expanded="false" aria-controls="pop" title="Calls, server and speech model"><span class="dot"></span><span>Connecting…</span></button>
       <button class="pill" id="p-auto" hidden role="switch" aria-checked="false" aria-label="Auto-join"><span class="dot"></span><span id="p-auto-t">Auto-join</span></button>
-      <button class="pill" id="p-mute" hidden aria-pressed="false" title="Mute the call for you; transcription still hears everyone (⌘⇧M / Ctrl+Shift+M)"><span id="p-mute-ic"></span><span id="p-mute-t">Mute call</span></button>
+      <button class="pill" id="p-mute" hidden title="Mute the call for you; transcription still hears everyone (⌘⇧M / Ctrl+Shift+M)"><span id="p-mute-ic"></span><span id="p-mute-t">Mute call</span></button>
       <button class="pill discord-btn" id="p-discord" hidden title="Show the Discord window (⌘D / Ctrl+D)"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M19.3 5.3A16.6 16.6 0 0 0 15.2 4l-.5 1a15 15 0 0 0-5.4 0L8.8 4a16.5 16.5 0 0 0-4.1 1.3C2.1 9.2 1.4 13 1.7 16.7a16.7 16.7 0 0 0 5 2.6l1.1-1.7a11 11 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11 0l.4.3-1.7.8 1.1 1.7a16.6 16.6 0 0 0 5-2.6c.4-4.3-.7-8-3-11.4ZM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2Zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2Z"/></svg><span>Show Discord</span></button>
     </div>
   </header>
@@ -1676,7 +1679,10 @@ $('#feed').addEventListener('click', (e) => {
   if (!el) return;
   el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   el.classList.remove('go'); void el.offsetWidth; el.classList.add('go');
+  if (byKey) focusLine(el);
 });
+$('#feed').addEventListener('focusin', (e) => { const el = e.target.matches('button.qa') && e.target.closest('.line[data-li]'); if (el) showLink(el); });
+$('#feed').addEventListener('focusout', (e) => { if (e.target.matches('button.qa')) hideLink(); });
 setInterval(() => { if ($('#feed .qa.wait')) paintQA(); }, 5000);
 // Following the newest line: on until you scroll up yourself (wheel, touch, keys,
 // dragging the scroll bar), back on when you scroll to the bottom or press
@@ -1784,7 +1790,7 @@ document.addEventListener('keydown', (e) => {
 function renderBars(s) {
   const max = s.per[0]?.talk || 1, total = s.talk || 1;
   // everyone, however many: the list scrolls inside its panel when it's long
-  const barsChanged = setHTML($('#bars'), s.per.map((p) => `
+  const barsChanged = !pressing($('#bars')) && setHTML($('#bars'), s.per.map((p) => `
     <div class="bar-row${filter && filter !== p.k ? ' dim' : ''}${filter === p.k ? ' sel' : ''}" data-k="${esc(p.k)}" title="${esc(nameFor(p.k))}: ${p.words} words in ${p.lines} lines">
       <span class="name" role="button" tabindex="0" data-fk="n:${esc(p.k)}" aria-pressed="${filter === p.k}" aria-label="Show only ${esc(nameFor(p.k))}"><span class="swatch" style="background:${colorFor(p.k)}"></span><span class="nm">${esc(nameFor(p.k))}</span></span>
       <span class="track"><span class="fill" style="display:block;width:${(100 * p.talk / max).toFixed(1)}%;background:${colorFor(p.k)}"></span></span>
@@ -2263,7 +2269,7 @@ function drawNow(html) {
 // (the 1 s state refresh, the 5 s personalities one), so a box is left alone
 // while a pointer is pressed in it; the next refresh catches up.
 let pressedIn = null;
-addEventListener('pointerdown', (e) => { pressedIn = e.target.closest?.('#now, #pers, #calls, #pop') || null; }, true);
+addEventListener('pointerdown', (e) => { pressedIn = e.target.closest?.('#now, #pers, #calls, #pop, #bars, #set-models, #set-accts') || null; }, true);
 addEventListener('click', () => { pressedIn = null; }, true);   // before the button's own handler, which may re-render
 addEventListener('pointerup', () => setTimeout(() => { pressedIn = null; }), true);   // released elsewhere: no click
 addEventListener('pointercancel', () => { pressedIn = null; }, true);
@@ -2298,14 +2304,14 @@ function foldChips(box) {
   let cut = ends.findIndex((b) => b > room);
   if (cut < 0) { nowOpen = false; return; }      // everyone fits: nothing to fold, no "less"
   if (nowOpen) {                                 // opened: "less" goes first, so it's there without scrolling
-    moreChip.textContent = 'less'; moreChip.title = 'Fold the list again';
+    moreChip.textContent = 'less'; moreChip.setAttribute('aria-expanded', 'true'); moreChip.title = 'Fold the list again';
     box.prepend(moreChip); box.classList.add('open'); box.scrollTop = keep; return;
   }
   // Hide from the first chip that doesn't fit (the rest are heard less recently),
   // then one more at a time until "+N" itself fits: usually no more than one step.
   cut = Math.max(1, cut);
   for (let i = cut; i < chips.length; i++) chips[i].style.display = 'none';
-  moreChip.title = 'Show everyone in the call'; box.appendChild(moreChip);
+  moreChip.setAttribute('aria-expanded', 'false'); moreChip.title = 'Show everyone in the call'; box.appendChild(moreChip);
   for (;;) {
     moreChip.textContent = '+' + (chips.length - cut);
     if (cut <= 1 || moreChip.getBoundingClientRect().bottom - top <= room) break;
@@ -2468,10 +2474,10 @@ function wireModels(root) {
 // two blocks when the state changes, and only when what they show changed.
 const inlinePainted = new WeakMap();
 function paintInline(el, html, wire) {
-  if (!el || inlinePainted.get(el) === html) return;
+  if (!el || inlinePainted.get(el) === html || pressing(el)) return;
   const had = el.contains(document.activeElement) ? [...el.querySelectorAll(POP_FOCUSABLE)].indexOf(document.activeElement) : -2;
-  el.innerHTML = html; inlinePainted.set(el, html); wire?.(el);
-  if (had > -2) { const f = [...el.querySelectorAll(POP_FOCUSABLE)]; (f[Math.min(Math.max(had, 0), f.length - 1)] || el).focus?.({ preventScroll: true }); }
+  patchInto(el, html); inlinePainted.set(el, html); wire?.(el);      // (the control you are on stays that control, as in the status box)
+  if (had > -2 && !el.contains(document.activeElement)) { const f = [...el.querySelectorAll(POP_FOCUSABLE)]; (f[Math.min(Math.max(had, 0), f.length - 1)] || el).focus?.({ preventScroll: true }); }
 }
 function refreshSettingsInline() {
   if ($('#shell')?.dataset.view !== 'settings') return;
@@ -2541,6 +2547,7 @@ function patchInto(el, html) {
       if (n.nodeType !== 1) { if (n.nodeValue !== m.nodeValue) n.nodeValue = m.nodeValue; continue; }
       for (const { name } of [...n.attributes]) if (!m.hasAttribute(name)) n.removeAttribute(name);
       for (const { name, value } of m.attributes) if (n.getAttribute(name) !== value) n.setAttribute(name, value);
+      if (n.type === 'radio' || n.type === 'checkbox') n.checked = m.defaultChecked;      // (once clicked, its attribute no longer sets it)
       fill(n, m);
     }
   };
@@ -2593,7 +2600,7 @@ function renderAuto() {
   b.classList.toggle('ok', on && !stops.length); b.classList.toggle('warn', on && !!stops.length);
   b.setAttribute('aria-checked', String(on));
   b.setAttribute('aria-label', stops.length ? `Auto-join, ${stops.length} stopped` : 'Auto-join');
-  b.title = !on ? 'Turn on Auto-join: your accounts join, leave and move between the channels you flagged (the blue icon in Channels) on their own'
+  b.title = !on ? 'Turn on Auto-join: your accounts join, leave and move between the channels you flagged (the lightning bolt in Channels) on their own'
     : (stops.length ? stops.map((x) => `${x.who} stopped in ${x.guildName || 'a server'}: it was taken out of voice without the app moving it.`).join('\n') + '\nTurn Auto-join off and on again to start it there.\n\n' : '')
       + 'Turn off Auto-join';
 }
@@ -2605,7 +2612,6 @@ function renderMute() {
   $('#p-mute-ic').innerHTML = appState.muted ? ICON_MUTED : ICON_SOUND;
   $('#p-mute-t').textContent = appState.muted ? 'Unmute call' : 'Mute call';
   b.classList.toggle('on', !!appState.muted);
-  b.setAttribute('aria-pressed', String(!!appState.muted));
   b.title = appState.muted ? 'Turn the call sound back on for you (⌘⇧M / Ctrl+Shift+M)' : 'Mute the call for you; transcription still hears everyone (⌘⇧M / Ctrl+Shift+M)';
 }
 document.addEventListener('click', (e) => {
@@ -2753,6 +2759,11 @@ async function exportCalls(group, fmt) {
 // The one dialog box (#modal). openModal shows it, moves focus in, keeps Tab inside,
 // runs onEscape on Escape, and its return value closes it and gives focus back.
 let modalOpen = null;
+// A click beside the dialog closes it, but not one that began inside: selecting text in a field and letting go outside it
+// counts as a click on what is behind, and everything typed would be gone.
+let pressedOn = null;
+addEventListener('pointerdown', (e) => { pressedOn = e.target; }, true);
+addEventListener('click', (e) => { const began = pressedOn; pressedOn = null; if (began && began !== e.target && e.target === $('#modal')) e.stopPropagation(); }, true);
 const MODAL_FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
 function openModal(onEscape, { alert = false, focus = null } = {}) {
   const bg = $('#modal'), box = bg.firstElementChild;
@@ -3066,7 +3077,7 @@ async function renderPeoplePage(focusId) {
   const ok = await loadPeople();
   if (curView !== 'people') return;
   if (!ok && !peopleLoaded) {
-    host.innerHTML = '<div class="page"><div class="page-h"><h1>People</h1></div><div class="empty-box">Couldn\'t reach the server.<br><button id="ppl-retry" style="margin-top:10px">Try again</button></div></div>';
+    host.innerHTML = '<div class="page"><div class="page-h"><h1>People</h1></div><div class="empty-box">Couldn\'t reach the server.<br><button class="btn" id="ppl-retry" style="margin-top:10px">Try again</button></div></div>';
     host.querySelector('#ppl-retry').onclick = () => renderPeoplePage(focusId);
     return;
   }
@@ -3230,8 +3241,9 @@ async function renderPeoplePage(focusId) {
       }
       const cap = hits.length > 3000 ? ' (latest 3,000 shown)' : '';
       det.querySelector('.pd-lines-h h3').innerHTML = `Everything they said <small>${ql ? `${plural(hits.length, 'line')} matching` : plural(all.length, 'line')}${cap}</small>`;
-      pb.innerHTML = html || (!d ? '<div class="empty-box">Could not load their lines.</div>' : ql ? '<div class="empty-box">None of their lines match.</div>' : '<div class="empty-box">No lines yet.</div>');
+      pb.innerHTML = html || (!d ? '<div class="empty-box">Could not load their lines.<br><button class="btn" id="pd-retry" style="margin-top:10px">Try again</button></div>' : ql ? '<div class="empty-box">None of their lines match.</div>' : '<div class="empty-box">No lines yet.</div>');
       pb.scrollTop = pb.scrollHeight;
+      const again = pb.querySelector('#pd-retry'); if (again) again.onclick = () => { det.querySelector('.plines').focus({ preventScroll: true }); showPerson(id); };
       pb.querySelectorAll('.pline').forEach((b) => b.onclick = () => { if (!b.dataset.call) return; showView('calls'); openCall(b.dataset.call, +b.dataset.t); });
     };
     pb.onkeydown = (e) => {                                       // the list is one tab stop; the arrows walk the lines
@@ -3718,7 +3730,7 @@ document.addEventListener('drop', (e) => {
 });
 function setEditShare(on) {
   if (on === editingShare) return;
-  editingShare = on;
+  editingShare = on; $('#toggle-compact').disabled = on;
   if (on) { compactBeforeShare = compact; setCompact(true, false); }          // the shared view is compact
   else { const back = compactBeforeShare; compactBeforeShare = null; setCompact(!!back, false); }
   applyLayout();
@@ -3855,7 +3867,7 @@ async function renderSettingsPage(keepScroll, keyNote) {
   const [got, as] = await Promise.all([loadServerSettings(), desk?.appSettings?.().catch(() => null), loadPersonaInfo(), modelsInfo || loadModels(), refreshPluginList()]);
   if (curView !== 'settings') return;
   if (!got) {
-    box.innerHTML = '<div class="page"><div class="page-h"><h1>Settings</h1></div><div class="empty-box">Couldn\'t read the settings. Check that Earshot\'s server is running.<br><button id="set-retry" style="margin-top:10px">Try again</button></div></div>';
+    box.innerHTML = '<div class="page"><div class="page-h"><h1>Settings</h1></div><div class="empty-box">Couldn\'t read the settings. Check that Earshot\'s server is running.<br><button class="btn" id="set-retry" style="margin-top:10px">Try again</button></div></div>';
     box.querySelector('#set-retry').onclick = () => renderSettingsPage();
     return;
   }
@@ -3867,7 +3879,7 @@ async function renderSettingsPage(keepScroll, keyNote) {
   const app = `
       ${as ? `${tog('app:openAtLogin', 'Open at login', as.openAtLogin, 'Starts transcribing as soon as you sign in to your computer.')}
         ${tog('app:showCallWindowOnStart', 'Show the call window on start', as.showCallWindowOnStart, 'Off: it opens hidden and stays connected.')}
-        ${tog('app:autoJoin', 'Auto-join open channels', as.autoJoin, 'A free account joins a channel you flagged (the blue icon in Channels) while it has at least 2 people and is not full, and moves on after ' + Math.round((window.__autoIdle || 180) / 60) + ' min of silence, or after a minute with fewer than 2 people in any channel. If its page reloads or crashes it goes back; if it is kicked or disconnected it stops in that server until Auto-join is turned off and on. The Auto-join switch at the top turns this on and off too. Discord\'s terms forbid automating accounts, so use your own judgement. Off by default.')}` : ''}
+        ${tog('app:autoJoin', 'Auto-join open channels', as.autoJoin, 'A free account joins a channel you flagged (the lightning bolt in Channels) while it has at least 2 people and is not full, and moves on after ' + Math.round((window.__autoIdle || 180) / 60) + ' min of silence, or after a minute with fewer than 2 people in any channel. If its page reloads or crashes it goes back; if it is kicked or disconnected it stops in that server until Auto-join is turned off and on. The Auto-join switch at the top turns this on and off too. Discord\'s terms forbid automating accounts, so use your own judgement. Off by default.')}` : ''}
       ${inApp ? tog('ui:compact', 'Compact view', compact, 'Everything on one screen.') : ''}
       ${'voiceWatch' in ss ? sel('voiceWatch', 'Who is in voice', ss.voiceWatch || 'recorded', [['recorded', 'Servers I record'], ['all', 'All my servers'], ['off', 'Off']], 'Lists who is in each voice channel, under Calls and in People. It only reads what Discord already shows the main account.') : ''}
       ${sub('Updates')}
@@ -4198,11 +4210,12 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
   const usedByOther = (p) => (p.usedBy || []).filter((u) => u.id !== forId);
   async function loadWs(fresh = false) {
     wsBusy = true; wsErr = ''; draw();
-    const info = await desk.webshare?.();
+    const info = await answer(desk.webshare?.());
+    if (info?.error) { wsErr = info.error; ws ||= { proxies: [] }; wsBusy = false; draw(); return; }
     if (!info?.hasKey) { ws = { needKey: true }; wsBusy = false; draw(); return; }
-    const r = await desk.webshareList(fresh);
+    const r = await answer(desk.webshareList(fresh));
     wsBusy = false;
-    if (r?.error) wsErr = r.error;
+    if (r?.error) { wsErr = r.error; ws ||= { proxies: [] }; }      // (a key is saved: this asks to try again, not for a key)
     else {
       ws = r || { proxies: [] };
       if (!wsSel && forId) {
@@ -4215,8 +4228,8 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
   }
   function keyForm(again) {
     return `<div class="wskey"><div class="pnote">${again ? 'Paste a new Webshare API key, or remove the saved one.' : 'Pick from your Webshare proxies: paste your Webshare API key once (Webshare dashboard, API keys page). It\'s saved on this computer, encrypted, and used only to list your proxies.'}</div>
-      <div class="wskrow"><input class="pxin" id="wskey" type="password" autocomplete="off" spellcheck="false" placeholder="Webshare API key" aria-label="Webshare API key"><button data-ws="savekey" class="primary">Save key</button></div>
-      ${again ? '<div class="wskrow"><button data-ws="cancelkey">Keep the saved key</button><button data-ws="rmkey" class="danger">Remove key</button></div>' : ''}</div>`;
+      <div class="wskrow"><input class="pxin" id="wskey" type="password" autocomplete="off" spellcheck="false" placeholder="Webshare API key" aria-label="Webshare API key"><button data-ws="savekey" class="btn primary">Save key</button></div>
+      ${again ? '<div class="wskrow"><button class="btn" data-ws="cancelkey">Keep the saved key</button><button data-ws="rmkey" class="btn danger">Remove key</button></div>' : ''}</div>`;
   }
   function wsListItems() {
     const all = ws?.proxies || [];
@@ -4265,9 +4278,9 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
   function wsHtml() {
     if (wsBusy) return '<div class="pwait"><span class="s"></span>Getting your Webshare proxies…</div>';
     if (!ws || ws.needKey || keyEdit) return keyForm(keyEdit) + (wsErr ? `<div class="pnote bad">${esc(wsErr)}</div>` : '');
-    if (wsErr) return `<div class="pnote bad">${esc(wsErr)}</div><div class="wskrow"><button data-ws="retry">Try again</button><button data-ws="changekey">Change API key</button></div>`;
+    if (wsErr) return `<div class="pnote bad">${esc(wsErr)}</div><div class="wskrow"><button class="btn" data-ws="retry">Try again</button><button class="btn" data-ws="changekey">Change API key</button></div>`;
     const all = ws.proxies || [];
-    if (!all.length) return '<div class="pnote">Your Webshare account has no proxies to pick from.</div><div class="wskrow"><button data-ws="retry">Refresh list</button><button data-ws="changekey">Change API key</button></div>';
+    if (!all.length) return '<div class="pnote">Your Webshare account has no proxies to pick from.</div><div class="wskrow"><button class="btn" data-ws="retry">Refresh list</button><button class="btn" data-ws="changekey">Change API key</button></div>';
     const countries = [...all.reduce((m, p) => m.set(p.country, (m.get(p.country) || 0) + 1), new Map())].sort((a, b) => ccName(a[0]).localeCompare(ccName(b[0])));
     const list = wsListItems();
     const free = all.filter((p) => p.valid && !usedByOther(p).length).length;
@@ -4277,7 +4290,7 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
         <label class="wsck"><input type="checkbox" id="wshide" ${hideUsed ? 'checked' : ''}> Hide ones in use</label></div>
       <div class="wslist" role="listbox" aria-label="Your Webshare proxies">${wsRowsHtml(list)}</div>
       <div class="pnote" id="wsmore"${list.length > 300 ? '' : ' hidden'}>${list.length > 300 ? `Showing 300 of ${list.length}: narrow it down with the country or search.` : ''}</div>
-      <div class="wskrow"><button data-ws="random" ${free ? '' : 'disabled'} title="Pick a working proxy no other account uses">Pick a free one for me</button><button data-ws="retry" title="Get the list from Webshare again">Refresh list</button><button data-ws="changekey">Change API key</button></div>`;
+      <div class="wskrow"><button class="btn" data-ws="random" ${free ? '' : 'disabled'} title="Pick a working proxy no other account uses">Pick a free one for me</button><button class="btn" data-ws="retry" title="Get the list from Webshare again">Refresh list</button><button class="btn" data-ws="changekey">Change API key</button></div>`;
   }
   function draw() {
     const ae = root.contains(document.activeElement) ? document.activeElement : null;
@@ -4314,14 +4327,14 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
     root.querySelectorAll('[data-ws]').forEach((b) => b.onclick = async () => {
       const a = b.dataset.ws;
       if (a === 'retry') loadWs(true);
-      if (a === 'changekey') { keyEdit = true; draw(); root.querySelector('#wskey')?.focus({ preventScroll: true }); }
-      if (a === 'cancelkey') { keyEdit = false; draw(); root.querySelector('[data-ws="changekey"]')?.focus({ preventScroll: true }); }
-      if (a === 'rmkey') { await desk.setWebshareKey(''); keyEdit = false; ws = { needKey: true }; wsSel = null; draw(); root.querySelector('#wskey')?.focus({ preventScroll: true }); onChange(); }
+      if (a === 'changekey') { keyEdit = true; wsErr = ''; draw(); root.querySelector('#wskey')?.focus({ preventScroll: true }); }
+      if (a === 'cancelkey') { keyEdit = false; wsErr = ''; if (!ws?.proxies?.length) return loadWs(); draw(); root.querySelector('[data-ws="changekey"]')?.focus({ preventScroll: true }); }
+      if (a === 'rmkey') { const r = await answer(desk.setWebshareKey('')); if (r?.error) { wsErr = r.error; draw(); return; } keyEdit = false; wsErr = ''; ws = { needKey: true }; wsSel = null; draw(); root.querySelector('#wskey')?.focus({ preventScroll: true }); onChange(); }
       if (a === 'savekey') {
         const k = root.querySelector('#wskey').value.trim();
         if (!k) { wsErr = 'Paste your API key first.'; draw(); return; }
         b.disabled = true; b.textContent = 'Checking…';
-        const r = await desk.setWebshareKey(k);
+        const r = await answer(desk.setWebshareKey(k));
         if (r?.error) { wsErr = r.error; draw(); return; }
         keyEdit = false; loadWs(false);
       }
@@ -4371,7 +4384,7 @@ async function openProxy(id) {
     const v = ch.get();
     if (!v) { msg.textContent = ch.why(); msg.classList.add('bad'); return; }
     ev.target.disabled = true;
-    const r = v.mode === 'webshare' ? await desk.webshareUse(a.id, v.webshare) : await desk.setProxy(a.id, v.mode === 'other' ? v.value : '');
+    const r = await answer(v.mode === 'webshare' ? desk.webshareUse(a.id, v.webshare) : desk.setProxy(a.id, v.mode === 'other' ? v.value : ''));
     ev.target.disabled = false;
     if (r?.error) { msg.textContent = r.error; msg.classList.add('bad'); return; }
     close();
@@ -4380,6 +4393,8 @@ async function openProxy(id) {
 }
 window.openProxy = openProxy;
 
+// What the app answers, or an error a dialog can show when it doesn't: a button never stays on "Opening…".
+const answer = (p) => Promise.resolve(p).catch((e) => { console.error(e); return { error: 'That didn\'t work. Try again, or restart Earshot.' }; });
 // A strong random password: 20 characters, upper and lower case, digits and symbols, no look-alikes (0/O, 1/l/I).
 function securePassword(len = 20) {
   const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!@#$%^&*-_=+?'];
@@ -4402,7 +4417,7 @@ function detailsForm(root, init = {}, { suggest = false } = {}) {
   const F = [['email', 'Email', 'email', 'you@example.com'], ['username', 'Username', 'text', 'lowercase, numbers, _ and .'], ['displayName', 'Display name', 'text', 'what people see'], ['password', 'Password', 'password', '']];
   root.innerHTML = `<div class="dform">${F.map(([k, l, t, ph]) => `<div class="drow"><label for="df-${k}">${l}</label>
       <span class="dfield"><input class="pxin" id="df-${k}" data-k="${k}" type="${t}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(ph)}" value="${esc(v[k])}">
-      ${k === 'password' ? `<button type="button" data-d="show" aria-pressed="false" aria-label="Show password" title="Show or hide the password">Show</button><button type="button" data-d="gen" title="Suggest a new random 20-character password">New password</button>` : ''}
+      ${k === 'password' ? `<button type="button" data-d="show" aria-label="Show password" title="Show or hide the password">Show</button><button type="button" data-d="gen" title="Suggest a new random 20-character password">New password</button>` : ''}
       <button type="button" data-d="copy" data-k="${k}" aria-label="Copy ${l.toLowerCase()}" title="Copy the ${l.toLowerCase()}, to paste into Discord">Copy</button></span></div>`).join('')}
     <div class="pnote" id="dmsg" role="status">${suggest ? 'A strong password is filled in: choose New password for another. ' : ''}Saved on this computer, encrypted. Discord never gets these from Earshot: copy each one into its form.</div></div>`;
   const inp = (k) => root.querySelector(`input[data-k="${k}"]`), msg = root.querySelector('#dmsg');
@@ -4411,13 +4426,12 @@ function detailsForm(root, init = {}, { suggest = false } = {}) {
     const p = inp('password'), shown = p.type === 'password';
     p.type = shown ? 'text' : 'password';
     e.target.textContent = shown ? 'Hide' : 'Show';
-    e.target.setAttribute('aria-pressed', String(shown));
     e.target.setAttribute('aria-label', shown ? 'Hide password' : 'Show password');
   };
   root.querySelector('[data-d="gen"]').onclick = () => {
     v.password = securePassword(); inp('password').value = v.password; inp('password').type = 'text';
     const sb = root.querySelector('[data-d="show"]');
-    sb.textContent = 'Hide'; sb.setAttribute('aria-pressed', 'true'); sb.setAttribute('aria-label', 'Hide password');
+    sb.textContent = 'Hide'; sb.setAttribute('aria-label', 'Hide password');
     msg.textContent = 'New password suggested. It\'s saved when you continue.';
   };
   root.querySelectorAll('[data-d="copy"]').forEach((b) => b.onclick = async () => {
@@ -4444,7 +4458,7 @@ async function openDetails(id) {
   box.querySelector('[data-a="save"]').onclick = async () => {
     const bad = f.check(), err = box.querySelector('#derr');
     if (bad) { err.textContent = bad; err.classList.add('bad'); return; }
-    const r = await desk.setAccountDetails(id, f.get());
+    const r = await answer(desk.setAccountDetails(id, f.get()));
     if (r?.error) { err.textContent = r.error; err.classList.add('bad'); return; }
     close();
   };
@@ -4479,7 +4493,7 @@ async function openNewAccount(kind = 'signin') {
     const v = ch.get();
     if (!v) { msg.textContent = ch.why(); msg.classList.add('bad'); return; }
     ev.target.disabled = true; ev.target.textContent = 'Opening…';
-    const r = await desk.addAccount(kind, v.mode === 'webshare' ? { webshare: v.webshare } : v.mode === 'other' ? { value: v.value } : null, df.get());
+    const r = await answer(desk.addAccount(kind, v.mode === 'webshare' ? { webshare: v.webshare } : v.mode === 'other' ? { value: v.value } : null, df.get()));
     if (r?.error) { ev.target.disabled = false; ev.target.textContent = create ? 'Open the sign-up page' : 'Open the sign-in page'; msg.textContent = r.error; msg.classList.add('bad'); return; }
     close();
   };
@@ -4504,7 +4518,7 @@ async function openTranscribe() {
   const close = () => { closed = true; clearInterval(waitTimer); if (release() !== false) box.classList.remove('persona'); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
   const favOf = (id) => (flags[id]?.fav ? 1 : 0);
-  const ajNote = as ? (as.autoJoin ? 'Auto-join is on in Settings.' : 'Turn Auto-join on in Settings to use the blue flag.') : '';
+  const ajNote = as ? (as.autoJoin ? 'Auto-join is on in Settings.' : 'Turn Auto-join on in Settings to use the lightning bolts.') : '';
   box.innerHTML = `<h3 id="modal-h">Channels</h3><div class="psub" id="tsub"></div>
     <input type="search" id="tq" placeholder="Search servers and channels…" aria-label="Search servers and channels" style="width:100%;margin-bottom:8px">
     <div class="pbody tr" id="tlist"></div>
@@ -4526,16 +4540,16 @@ async function openTranscribe() {
       channels: g.channels.filter((c) => !ql || (g.name + ' ' + c.name).toLowerCase().includes(ql))
         .slice().sort((a, b) => favOf(b.id) - favOf(a.id) || a.name.localeCompare(b.name)) })).filter((g) => g.channels.length);
     listEl.innerHTML = gs.map((g) => { const gOn = !!flags['guild:' + g.id]?.auto; return `<div class="tg"><span>${esc(g.name)}</span>
-        <button class="flag auto${gOn ? ' on' : ''}" data-c="${esc('guild:' + g.id)}" data-key="auto" aria-pressed="${gOn}" title="${gOn ? `Stop auto-joining every voice channel in ${esc(g.name)}` : `Auto-join any voice channel in ${esc(g.name)} with people in it, including channels made later`}">${BOLT_ICON}${gOn ? 'Stop auto-joining server' : 'Auto-join whole server'}</button></div>${g.channels.map((c) => {
+        <button class="flag auto${gOn ? ' on' : ''}" data-c="${esc('guild:' + g.id)}" data-key="auto" title="${gOn ? `Stop auto-joining every voice channel in ${esc(g.name)}` : `Auto-join any voice channel in ${esc(g.name)} with people in it, including channels made later`}">${BOLT_ICON}${gOn ? 'Stop auto-joining server' : 'Auto-join whole server'}</button></div>${g.channels.map((c) => {
       const b = busy.get(c.id), f = flags[c.id] || {}, lobbyRoom = NOT_A_CALL.test(c.name || ''), via = gOn && !f.auto && !lobbyRoom;
       return `<div class="tc-row">
         <button class="tc" data-g="${esc(g.id)}" data-c="${esc(c.id)}" title="Open this channel for a free account to join">${CH_ICON}<span>${esc(c.name)}</span>${b ? `<em>${esc(b.label)} is ${b.capturing ? 'transcribing' : 'in'} it</em>` : ''}</button>
-        <button class="flag auto${f.auto ? ' on' : ''}${via ? ' via' : ''}" data-c="${esc(c.id)}" data-key="auto" aria-pressed="${!!f.auto}" title="${via ? `Already auto-joined through ${esc(g.name)}. Click to also flag ${esc(c.name)} itself` : gOn && lobbyRoom && !f.auto ? `Skipped by the server-wide setting: joining ${esc(c.name)} makes a new channel or parks you as AFK` : `Auto-join: let a free account join ${esc(c.name)} automatically when it is open and not full`}" aria-label="Auto-join ${esc(c.name)} when open">${BOLT_ICON}</button>
+        <button class="flag auto${f.auto ? ' on' : ''}${via ? ' via' : ''}" data-c="${esc(c.id)}" data-key="auto" aria-pressed="${!!f.auto}" title="${via ? `Already auto-joined through ${esc(g.name)}. Click to also flag ${esc(c.name)} itself` : gOn && lobbyRoom && !f.auto ? `Skipped by the server-wide setting: joining ${esc(c.name)} makes a new channel or parks you as AFK` : `Auto-join: let a free account join ${esc(c.name)} automatically when it is open and not full`}" aria-label="Auto-join ${esc(c.name)} when open${via ? ', already on through the server' : gOn && lobbyRoom && !f.auto ? ', skipped by the server-wide setting' : ''}">${BOLT_ICON}</button>
         <button class="flag fav${f.fav ? ' on' : ''}" data-c="${esc(c.id)}" data-key="fav" aria-pressed="${!!f.fav}" title="Favourite: sort ${esc(c.name)} to the top and try it first" aria-label="Favourite ${esc(c.name)}">${STAR_ICON}</button>
       </div>`;
     }).join('')}`; }).join('') || `<p>${(info.guilds || []).length ? 'No matches.' : 'No servers yet. Each account lists its servers a few seconds after it signs in.'}</p>`;
     listEl.querySelectorAll('.tc').forEach((b) => b.onclick = async () => {
-      const r = await desk.transcribe(b.dataset.g, b.dataset.c);
+      const r = await answer(desk.transcribe(b.dataset.g, b.dataset.c));
       if (r?.error) { box.querySelector('#tmsg').textContent = r.error; return; }
       close();
     });
@@ -4928,7 +4942,7 @@ async function renderStudyPage() {
     }).join('')}</tr>`).join('');
     return `<p class="hint" style="margin-top:0">Each number is how strongly a score moves with something that isn't behaviour, across the ${rows.length} people with a current read (r from −1 to +1; near 0 is what you want). ⚑ marks a strong link (0.5 or more, with at least 8 people). A link isn't proof of bias: people who talk more may really be more outgoing. But a strong link with garbled lines or line length would point at the method, not the person.</p>
       <div class="itable-wrap"><table class="stable ftable"><tr><th>Score</th>${factors.map(([l, , d]) => `<th title="${esc(d)}">${esc(l)}</th>`).join('')}</tr>${body}</table></div>
-      <p class="hint">– means it can't be worked out yet: hover it to see why.${flagged ? ` ${flagged} strong link${flagged === 1 ? '' : 's'} right now. With few people these numbers move a lot; check again as more reads come in.` : ''}</p>`;
+      <p class="hint">– means it can't be worked out yet: fewer than 3 people have both numbers, or everyone has the same one.${flagged ? ` ${flagged} strong link${flagged === 1 ? '' : 's'} right now. With few people these numbers move a lot; check again as more reads come in.` : ''}</p>`;
   }
   function testTable() {
     const both = people.map((q) => ({ q, r: [...q.reads].reverse().find((x) => x.method === S.method), t: S.tests[q.id] })).filter((z) => z.r && z.t);
@@ -4968,14 +4982,14 @@ async function renderStudyPage() {
     <h2 class="sh2">Agreement per code</h2>${codeTable()}
     <p class="hint"><button class="linkbtn" data-a="how">How reads work</button>: the steps, the full codebook and the rules.</p>`;
 
-  const noReadsBox = '<div class="empty-box">Couldn\'t load personality reads. Check that Earshot\'s server is running.<br><button id="study-retry" style="margin-top:10px">Try again</button></div>';
+  const noReadsBox = '<div class="empty-box">Couldn\'t load personality reads. Check that Earshot\'s server is running.<br><button class="btn" id="study-retry" style="margin-top:10px">Try again</button></div>';
   function paint(keep = null) {
     const tabs = [['overview', 'Overview', 'What stands out and when people talk'], ['words', 'Word patterns', 'Words, phrases and what\'s new'],
       ['talk', 'How people talk', 'Each person\'s style and who replies to whom'],
       ...(reads ? [['group', 'Compare people', 'Everyone on one personality trait'], ['check', 'Check the reads', 'Fairness, tests and coder agreement']] : [])];
     if (!tabs.some(([k]) => k === studyTab)) studyTab = 'overview';
     const insTab = ['overview', 'words', 'talk'].includes(studyTab);
-    const insHtml = (I) => !I ? '<div class="empty-box">The server isn\'t running.<br><button id="study-retry" style="margin-top:10px">Try again</button></div>' : studyTab === 'words' ? insWords(I) : studyTab === 'talk' ? insTalk(I) : insOverview(I);
+    const insHtml = (I) => !I ? '<div class="empty-box">The server isn\'t running.<br><button class="btn" id="study-retry" style="margin-top:10px">Try again</button></div>' : studyTab === 'words' ? insWords(I) : studyTab === 'talk' ? insTalk(I) : insOverview(I);
     const ready = insTab && insCache && insCache.key === insOpts.srv + '|' + insOpts.period && Date.now() - insCache.at < 60000 ? insCache.I : null;
     const body = insTab ? `<div class="ins-body">${ready ? insHtml(ready) : '<div class="pwait"><span class="s"></span>Going through every line…</div>'}</div>` : !S ? noReadsBox : studyTab === 'check' ? checkTab() : groupTab();
     const cur = tabs.find(([k]) => k === studyTab);
@@ -5031,7 +5045,7 @@ function personaHtml(text) {
 }
 // The personality read as a little report: meters for the signals and the Big
 // Five, rather than numbers in text.
-const SIG_COLOR = { 0: 'var(--text-muted)', 1: '#e3b341', 2: '#e0813c', 3: '#e5565b' };   // stronger flag = warmer
+const SIG_COLOR = { 0: 'var(--text-muted)', 1: 'var(--sig-1)', 2: 'var(--sig-2)', 3: 'var(--sig-3)' };   // stronger flag = warmer
 function meter(score, max, fill) {
   const pct = Math.max(0, Math.min(1, score / max)) * 100;
   const avg = max === 5 ? '<i class="mid"></i>' : '';   // Big Five: a mark at the average (3)
@@ -5051,7 +5065,7 @@ function personaGraphic(d) {
   if (d.traits?.length) h += `<div class="ptraits">${d.traits.map((t) => `<span>${escc(t)}</span>`).join('')}</div>`;
   if (d.signals?.length) {
     h += `<div class="phead">Signals <small>0 none · 3 strong</small></div><div class="ptiles">`;
-    for (const s of d.signals) h += tile(s.label, s.score, 3, s.good ? '#3fb27f' : SIG_COLOR[s.score] || 'var(--accent)', s.score == null ? s.label + ': not rated' : s.label);
+    for (const s of d.signals) h += tile(s.label, s.score, 3, s.good ? 'var(--sig-good)' : SIG_COLOR[s.score] || 'var(--accent)', s.score == null ? s.label + ': not rated' : s.label);
     h += `</div>`;
   }
   if (d.big5?.length) {
@@ -5206,7 +5220,7 @@ let persRestOpen = false;
 function persRest(top) {
   const shown = new Set(top.map((p) => p.k)), rest = stats().per.filter((p) => !shown.has(p.k));
   if (!rest.length) return '';
-  const tog = `<button class="tog" title="${persRestOpen ? 'Fold the list' : 'Everyone else in this call: click a name for a read'}">${persRestOpen ? 'less' : '+' + rest.length + ' more'}</button>`;
+  const tog = `<button class="tog" aria-expanded="${persRestOpen}" title="${persRestOpen ? 'Fold the list' : 'Everyone else in this call: click a name for a read'}">${persRestOpen ? 'less' : '+' + rest.length + ' more'}</button>`;
   // opened, "less" comes first so it can be reached without scrolling to the end
   return `<div class="pers-rest">${persRestOpen ? tog + rest.map((p) => `<button data-k="${esc(p.k)}" title="Personality read of ${esc(nameFor(p.k))}"><span class="swatch" style="background:${colorFor(p.k)}"></span>${esc(nameFor(p.k))}</button>`).join('') : tog}</div>`;
 }
@@ -5494,8 +5508,15 @@ function goToLine(scrollToT) {
     el.scrollIntoView({ block: 'center', behavior: 'instant' });   // (a redraw part-way through a smooth scroll would strand it)
     el.classList.remove('new'); void el.offsetWidth; el.classList.add('new');
   }
+  const at = document.activeElement;      // (from a list still on screen, a search say, you go on to its next one)
+  if (el && byKey && (at === document.body || at === $('#feed') || !at.getClientRects().length)) focusLine(el);
   return !!el;
 }
+// Gone to a line with the keyboard: its speaker's name gets the focus (the transcript, for a speaker without a page).
+const focusLine = (el) => (el.querySelector('.who.link') || $('#feed')).focus({ preventScroll: true });
+// Was the last press of a button by keyboard?
+let byKey = false;
+addEventListener('click', (e) => { if (e.isTrusted) byKey = e.detail === 0; }, true);
 // A call, or the call a part is in, by its id: the day and the start of its first line. The server's id changes when an
 // earlier line comes in late or that line is rewritten, and the one here is from when the list was read. So without an
 // exact match it is the call of that day going on at that time that started nearest to it (as the server finds them).
@@ -5636,12 +5657,14 @@ const toggleSide = () => {
   } else {
     sh.classList.toggle('collapsed');
     syncSideLabel();
+    if (sh.classList.contains('collapsed') && $('#side').contains(document.activeElement)) $('#toggle-side').focus({ preventScroll: true });
   }
   setTimeout(() => { const s = stats(); renderActivity(s); renderTimeline(s); }, 50);
 };
 // show the calls list (where the search box and results live) and put the cursor in it
 function openSearchAll(text) {
   if (SHARE) return;
+  closePop(); closeCtx();
   if (curView !== 'calls') showView('calls');
   // a click outside the calls list closes a floating side-open on bubble, so open on the next frame
   requestAnimationFrame(() => {
@@ -5674,11 +5697,12 @@ syncSideLabel();
 document.addEventListener('click', (e) => {
   const sh = $('#shell'); if (!sh.classList.contains('side-open')) return;
   const path = e.composedPath();
+  if (path.some((n) => n.id === 'ctx' || n.id === 'modal')) return;      // a row's menu, and what it asks, belong to the list
   const inSide = path.some((n) => n.classList?.contains('side')), onCall = path.some((n) => n.classList?.contains('call') || n.classList?.contains('hit') || n.dataset?.vcall);
   if (!inSide || onCall) {
     const had = $('#side').contains(document.activeElement);
     sh.classList.remove('side-open'); syncSideLabel();
-    if (!inSide && had) $('#toggle-side').focus({ preventScroll: true });
+    if (had) $(onCall ? '#feed' : '#toggle-side').focus({ preventScroll: true });      // on to the call that was picked
   }
 });
 document.addEventListener('keydown', (e) => {
@@ -5698,7 +5722,6 @@ function setCompact(on, persist = true) {
   $('#shell').classList.remove('side-open'); syncSideLabel();
   if (typeof syncCompactBox === 'function') syncCompactBox();
   $('#compact-l').textContent = compact ? 'Full view' : 'Compact';
-  $('#toggle-compact').setAttribute('aria-pressed', String(compact));
   $('#toggle-compact').title = compact ? 'Back to the full dashboard (⌘⇧K / Ctrl+Shift+K)' : 'Fit every panel and the live transcript on one screen (⌘⇧K / Ctrl+Shift+K)';
   if (persist && !SHARE) try { localStorage.setItem('ct-compact', compact ? '1' : '0'); } catch {}
   requestAnimationFrame(() => { const s = stats(); renderActivity(s); renderTimeline(s); });
@@ -5706,9 +5729,9 @@ function setCompact(on, persist = true) {
   fitChips();   // fold or unfold "Live" now, even with no state coming in (server stopped)
   if (panelShown('persona')) setTimeout(() => { renderPers(); refreshPers(); }, 800);
 }
-$('#toggle-compact').onclick = () => setCompact(!compact);
+$('#toggle-compact').onclick = () => { if (!editingShare) setCompact(!compact); };      // (the shared view is arranged as it is shown: compact)
 const syncCompactBox = () => { const cb = document.querySelector('#view-settings [data-set="ui:compact"]'); if (cb) cb.checked = compact; };
-addEventListener('keydown', (e) => { if (!SHARE && (e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!dialogOpen()) setCompact(!compact); } });
+addEventListener('keydown', (e) => { if (!SHARE && (e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!dialogOpen() && !editingShare) setCompact(!compact); } });
 if (!SHARE) { attachZoom('act'); attachZoom('tl'); }
 setCompact(SHARE || compact, false);
 if (!SHARE) loadPlugins();
@@ -5739,8 +5762,10 @@ function connect() {
     await loadCalls();
     { const open = new Set(currentCall() ? daysOf(currentCall()) : []); for (const d of [...dayCache.keys()]) if (!open.has(d)) dayCache.delete(d); }
     showCall(true); loadUpdate(); loadModels();
+    if (!serverSettings) loadServerSettings();
+    if (hqFailed && $('#hq').value.trim().length >= 2) searchAll();
     if (curView === 'settings' && document.querySelector('#set-retry')) renderSettingsPage();
-    if (curView === 'people' && document.querySelector('#ppl-retry')) renderPeoplePage();
+    if (curView === 'people' && document.querySelector('#ppl-retry, #pd-retry')) renderPeoplePage();
     if (curView === 'study' && (document.querySelector('#view-study #study-retry') || /server isn't running/i.test(document.querySelector('#view-study')?.textContent || ''))) { insCache = null; studyCache = null; renderStudyPage(); }
   };
   ws.onmessage = (e) => {
@@ -5850,6 +5875,9 @@ function showView(v, arg, how = 'replace') {
   const was = curView;
   if (v === was && v !== 'people' && v !== 'study') return;            // already here: keep what's on the page (and anything typed)
   if (viewRaf) { cancelAnimationFrame(viewRaf); viewRaf = 0; }
+  const floated = ['#pop', '#ctx'].some((q) => $(q).contains(document.activeElement));
+  closePop(); closeCtx();              // what floats over a page goes with it
+  if (floated && v !== was) document.querySelector(`#rail [data-view="${v}"]`)?.focus({ preventScroll: true });
   if (v !== 'calls' && editing) setEditing(false);
   if (was === 'settings' && vocabDirty) { vocabDirty = false; $('#view-settings textarea[data-set="vocabulary"]')?.dispatchEvent(new Event('change')); }
   if (was === 'calls') { keptScroll.feed = $('#feed').scrollTop; keptScroll.calls = $('#calls').scrollTop; keptScroll.page = document.body.scrollTop; }
