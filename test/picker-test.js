@@ -54,6 +54,32 @@ const NONE = { app: [], screens: [], windows: [], note: 'No windows to share.' }
   r = await open((p, src) => src('dashboard').dblclick()); ok('a double click shares it', is(r, ['app:dash'], 'Earshot dashboard'), r);
   r = await open(key('Enter'), NONE); ok('nothing to share: Enter does nothing and Share is off', is(r, [], '') && r.off, r);
 
+  // empty list without a note shows fallback copy; lang="en" and truncated-name title are set
+  {
+    const p = await browser.newPage();
+    await p.addInitScript((s) => { window.picker = { sources: async () => s, choose() {} }; }, SOURCES);
+    await p.goto(PAGE); await p.waitForFunction(() => !document.querySelector('#list').textContent.includes('Loading'));
+    const meta = await p.evaluate(() => ({ lang: document.documentElement.lang, titles: [...document.querySelectorAll('.src .nm')].map((x) => x.title) }));
+    ok('picker sets lang="en" and full name title on each source', meta.lang === 'en' && meta.titles.includes('Earshot (compact view)') && meta.titles.includes('Notes'), meta);
+    await p.close();
+  }
+  {
+    const p = await browser.newPage();
+    await p.addInitScript(() => { window.picker = { sources: async () => ({ app: [], screens: [], windows: [], note: '' }), choose() {} }; });
+    await p.goto(PAGE); await p.waitForFunction(() => !document.querySelector('#list').textContent.includes('Loading'));
+    const res = await p.evaluate(() => ({ text: document.querySelector('#list').textContent, off: document.querySelector('#go').disabled }));
+    ok('empty sources with no note shows fallback copy and keeps Share disabled', /Nothing available to share/.test(res.text) && res.off, res);
+    await p.close();
+  }
+  {
+    const p = await browser.newPage();
+    await p.addInitScript(() => { window.picker = { sources: async () => { throw new Error('boom'); }, choose() {} }; });
+    await p.goto(PAGE); await p.waitForFunction(() => !document.querySelector('#list').textContent.includes('Loading'));
+    const res = await p.evaluate(() => ({ text: document.querySelector('#list').textContent, off: document.querySelector('#go').disabled }));
+    ok('sources failure clears Loading, shows error message, and keeps Share disabled', /Couldn't list screens/.test(res.text) && res.off, res);
+    await p.close();
+  }
+
   await browser.close();
   console.log(failed ? `\n${failed} FAILED` : '\nPASS'); process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

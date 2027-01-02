@@ -1752,7 +1752,12 @@ function buildMenu() {
   t.push({ label: 'Discord', submenu: [
     { label: 'Show Discord', accelerator: 'CmdOrCtrl+D', click: () => showDiscord() },
     ...accounts.filter((a) => a.role === 'listener').map((a) => ({ label: `Show ${nameOf(a)} (listener)`, click: () => showDiscord(a.id) })),
-    { label: 'Show Dashboard', accelerator: 'CmdOrCtrl+1', click: openAgain },
+    { label: 'Show Dashboard', accelerator: 'CmdOrCtrl+1', click: () => {
+      openAgain();
+      if (!quitting && dash && !dash.isDestroyed()) {
+        dash.webContents.executeJavaScript("if (!window.dialogOpen?.()) window.showView?.('calls', undefined, 'push')").catch(() => {});
+      }
+    } },
     { type: 'separator' },
     { label: 'Transcribe a Channel…', accelerator: 'CmdOrCtrl+Shift+T', click: inDash('window.openTranscribe?.()') },
     { label: 'Add Account…', click: () => askNewAccount('signin') },

@@ -9,7 +9,7 @@ function card(src) {
   const th = document.createElement('div'); th.className = 'th';
   if (src.thumb) { const img = document.createElement('img'); img.src = src.thumb; img.alt = ''; th.appendChild(img); }
   else th.textContent = src.placeholder || '';
-  const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = src.name;
+  const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = src.name; nm.title = src.name;
   if (src.note) { const sm = document.createElement('small'); sm.textContent = src.note; nm.appendChild(sm); }
   b.append(th, nm);
   b.onclick = () => { document.querySelectorAll('.src').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); }); chosen = src.id; go.disabled = false; };
@@ -27,11 +27,17 @@ function section(title, items) {
 
 window.picker.sources().then((s) => {
   list.textContent = '';
-  section('Earshot', s.app);
-  section('Screens', s.screens);
-  section('Windows', s.windows);
-  if (s.note) { const n = document.createElement('div'); n.className = 'sub'; n.style.marginTop = '12px'; n.textContent = s.note; list.appendChild(n); }
+  section('Earshot', s?.app || []);
+  section('Screens', s?.screens || []);
+  section('Windows', s?.windows || []);
+  if (s?.note) { const n = document.createElement('div'); n.className = 'sub'; n.style.marginTop = '12px'; n.textContent = s.note; list.appendChild(n); }
+  else if (!list.querySelector('.src')) { const n = document.createElement('div'); n.className = 'sub'; n.style.marginTop = '12px'; n.textContent = 'Nothing available to share right now.'; list.appendChild(n); }
   list.querySelector('.src')?.click();
+}).catch(() => {
+  list.textContent = '';
+  const n = document.createElement('div'); n.className = 'sub'; n.style.marginTop = '12px';
+  n.textContent = "Couldn't list screens and windows. Close this and try again.";
+  list.appendChild(n);
 });
 go.onclick = () => chosen && window.picker.choose(chosen);
 document.getElementById('cancel').onclick = () => window.picker.choose(null);
