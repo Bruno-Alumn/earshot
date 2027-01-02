@@ -3264,7 +3264,7 @@ let ctxOpener = null;
 function sameRow(el) {
   if (!el || el.isConnected) return el;
   const row = el.closest?.('[data-kind][data-key]'); if (!row) return null;
-  const again = document.querySelector(`#calls [data-kind="${CSS.escape(row.dataset.kind)}"][data-key="${CSS.escape(row.dataset.key)}"]`);
+  const again = document.querySelector(`#calls [data-kind="${CSS.escape(row.dataset.kind)}"][data-key="${CSS.escape(row.dataset.key)}"]${row.dataset.g ? `[data-g="${CSS.escape(row.dataset.g)}"]` : ''}`);      // (a server can have a row under Archived too)
   return again && el.classList.contains('more') ? again.querySelector('.more') || again : again;
 }
 function closeCtx() {
@@ -3290,6 +3290,23 @@ $('#calls').addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopPropagation();
   openMore(m);
 });
+// A row stands for the calls listed under it. A server (or a channel, from when single calls could be archived) can have one
+// row under Archived and one above it: each is only about its own calls.
+const listedUnder = (kind, key, arch) => kind === 'call' ? calls.filter((c) => c.id === key)
+  : channels.filter((x) => (kind === 'channel' ? x.id === key : x.srvKey === key && !!x.archived === arch)).flatMap((x) => x.calls);
+// What to ask the server to delete for these calls and no others. A server or channel that is in it whole goes by its own
+// key (the other computer then deletes all it has of it as well); where some of its calls are listed elsewhere, call by call.
+function deletesFor(kind, cs) {
+  const mine = new Set(cs), rest = calls.filter((c) => !mine.has(c)), out = new Map();
+  const of = { server: (c) => c.merged ? partsOf(c).map(srvKey) : [c.srvKey || srvKey(c)], channel: (c) => c.merged ? partsOf(c).map(chKey) : [c.chKey || chKey(c)] };      // (a merged call's parts can be in several)
+  const others = { server: new Set(rest.flatMap(of.server)), channel: new Set(rest.flatMap(of.channel)) };
+  const by = kind === 'server' ? ['server', 'channel'] : kind === 'channel' ? ['channel'] : [];
+  for (const c of cs) {
+    const k = by.find((x) => of[x](c).every((v) => !others[x].has(v)));
+    for (const v of k ? of[k](c) : [c.id]) out.set((k || 'call') + ':' + v, [k || 'call', v]);
+  }
+  return [...out.values()];
+}
 $('#calls').addEventListener('contextmenu', (e) => {
   const el = e.target.closest('[data-kind]');
   if (!el) return;
@@ -3303,18 +3320,23 @@ $('#calls').addEventListener('contextmenu', (e) => {
   // (a refused or failed request throws, so nothing says "archived" or "deleted" when it wasn't)
   const must = (path) => api(path).then((r) => { if (!r || r.error) throw new Error(r?.error || 'no answer'); return r; });
   const each = (f) => Promise.all(keys.map((k2) => must(f(encodeURIComponent(k2)))));
+  const inArch = !!el.closest('.archived-tree'), listed = () => listedUnder(kind, key, inArch), under = new Set(listed());
+  const sk = chObj ? chObj.srvKey : key, chs = new Set(keys);
+  const apart = kind !== 'call' && calls.some((c) => !under.has(c) && (kind === 'server' ? (c.srvKey || srvKey(c)) === key : chs.has(c.chKey || chKey(c))));      // (some of it is in the other part of the list)
+  const unit = kind === 'server' ? 'channel' : 'call', units = (kind === 'server' ? new Set([...under].map(channelOf)).size : under.size) === 1 ? unit : unit + 's';
+  const some = inArch && apart ? 'archived ' + units : '', it = some ? 'the ' + some : 'this ' + what;
   // the first item gets focus, so it is the harmless one; Archive and Delete sit apart at the end
-  const items = [['export', `Save ${what} as file…`]];
+  const items = [['export', `Save ${some || what} as file…`]];
   if (kind === 'call') {
     items.push(['merge', mergeSel.size && !mergeSel.has(key) ? 'Add to the calls to merge' : 'Merge with other calls…']);
     const parts = +(el.dataset.parts || 1);
     if (parts > 1) items.push(['unmerge', `Split back into ${parts} calls`]);
   }
   items.push(['sep']);
-  if (arch) items.push(['unarchive', arch.startsWith(kind + ':') ? `Unarchive ${what}` : 'Unarchive (restores the whole archived group)']);
+  if (arch) items.push(['unarchive', kind !== 'server' && calls.some((c) => c.archived === 'server:' + sk) ? 'Unarchive the whole server' : `Unarchive ${some ? units : what}`]);
   else items.push(['archive', `Archive ${what}`]);
   items.push(['sep']);
-  items.push(['delete', `Delete ${what}…`, 'danger']);
+  items.push(['delete', `Delete ${some || what}…`, 'danger']);
   const m = $('#ctx');
   m.setAttribute('aria-label', `${what[0].toUpperCase() + what.slice(1)} options`);
   m.innerHTML = `<div class="ttl">${esc(label)}</div>` + items.map(([a, t, cls]) => a === 'sep' ? '<div class="sep" role="separator"></div>' : `<button role="menuitem" data-a="${a}" class="${cls || ''}">${esc(t)}</button>`).join('');
@@ -3343,7 +3365,7 @@ $('#calls').addEventListener('contextmenu', (e) => {
     catch (e) {
       console.error(e);
       const verb = { archive: 'archive', unarchive: 'unarchive', unmerge: 'split', delete: 'delete' }[a];
-      toast(verb ? `Could not ${verb} this ${what}. Is Earshot still running?` : 'That didn\'t work. Try again.');
+      toast(verb ? `Could not ${verb} ${it}. Is Earshot still running?` : 'That didn\'t work. Try again.');
       const open = new Set(currentCall() ? daysOf(currentCall()) : []);
       for (const d of [...dayCache.keys()]) if (!open.has(d)) dayCache.delete(d);      // (part of it may have gone through; what is on screen stays until it is read again)
       await reloadNow(); land();
@@ -3354,8 +3376,7 @@ $('#calls').addEventListener('contextmenu', (e) => {
     if (a === 'merge') { mergeSel.add(key); renderMergeBar(); renderCalls(); if (mergeSel.size < 2) toast('Now click the other calls to merge with it, then press Merge.'); return; }
     if (a === 'unmerge') { await must('/api/unmerge?id=' + encodeURIComponent(key)); dayCache.clear(); }
     if (a === 'export') {
-      const group = chObj ? chObj.calls : calls.filter((c) => kind === 'call' ? c.id === key : (c.srvKey || srvKey(c)) === key);
-      return chooseFormat({ label, calls: group });
+      return chooseFormat({ label, calls: listed() });
     }
     if (a === 'archive') {
       await each((k2) => `/api/archive?kind=${kind}&key=${k2}&on=1`);
@@ -3365,19 +3386,23 @@ $('#calls').addEventListener('contextmenu', (e) => {
       }, { focus: keyed, after: () => land() });
     }
     if (a === 'unarchive') {
-      for (const ak of new Set(chObj ? chObj.calls.map((c) => c.archived).filter(Boolean) : [arch])) {
-        const [k2, ...rest] = ak.split(':'); await must(`/api/archive?kind=${k2}&key=${encodeURIComponent(rest.join(':'))}&on=0`);
+      // (one can have been archived by itself and again with its server: until nothing under this row is)
+      for (let n = 0, by; n < 3 && (by = new Set(listed().map((c) => c.archived).filter(Boolean))).size; n++) {
+        for (const ak of by) { const [k2, ...rest] = ak.split(':'); await must(`/api/archive?kind=${k2}&key=${encodeURIComponent(rest.join(':'))}&on=0`); }
+        if (!await loadCalls()) break;
       }
     }
     if (a === 'delete') {
-      const n = (await each((k2) => `/api/delete?kind=${kind}&key=${k2}&dry=1`)).reduce((t, x) => ({ calls: t.calls + (x.calls || 0), lines: t.lines + (x.lines || 0) }), { calls: 0, lines: 0 });
-      const ok = await confirmBox(`Delete ${what} “${label}”?`,
-        `This removes ${n.calls} ${n.calls === 1 ? 'call' : 'calls'} (${n.lines.toLocaleString()} lines) from your transcripts and stats.`,
+      const gone = deletesFor(kind, listed()), n = { calls: 0, lines: 0 };
+      for (const [k, v] of gone) { const r = await must(`/api/delete?kind=${k}&key=${encodeURIComponent(v)}&dry=1`); n.calls += r.calls || 0; n.lines += r.lines || 0; }
+      const stays = !apart ? '' : inArch ? ` Its ${unit}s that aren't archived stay.` : ' What you archived from it stays.';
+      const ok = await confirmBox(some ? `Delete the ${some} ${kind === 'server' ? 'of' : 'in'} “${label}”?` : `Delete ${what} “${label}”?`,
+        `This removes ${n.calls} ${n.calls === 1 ? 'call' : 'calls'} (${n.lines.toLocaleString()} ${n.lines === 1 ? 'line' : 'lines'}) from your transcripts and stats.${stays}`,
         syncView?.peers?.length
           ? `They are deleted on ${syncView.peers.map((p) => p.name).join(' and ')} too, at the next sync. Each computer keeps removed lines in its transcripts/.trash folder.`
           : 'Removed lines go to the transcripts/.trash folder, so you can still get them back by hand.', 'Delete');
       if (!ok) return;
-      await each((k2) => `/api/delete?kind=${kind}&key=${k2}`);
+      for (const [k, v] of gone) await must(`/api/delete?kind=${k}&key=${encodeURIComponent(v)}`);
       dayCache.clear();
     }
     await reloadNow();

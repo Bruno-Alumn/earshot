@@ -424,6 +424,42 @@ const tests = [
     ok('also when only the day can\'t be read just then', await h.until(() => /and one more/.test(document.querySelector('#feed').textContent)));
     ok('a sync that came just before still shows when the list can\'t be read just then', await h.until(() => /from the other computer/.test(document.querySelector('#feed').textContent)));
   }),
+  () => page('a row under Archived', { recs: [] }, async (h) => {
+    const R = (n) => ({ ch: '90000000000000010' + n, chName: 'Room ' + n, guild: 'g1', guildName: 'Server 1' }), K = (n) => 'channel:g:g1|' + R(n).ch, day = 86400000;
+    const all = [L('r1', noon - 9e6, 'one', R(1)), L('r1b', noon - 9e6 - day, 'one, the day before', R(1)), L('r2', noon - 60000, 'two', R(2)), L('r3', noon - 5e6, 'three', R(3)), L('o1', noon - 7e6, 'elsewhere', { ...R(4), guild: 'g2', guildName: 'Server 2' })];
+    const keys = new Set(), asked = [], J = (r, o) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(o) });
+    // as server.py marks, archives and deletes them
+    const view = () => { h.st.calls = callsOf(h.st.recs).map((c) => { const srvKey = 'g:' + c.guild, chKey = srvKey + '|' + c.ch; return { ...c, srvKey, chKey, archived: ['call:' + c.id, 'channel:' + chKey, 'server:' + srvKey].find((k) => keys.has(k)) || null }; }); };
+    await h.p.route('**/api/archive?*', (r) => { const u = new URL(r.request().url()).searchParams, k = u.get('kind') + ':' + u.get('key'); u.get('on') === '1' ? keys.add(k) : keys.delete(k); view(); return J(r, { ok: true }); });
+    await h.p.route('**/api/delete?*', (r) => {
+      const u = new URL(r.request().url()).searchParams, k = u.get('key'), f = { call: 'id', channel: 'chKey', server: 'srvKey' }[u.get('kind')], hit = h.st.calls.filter((c) => c[f] === k), n = { calls: hit.length, lines: hit.reduce((t, c) => t + c.total, 0) };
+      if (u.get('dry') !== '1') { asked.push(u.get('kind') + ':' + k); h.st.recs = h.st.recs.filter((x) => !hit.some((c) => c.id === dayOf(x.t) + x.ch)); view(); }
+      return J(r, n);
+    });
+    const set = async (...k) => { h.st.recs = [...all]; keys.clear(); k.forEach((x) => keys.add(x)); asked.length = 0; view(); await h.p.evaluate(() => { archOpen = true; closedGroups.clear(); return reloadNow(); }); };
+    const menu = async (sel) => { await h.p.click(sel, { button: 'right' }); return h.p.evaluate(() => [...document.querySelectorAll('#ctx button')].map((b) => b.textContent)); };
+    const pick = async (a) => { await h.p.click(`#ctx [data-a="${a}"]`); await h.w(200); }, said = () => h.p.evaluate(() => document.querySelector('#modal .modal').innerText.replace(/\s+/g, ' '));
+    const left = () => h.st.recs.map((r) => r.id).sort().join(), del = async () => { await pick('delete'); const q = await said(); await h.p.click('#modal .danger'); await h.w(300); return q; };
+    const arch = () => h.p.evaluate(() => channels.filter((c) => c.archived).map((c) => c.chName).sort().join()), SRV = '.archived-tree .srv', TOP = '#calls > .srv[data-key="g:g1"]';
+    await set(K(1)); let m = await menu(SRV), q;
+    ok('the menu says it is about the archived channel', same(m, ['Save archived channel as file…', 'Unarchive channel', 'Delete archived channel…']), m);
+    await h.p.evaluate(() => renderCalls()); await h.p.keyboard.press('Escape'); ok('and the focus goes back to that row, not to the server\'s other one', await h.p.evaluate(() => !!document.activeElement.closest('.archived-tree')), await h.p.evaluate(() => document.activeElement.className));
+    await menu(SRV); await pick('export'); q = await said(); ok('saving has only what is under it', /2 calls · 2 lines/.test(q), q); await h.p.keyboard.press('Escape');
+    await menu(SRV); q = await del();
+    ok('deleting takes only what is under it', left() === 'o1,r2,r3' && same(asked, [K(1)]), [left(), asked]);
+    ok('and the question says so', /archived channel of “Server 1”.*2 calls \(2 lines\).*aren't archived stay/.test(q), q);
+    await set(K(1)); m = await menu(TOP); q = await del();
+    ok('above the archive: what was archived stays', left() === 'o1,r1,r1b' && /2 calls \(2 lines\).*What you archived from it stays/.test(q), [left(), q]);
+    await set('server:g:g1'); m = await menu(SRV); q = await del();
+    ok('a server archived whole goes whole', left() === 'o1' && same(asked, ['server:g:g1']) && m.includes('Delete server…') && !/stay/.test(q), [left(), asked, m, q]);
+    await set(K(1), K(2), K(3)); m = await menu(SRV); await pick('unarchive'); ok('unarchiving the server brings all its channels back', await arch() === '' && !keys.size && m.includes('Unarchive server'), [await arch(), m]);
+    await set(K(2), 'server:g:g1'); await menu(SRV); await pick('unarchive'); ok('also one that was archived before its server', await arch() === '' && !keys.size, [await arch(), [...keys]]);
+    await set(K(2), 'server:g:g1'); m = await menu('.archived-tree .call[data-label^="Room 2"]'); await pick('unarchive'); ok('or from that channel, which says the server comes back', await arch() === '' && m.includes('Unarchive the whole server'), [await arch(), m]);
+    // (older versions could archive a single call)
+    const one = 'call:' + dayOf(noon) + R(1).ch; await set(one); m = await menu('.archived-tree .call'); q = await del();
+    ok('one archived call of a channel goes alone', left() === 'o1,r1b,r2,r3' && m.includes('Delete archived call…') && /archived call in “Room 1/.test(q), [left(), m, q]);
+    await set(one); await menu('#calls > .call[data-label^="Room 1"]'); await del(); ok('and stays when the rest of its channel goes', left() === 'o1,r1,r2,r3', left());
+  }),
   () => page('selected words while the transcript redraws', { recs: base() }, async (h) => {
     await h.shows(2);
     const pick = (a, i, b, j) => h.p.evaluate(([a, i, b, j]) => { const t = [...document.querySelectorAll('#feed .line .text')].map((x) => x.firstChild); getSelection().setBaseAndExtent(t[a], i, t[b], j); return getSelection().toString(); }, [a, i, b, j]);
