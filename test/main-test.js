@@ -392,6 +392,10 @@ function refusedLogin() {
   const fail = (code) => { wc.emit('did-navigate', {}, 'https://discord.com/', code); wc.emit('did-fail-load', {}, -111, 'refused', 'https://discord.com/', true); };
   fail(407); fail(407); fail(407); wc.emit('did-navigate', {}, 'https://discord.com/', 200); wc.emit('did-fail-load', {}, -106, 'offline', 'https://discord.com/', true);
   ok('and the waits grow until a page loads', waits.join() === '5000,10000,20000,5000', waits);
+  waits.length = 0;
+  wc.emit('did-navigate', {}, 'https://discord.com/channels/@me', 502);
+  wc.emit('did-navigate', {}, 'https://discord.com/channels/@me', 429);
+  ok('HTTP 5xx and 429 committed via did-navigate schedule backoff reloads', waits.join() === '10000,20000', waits);
 }
 async function nobodyKnowsTheServer() {
   const x = world(), now = Date.now(); x.a.directory = []; x.r.lastIn = { channelId: CH, guildId: null, at: now - 1000 }; x.r.statusAt = now;
@@ -841,6 +845,12 @@ async function socksLogin() {
   noRelay = true; a.proxy = 'socks5://bob:pw@s.example:1080'; let r = await c.apply(a);
   ok('no relay: offline, not on your own address', !r.ok && set.at(-1) === 'http://127.0.0.1:9', [r, set.at(-1)]);
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
+  // proxyDetailsFor must already know the activating relay during await ses.setProxy(...)
+  refuse = false; let midAuth = null;
+  const origSet = ses.setProxy;
+  ses.setProxy = async (x) => { midAuth = c.login(b, { isProxy: true, host: '127.0.0.1', port: 5004 })?.password; return origSet(x); };
+  b.proxy = 'socks5://eve:pw@s.example:1080'; await c.apply(b);
+  ok('activating SOCKS5 relay answers proxyDetailsFor while setProxy is still awaiting', midAuth === 'pw4', midAuth);
 }
 async function accountSafety() {
   let cleared = 0, savedOk = false;
@@ -853,6 +863,11 @@ async function accountSafety() {
   vm.createContext(c); vm.runInContext(cut('async function removeAccount', 'function reloadAccount') + '\nthis.rm = removeAccount; this.role = setRole;', c);
   c.role('m', 'listener');
   ok('setRole refuses to demote the sole main account', c.accounts[0].role === 'main', c.accounts[0]);
+  c.accounts[0].muted = false;
+  c.role('l', 'main');
+  ok('promoting a listener to main mutes the demoted old main account', c.accounts[0].role === 'listener' && c.accounts[0].muted === true && c.accounts[1].role === 'main', c.accounts);
+  c.role('m', 'main');
+  c.accounts[0].role = 'main'; c.accounts[1].role = 'listener';
   const r = await c.rm('l');
   ok('removeAccount aborts without clearing storage when saveAccounts fails', !!r.error && c.accounts.length === 2 && cleared === 0, [r, c.accounts.length, cleared]);
   savedOk = true;
@@ -920,8 +935,21 @@ function preloadSafety() {
   } catch { threw = true; }
   ok('discord-preload ignores opaque origin without throwing DOMException', !threw && posted.length === 0, [threw, posted.length]);
 }
+async function autoJoinSafety22() {
+  // Redirect off target channel sets cooldown so auto-join doesn't tight-loop reloads
+  const x = world(); x.wc.getURL = () => 'https://discord.com/channels/@me';
+  x.c.tick(); await settle();
+  ok('redirect off auto-join target puts the channel on cooldown', !x.r.autoTarget && (x.r.cooldowns?.[CH] || 0) > Date.now(), [x.r.autoTarget, x.r.cooldowns]);
+  // Aborted move (executeJavaScript returns null) keeps r.autoJoined intact and does not cool down current channel
+  const y = world(); y.r.autoJoined = CH; y.r.inCh = CH; y.r.inSince = Date.now() - 400000;
+  y.r.status.me.self = { channelId: CH }; y.r.status.heardAgo = 400; y.r.status.occ = [{ id: CH, count: 2, limit: 0 }, { id: OTHER, count: 3, limit: 0 }];
+  y.c.channelFlags = { [OTHER]: { auto: true } };
+  y.wc.executeJavaScript = async () => null;
+  y.c.tick(); await settle();
+  ok('aborted autoJoinChannel preserves r.autoJoined and avoids cooling down current channel', y.r.autoJoined === CH && !y.r.cooldowns?.[CH], [y.r.autoJoined, y.r.cooldowns]);
+}
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety, addAccountWithRealProxy, preloadSafety]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety, addAccountWithRealProxy, preloadSafety, autoJoinSafety22]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

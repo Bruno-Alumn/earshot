@@ -804,6 +804,7 @@ function chromeUserAgent() {
 // proxy rules cannot carry credentials, so app.on('login') answers the
 // proxy's challenge with the credentials from the same account.
 const relays = new Map();          // account id -> its SOCKS5 relay
+const pendingRelays = new Map();   // account id -> relay activating during setProxy
 const useRelay = (id, relay) => { relays.get(id)?.close(); if (relay) relays.set(id, relay); else relays.delete(id); };
 const proxyApplied = new Set();    // partitions we changed (so clearing one goes back to the system)
 // Offline: everything goes to a proxy that isn't there (addresses on this computer too, which skip a proxy otherwise).
@@ -828,7 +829,9 @@ async function applyProxy(a) {
   try {
     if (needsRelay(p.proxy)) relay = await startRelay(p.proxy);      // Chromium can't sign in to SOCKS5: see socks-relay.js
     if (quitting || (existed && !acct(a.id))) { relay?.close(); return { ok: false, error: quitting ? 'Earshot is quitting.' : 'That account no longer exists.' }; }
+    if (relay) pendingRelays.set(a.id, relay);
     await ses.setProxy(relay ? { mode: 'fixed_servers', proxyRules: `http://${relay.host}:${relay.port}` } : p.config);
+    if (relay && pendingRelays.get(a.id) === relay) pendingRelays.delete(a.id);
     if (quitting || (existed && !acct(a.id))) { relay?.close(); return { ok: false, error: quitting ? 'Earshot is quitting.' : 'That account no longer exists.' }; }
     proxyApplied.add(a.partition);
     useRelay(a.id, relay);
@@ -838,6 +841,7 @@ async function applyProxy(a) {
     try { await ses.closeAllConnections(); } catch {}   // don't reuse sockets from the old proxy
     return { ok: true, proxy: p.proxy || null, direct: !!p.direct };
   } catch {
+    if (relay && pendingRelays.get(a.id) === relay) pendingRelays.delete(a.id);
     relay?.close();
     if (p.proxy || p.pac) try { await ses.setProxy(BLOCKED); proxyApplied.add(a.partition); } catch {}   // offline, not your own address
     return { ok: false, error: 'Chromium could not use that proxy.' };
@@ -867,6 +871,7 @@ async function changeProxy(id, value) {
   if (!saveAccounts()) { putBack(); return { error: notSaved('Couldn\'t save the proxy, so nothing was changed.') }; }
   const r = await applyProxy(a);
   if (!r.ok) {
+    if ((typeof quitting !== 'undefined' && quitting) || !acct(id)) return { error: r.error };
     putBack();
     await applyProxy(a);
     return { error: r.error };
@@ -893,14 +898,14 @@ let webshareCache = null;                 // { at, key, list }: five minutes, so
 async function setWebshareKey(key) {
   key = key.trim();
   webshareCache = null;
-  if (!key) { for (const f of [webshareFile(), webshareFile() + '.bak']) try { fs.unlinkSync(f); } catch {} return { ok: true, hasKey: false }; }
+  if (!key) { for (const f of [webshareFile(), webshareFile() + '.bak']) try { fs.unlinkSync(f); } catch {} try { readJson(webshareFile(), isObject); } catch {} return { ok: true, hasKey: false }; }
   if (!/^[A-Za-z0-9_.-]{8,200}$/.test(key)) return { error: 'That doesn\'t look like a Webshare API key. Copy it from Webshare\'s API keys page.' };
   let list;
   try { list = await webshare.listProxies(key, webshareFetch); }      // check it works before saving it
   catch (err) { return { error: err.message || 'Couldn\'t check that key with Webshare.' }; }
   let data = { key };
   try { if (safeStorage.isEncryptionAvailable()) data = { keyEnc: safeStorage.encryptString(key).toString('base64') }; } catch {}
-  if (!writeJson(webshareFile(), data)) return { error: 'Couldn\'t save the key.' };
+  if (!writeJson(webshareFile(), data, { join: () => data })) return { error: 'Couldn\'t save the key.' };
   webshareCache = { at: Date.now(), key, list };
   return { ok: true, hasKey: true, count: list.length };
 }
@@ -946,8 +951,10 @@ async function useWebshare(id, proxyId) {
 function proxyDetailsFor(wc, authInfo) {
   if (!authInfo || !authInfo.isProxy) return null;
   const owner = accountOfWebContents(wc);
-  // One of our own SOCKS5 relays: its login, and only for the account it belongs to.
-  for (const [id, y] of relays) if (authInfo.host === y.host && Number(authInfo.port) === y.port) return !owner || owner.id === id ? { username: y.username, password: y.password } : null;
+  // One of our own SOCKS5 relays (active or activating): its login, and only for the account it belongs to.
+  for (const map of [relays, pendingRelays]) {
+    for (const [id, y] of map) if (authInfo.host === y.host && Number(authInfo.port) === y.port) return !owner || owner.id === id ? { username: y.username, password: y.password } : null;
+  }
   return pickProxyLogin(accounts, owner, authInfo.host, authInfo.port);
 }
 
@@ -1138,8 +1145,13 @@ function createDiscord(a, { show = true, url } = {}) {
   // The new page is here. (Until now the old one was still up and reporting, so noted again: its last
   // report must not make this reload look like a kick.) An error answer, like a proxy that refused
   // the login, isn't a page that loaded: the waits go on growing.
-  wc.on('did-navigate', (_e, _u, code) => {
-    if (!(code >= 400)) loadFails = 0;
+  wc.on('did-navigate', (_e, u, code) => {
+    if ((!code || (code >= 200 && code < 400)) && (!u || isDiscordUrl(u))) loadFails = 0;
+    else if (!quitting && (code >= 500 || code === 429)) {
+      const wait = Math.min(5000 * 2 ** loadFails++, 300000);
+      console.log(`page for ${nameOf(a)} returned HTTP ${code}; trying again in ${Math.round(wait / 1000)} s`);
+      reloadIn(wait, isDiscordUrl(u) ? u : null);
+    }
     R(a.id).navAt = R(a.id).pageAt = Date.now();
   });
   wc.on('render-process-gone', (_e, det) => {
@@ -1153,7 +1165,7 @@ function createDiscord(a, { show = true, url } = {}) {
     if (det?.reason !== 'clean-exit' && !quitting) reloadIn(wait, isDiscordUrl(wc.getURL()) ? wc.getURL() : null);
   });
   w.on('page-title-updated', (e) => e.preventDefault());      // keep "Discord · <account>"
-  if (a.role === 'listener') wc.on('did-finish-load', () => wc.insertCSS('*,*::before,*::after{animation-duration:0s!important;transition-duration:0s!important}').catch(() => {}));
+  wc.on('did-finish-load', () => { if (acct(a.id)?.role === 'listener') wc.insertCSS('*,*::before,*::after{animation-duration:0s!important;transition-duration:0s!important}').catch(() => {}); });
   w.on('close', (e) => { if (!quitting && acct(a.id)) { e.preventDefault(); w.hide(); broadcast(); } });   // stay in the call
   w.on('closed', () => { clearTimeout(reloadTimer); const rr = rt.get(a.id); if (rr && rr.win === w) { rr.win = null; try { rr.ws?.close(); } catch {} } });
   w.on('show', broadcast); w.on('hide', broadcast);
@@ -1254,8 +1266,7 @@ async function removeAccount(id) {
   const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Remove', 'Cancel'], defaultId: 1, cancelId: 1,
     message: `Remove ${nameOf(a)}?`, detail: 'Its Discord window closes and it is signed out on this computer. Your transcripts are kept.' });
   if (response !== 0 || quitting) return { cancelled: true };
-  const wait = proxyTurn.get(id);
-  if (wait) await wait.catch(() => {});
+  while (proxyTurn.get(id)) { const wait = proxyTurn.get(id); await wait.catch(() => {}); if (proxyTurn.get(id) === wait) break; }
   if (quitting) return { cancelled: true };
   const cur = acct(id);
   if (!cur || cur.role === 'main') return { error: 'The main account can\'t be removed.' };
@@ -1276,8 +1287,8 @@ async function removeAccount(id) {
 function setRole(id, role) {
   const a = acct(id); if (!a || a.role === role) return accountSummary(a || {});
   if (a.role === 'main' && role !== 'main') return accountSummary(a);   // never leave zero main accounts
-  if (role === 'main') { const m = mainAccount(); if (m && m !== a) { m.role = 'listener'; reloadAccount(m); } }
-  a.role = role; if (role === 'listener') a.muted = true;
+  if (role === 'main') { const m = mainAccount(); if (m && m !== a) { m.role = 'listener'; m.muted = true; reloadAccount(m); } }
+  a.role = role;
   saveAccounts(); reloadAccount(a); buildMenu(); broadcast();
   return accountSummary(a);
 }
@@ -1380,12 +1391,14 @@ async function autoJoinChannel(a, cand, from = null) {
   const r = R(a.id), w = winOf(a.id); if (!w) return;
   r.cancelJoin?.();
   const at = Date.now();
-  r.autoTarget = cand.channelId; r.autoTargetAt = at; r.autoJoined = null; r.autoGuild = cand.guildId; r.clickedDelay = 0;
+  r.autoTarget = cand.channelId; r.autoTargetAt = at; r.autoGuild = cand.guildId; r.clickedDelay = 0;
   // Reports are a few seconds old: ask the page where it is right now, and leave it alone
   // if you put it in a call (or moved it) meanwhile.
   const here = await Promise.race([sleep(3000), w.webContents.executeJavaScript('window.__dtHook?.here ? { ch: window.__dtHook.here() } : null').catch(() => null)]);
   if (r.autoTarget !== cand.channelId || r.autoTargetAt !== at || winOf(a.id) !== w) return;
   if (!here || (here.ch || null) !== (from || null) || !appSettings().autoJoin || paused || quitting || !mayJoin(a, cand)) { r.autoTarget = null; return; }
+  r.autoJoined = null;
+  if (from) (r.cooldowns ||= {})[from] = Date.now() + AUTOJOIN_COOLDOWN;
   const url = discordUrl(a, `/channels/${cand.guildId}/${cand.channelId}`);
   const wc = w.webContents;
   // One load, one click: the listeners go as soon as this load ends either way, so a
@@ -1402,7 +1415,7 @@ async function autoJoinChannel(a, cand, from = null) {
       if (!ww || ww.webContents !== wc || rr.autoTarget !== cand.channelId || rr.autoTargetAt !== at) return;   // moved on since
       if (!appSettings().autoJoin || paused || quitting || !mayJoin(a, cand)) { rr.autoTarget = null; return; }  // Auto or the channel's flag turned off meanwhile
       if (rr.lastIn?.outAt) { rr.autoTarget = null; return; }                              // taken out of the last channel as it left: the next check stops auto-join there
-      if (!onChannelPage(wc.getURL(), cand.channelId)) { rr.autoTarget = null; return; }   // ended up on another page
+      if (!onChannelPage(wc.getURL(), cand.channelId)) { (rr.cooldowns ||= {})[cand.channelId] = Date.now() + AUTOJOIN_COOLDOWN; rr.autoTarget = null; return; }   // ended up on another page
       sendWatchList(a);
       wc.executeJavaScript(CLICK_JOIN_JS(cand.channelId), true).then((hit) => { if (hit === true && rr.autoTargetAt === at) { rr.clickedAt = at; rr.clickedDelay = Math.max(0, Date.now() - at); } }).catch(() => {});
     }, 2500);
@@ -1463,11 +1476,12 @@ function autoJoinTick() {
     const ch = connectedChannelId(r.status);
     if (ch) { connectedNow.set(ch, a.id); ownCount.set(ch, (ownCount.get(ch) || 0) + 1); }
   }
-  // A join still on its way holds its channel too, so a second account doesn't pile in meanwhile.
+  // A join still on its way (or "Transcribe a channel" waiting for you to click Join) holds its channel too.
   for (const a of accounts) {
     const r = rt.get(a.id);
     const waitFrom = (r?.autoTargetAt || 0) + (r?.clickedAt && r.clickedAt === r.autoTargetAt ? (r.clickedDelay || 0) : 0);
     if (r?.autoTarget && now - waitFrom <= 20000 && !connectedNow.has(r.autoTarget)) connectedNow.set(r.autoTarget, a.id);
+    if (r?.hint?.channelId && now - (r.hint.at || 0) <= HINT_MS && !connectedNow.has(r.hint.channelId)) connectedNow.set(r.hint.channelId, a.id);
   }
   for (const a of accounts) try {           // (something odd from one account's page must not stop the others)
     const r = rt.get(a.id), w = winOf(a.id);
@@ -1563,14 +1577,11 @@ function autoJoinTick() {
       if (alone && cands.length && now - r.aloneSince >= AUTOJOIN_ALONE * 1000) {
         const to = busiestFirst(cands)[0];
         console.log(`auto-join: ${nameOf(a)} was alone in ${connected}, moving to ${to.name || to.channelId}`);
-        r.cooldowns[connected] = now + AUTOJOIN_COOLDOWN;
         r.aloneIn = null; r.aloneSince = 0;
         autoJoinChannel(a, to, connected);
         connectedNow.set(to.channelId, a.id);
       } else if (cands.length
           && isIdle({ status, joinedAt: Math.max(r.autoJoinAt || 0, r.inSince || 0), now, idleSec: AUTOJOIN_IDLE })) {
-        r.cooldowns[connected] = now + AUTOJOIN_COOLDOWN;   // don't bounce straight back to the quiet one
-        r.autoJoined = null;
         const to = busiestFirst(cands)[0];
         console.log(`auto-join: ${nameOf(a)} heard nobody in ${connected} for ${AUTOJOIN_IDLE} s, moving to ${to.name || to.channelId}`);
         autoJoinChannel(a, to, connected);

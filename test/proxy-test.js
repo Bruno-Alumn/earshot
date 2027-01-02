@@ -90,5 +90,11 @@ eq('one of them without a login: neither', pickProxyLogin([P('p.webshare.io:80:a
 eq('nobody on it: nothing', pickProxyLogin([P('p.webshare.io:80:alice:s3cret')], null, 'other.example.com', 80), null);
 ok('a PAC address hides its login', !redactProxy('pac:https://u:s3cret@example.com/p.pac').includes('s3cret'));
 
+// Unencoded #, ?, / in passwords whose prefix looks like a port must fall through to fromList, not parse username as host.
+const pHash = parseProxy('http://user:123#pass@1.2.3.4:8080');
+ok('unencoded # in password parses real host and password', pHash.ok && pHash.proxy.host === '1.2.3.4' && pHash.proxy.port === 8080 && pHash.proxy.username === 'user' && pHash.proxy.password === '123#pass', pHash);
+const pQ = parseProxy('socks5://user:456?a/b@1.2.3.4:1080');
+ok('unencoded ? and / in password parse real host and password', pQ.ok && pQ.proxy.host === '1.2.3.4' && pQ.proxy.port === 1080 && pQ.proxy.username === 'user' && pQ.proxy.password === '456?a/b', pQ);
+
 if (failed) { console.log(`\n${failed} FAILED`); process.exitCode = 1; }
 else console.log('\nPASS');

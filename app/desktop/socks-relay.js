@@ -29,13 +29,17 @@ function address(host) {
 }
 
 // A connection to host:port through the SOCKS5 proxy `up` ({ host, port, username, password }).
-function throughSocks(up, host, port, { wait = WAIT, sockets } = {}) {
+function throughSocks(up, host, port, { wait = WAIT, sockets, watch } = {}) {
   return new Promise((resolve, reject) => {
+    if (watch?.destroyed) return reject(new Error('client closed'));
     const s = net.connect({ host: up.host, port: up.port });
     if (sockets) { sockets.add(s); s.once('close', () => sockets.delete(s)); }
-    let buf = Buffer.alloc(0), step = 0;
-    const fail = (m) => { clearTimeout(timer); s.destroy(); reject(new Error(m)); };
+    let buf = Buffer.alloc(0), step = 0, settled = false;
+    const onWatchClose = () => fail('client closed');
+    const cleanup = () => { clearTimeout(timer); if (watch) watch.off('close', onWatchClose); };
+    const fail = (m) => { if (settled) return; settled = true; cleanup(); s.destroy(); reject(new Error(m)); };
     const timer = setTimeout(() => fail('the proxy took too long'), wait);
+    if (watch) watch.once('close', onWatchClose);
     const onError = (e) => fail(e.message), onClose = () => fail('the proxy closed the connection');
     const onData = (d) => {
       buf = Buffer.concat([buf, d]);
@@ -55,7 +59,7 @@ function throughSocks(up, host, port, { wait = WAIT, sockets } = {}) {
           if (buf[3] !== 1 && buf[3] !== 3 && buf[3] !== 4) return fail('bad proxy reply');
           const n = buf[3] === 1 ? 10 : buf[3] === 4 ? 22 : 7 + buf[4];
           if (buf.length < n) return;
-          clearTimeout(timer);
+          settled = true; cleanup();
           s.pause(); s.off('data', onData); s.off('error', onError); s.off('close', onClose);
           s.on('error', () => s.destroy());
           if (buf.length > n) s.unshift(buf.subarray(n));
@@ -88,8 +92,8 @@ async function startRelay(up, { wait = WAIT, linger = 10000 } = {}) {
     if (u.protocol !== 'http:') return no(400);
     const headers = { ...q.headers, connection: 'close' };
     delete headers['proxy-authorization']; delete headers['proxy-connection']; delete headers.trailer;
-    throughSocks(up, u.hostname.replace(/^\[|\]$/g, ''), Number(u.port) || 80, { wait, sockets }).then((s) => {
-      if (r.destroyed) return s.destroy();
+    throughSocks(up, u.hostname.replace(/^\[|\]$/g, ''), Number(u.port) || 80, { wait, sockets, watch: r }).then((s) => {
+      if (r.destroyed || s.destroyed) { s.destroy(); if (!r.destroyed) no(502); return; }
       // (An answer Node can't pass on, like a status it doesn't know, throws: that fails this request, not the app.)
       const failed = () => { s.destroy(); if (r.headersSent) r.destroy(); else no(502); };
       r.on('close', () => s.destroy());
@@ -110,8 +114,8 @@ async function startRelay(up, { wait = WAIT, linger = 10000 } = {}) {
     if (!allowed(q)) return no('407 Proxy Authentication Required', 'Proxy-Authenticate: Basic realm="Earshot"\r\n');
     const t = target(q.url);
     if (!t) return no('400 Bad Request');
-    throughSocks(up, t.host, t.port, { wait, sockets }).then((s) => {
-      if (c.destroyed) return s.destroy();
+    throughSocks(up, t.host, t.port, { wait, sockets, watch: c }).then((s) => {
+      if (c.destroyed || s.destroyed) { s.destroy(); c.destroy(); return; }
       c.setNoDelay(true); c.setKeepAlive(true, 60000);
       c.write('HTTP/1.1 200 Connection established\r\n\r\n');
       if (head && head.length) s.write(head);

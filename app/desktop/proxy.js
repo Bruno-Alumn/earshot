@@ -66,6 +66,7 @@ function build(scheme, rule, host, port, username, password, defaultPort) {
 function fromUrl(raw, scheme, spec) {
   let u;
   try { u = new URL(raw); } catch { return null; }
+  if (u.search || u.hash || (u.pathname && u.pathname !== '/')) return null;   // let fromList handle unencoded #, ?, / in passwords
   if (!u.hostname) return { ok: false, error: FORMAT };
   return build(scheme, spec.rule, u.hostname, u.port || spec.port, decode(u.username), decode(u.password), spec.port);
 }
