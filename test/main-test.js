@@ -87,12 +87,18 @@ function ipc({ here = CH } = {}) {
 }
 function pageMessages() {
   const x = ipc(), odd = (n, ...v) => v.every((y) => { try { x.on[n]({}, y); return true; } catch { return false; } });
-  ok('odd values in the server list don\'t break it', odd('ct:directory', [null, 5, { id: 1, channels: 'x' }, { id: G, name: 'S', channels: [null, { id: CH, name: 'V' }] }]) && x.a.directory.at(-1).channels.length === 1, x.a.directory);
+  ok('odd values in the server list don\'t break it', odd('ct:directory', [null, 5, { id: 1, channels: 'x' }, { id: G, name: 'S', channels: [null, { id: 'bad' }, { id: CH, name: 'V' }] }]) && x.a.directory.length === 1 && x.a.directory[0].channels.length === 1, x.a.directory);
   x.on['ct:names']({}, { '111111111111111111': 'Al', __x: 'no', '222222222222222222': { a: 1 } });
   ok('only names for people are saved', JSON.stringify(x.saved) === '[{"111111111111111111":"Al"}]', x.saved);
   const pcm = new ArrayBuffer(8); x.on['ct:audio']({}, { pcm, user: '1' }); const heard = x.sent.length;
   x.r.capturing = false; x.on['ct:audio']({}, { pcm, user: '1' });
   ok('sound is sent on, but not from an account that isn\'t transcribing', heard === 1 && x.sent.length === 1, [heard, x.sent.length]); x.sent.length = 0; x.r.capturing = true;
+  const viewBuf = new Int16Array([100, 200, 300, 400]).subarray(1, 3);
+  x.on['ct:audio']({}, { pcm: viewBuf, user: '1' });
+  const gotSlice = x.sent.length === 1 && Buffer.from(x.sent[0].pcm, 'base64').equals(Buffer.from(viewBuf.buffer, viewBuf.byteOffset, viewBuf.byteLength));
+  x.sent.length = 0;
+  x.on['ct:audio']({}, { pcm: new Uint8Array(600 * 1024), user: '1' });
+  ok('ct:audio slices ArrayBufferView with byteOffset/byteLength and drops >512 KB chunks', gotSlice && x.sent.length === 0, [gotSlice, x.sent.length]);
   ok('sound that isn\'t sound is not sent on', odd('ct:audio', { pcm: 9e9, user: '1' }, { pcm: 'x', user: '1' }) && !x.sent.length, x.sent.length);
 }
 async function reloadedEmpty() {
@@ -137,7 +143,7 @@ async function kickedWhileMoving() {
 // The script that puts a new Electron in place on Windows, run with a pretend npm (Windows only).
 function windowsUpdate() {
   const c = {}; vm.createContext(c); vm.runInContext(cut('const WIN_UPDATE', 'async function installUpdate') + '\nthis.make = WIN_UPDATE;', c);
-  if (process.platform !== 'win32') { ok('Windows: the old Electron stays until the new one is there', c.make('C:\\x').indexOf('electron.exe goto done') < c.make('C:\\x').indexOf('ren node_modules node_modules.old')); return; }
+  if (process.platform !== 'win32') { ok('Windows: the old Electron stays until the new one is there, and % is escaped', c.make('C:\\x').indexOf('electron.exe goto done') < c.make('C:\\x').indexOf('ren node_modules node_modules.old') && c.make('C:\\100%dir').includes('cd /d "C:\\100%%dir"')); return; }
   const { spawnSync } = require('child_process'), root = fs.mkdtempSync(path.join(os.tmpdir(), 'ear shot ')), bin = path.join(root, 'bin'), dir = path.join(root, 'desk top');
   const exe = path.join(dir, 'node_modules', 'electron', 'dist', 'electron.exe');
   const run = (npm) => {
@@ -212,7 +218,7 @@ async function updating() {
     Object.assign(c, { quitting: false, updating: false, run: async () => { throw new Error('no <b> & such.'); } }); await c.go({ deps: true }); ok('what went wrong is shown as text', /finish: no &lt;b&gt; &amp; such\. You can/.test(c.said[0]), c.said);
     // Only what is still missing is tried again: what is in already may need the internet, which can be gone by now.
     const was = [c.fs, c.IS_MAC, c.IS_WIN, c.spawn], left = () => Object.keys(c.left || {}).filter((k) => c.left[k]).join(), go = async (o, run) => { Object.assign(c, { quitting: false, updating: false, left: null, parts: null, run }); did.length = 0; await c.go(o); };
-    let builds = 1; const mac = async (cmd, a) => { const b = /build\.sh/.test(a[1]); did.push(b ? 'build' : 'uv'); return b ? builds : 0; };
+    let builds = 1; const mac = async (cmd, a) => { const b = /build\.sh/.test(a.join(' ')); did.push(b ? 'build' : 'uv'); return b ? builds : 0; };
     Object.assign(c, { IS_MAC: true, TEST: false, process: { env: {} }, spawn: () => { did.push('open'); return { unref() {} }; }, fs: { ...c.fs, openSync: () => 7, closeSync() {}, readFileSync: () => '' } });
     await go({ rebuild: true, deps: true, app: true }, mac); const l1 = [did.join(), left()]; did.length = 0; await c.retry(); const l2 = [did.join(), left()]; builds = 0; did.length = 0; await c.retry();
     ok('the server\'s parts are in and the rebuild failed: only the rebuild is tried again', l1.join() === 'stop,uv,build,rebuild,app' && l2.join() === 'stop,build,rebuild,app' && /^stop,build,kicks,saved,open,exit$/.test(did.join()) && !left(), [l1, l2, did]);
@@ -886,8 +892,36 @@ async function addAccountWithRealProxy() {
   const rQuit = await pendingAdd;
   ok('addAccount aborts and closes relay if Earshot starts quitting mid-applyProxy', !!rQuit.error && /quitting/.test(rQuit.error) && closed.includes(3), [rQuit, closed]);
 }
+function preloadSafety() {
+  // dashboard-preload must return unsubscribe functions, never raw ipcRenderer
+  let exposed = null;
+  const listeners = new Map();
+  const fakeIpc = {
+    send() {}, invoke() {}, sendSync() {},
+    on(ch, fn) { (listeners.get(ch) || listeners.set(ch, new Set()).get(ch)).add(fn); return fakeIpc; },
+    removeListener(ch, fn) { listeners.get(ch)?.delete(fn); return fakeIpc; },
+  };
+  const dashCode = fs.readFileSync(path.join(__dirname, '..', 'app', 'desktop', 'dashboard-preload.js'), 'utf8');
+  vm.runInNewContext(dashCode, { require: () => ({ contextBridge: { exposeInMainWorld: (_k, v) => { exposed = v; } }, ipcRenderer: fakeIpc }), process });
+  let hits = 0;
+  const unsubs = [exposed.onCommand(() => hits++), exposed.onState(() => hits++), exposed.onSync(() => hits++)];
+  const allFns = unsubs.every((u) => typeof u === 'function' && !u.send && !u.invoke);
+  for (const [, set] of listeners) for (const fn of set) fn({}, 'x');
+  const before = hits;
+  unsubs.forEach((u) => u());
+  for (const [, set] of listeners) for (const fn of set) fn({}, 'x');
+  ok('dashboard-preload onCommand/onState/onSync return disposer functions and never leak ipcRenderer', allFns && before === 3 && hits === 3, [allFns, before, hits]);
+  // discord-preload must not throw on opaque origin ('null')
+  const posted = []; let threw = false;
+  const dIpc = { sendSync: () => ({}), on(ch, fn) { if (ch === 'ct:status') fn({}, true); if (ch === 'ct:want-directory') fn({}); }, send() {} };
+  const discCode = fs.readFileSync(path.join(__dirname, '..', 'app', 'desktop', 'discord-preload.js'), 'utf8');
+  try {
+    vm.runInNewContext(discCode, { require: () => ({ ipcRenderer: dIpc, webFrame: { executeJavaScript: async () => {} } }), location: { origin: 'null' }, window: { postMessage: (m, o) => { if (o === 'null') throw new Error('DOMException'); posted.push(m); }, addEventListener() {} }, setInterval: (f) => { f(); return 0; } });
+  } catch { threw = true; }
+  ok('discord-preload ignores opaque origin without throwing DOMException', !threw && posted.length === 0, [threw, posted.length]);
+}
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety, addAccountWithRealProxy]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety, addAccountWithRealProxy, preloadSafety]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

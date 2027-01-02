@@ -1,6 +1,12 @@
 // Preload for the dashboard window: the dashboard's only way to talk to the app.
 const { contextBridge, ipcRenderer } = require('electron');
 
+const listen = (ch, map) => (fn) => {
+  const h = (_e, v) => fn(map ? map(v) : v);
+  ipcRenderer.on(ch, h);
+  return () => ipcRenderer.removeListener(ch, h);
+};
+
 contextBridge.exposeInMainWorld('ctApp', {
   platform: process.platform,
   server: (action) => ipcRenderer.send('ct:server', String(action)),
@@ -25,14 +31,14 @@ contextBridge.exposeInMainWorld('ctApp', {
   setWebshareKey: (key) => ipcRenderer.invoke('ct:webshare-key', String(key == null ? '' : key)),
   webshareList: (fresh) => ipcRenderer.invoke('ct:webshare-list', !!fresh),
   webshareUse: (id, proxyId) => ipcRenderer.invoke('ct:webshare-use', String(id), String(proxyId)),
-  onCommand: (fn) => ipcRenderer.on('ct:command', (_e, c) => fn(String(c))),
+  onCommand: listen('ct:command', String),
   removeAccount: (id) => ipcRenderer.invoke('ct:remove-account', String(id)),
   setRole: (id, role) => ipcRenderer.invoke('ct:set-role', String(id), String(role)),
   setProxy: (id, value) => ipcRenderer.invoke('ct:set-proxy', String(id), String(value == null ? '' : value)),
   appSettings: () => ipcRenderer.invoke('ct:app-settings'),
   openPluginsFolder: () => ipcRenderer.send('ct:open-plugins'),
   setAppSetting: (key, value) => ipcRenderer.invoke('ct:set-app-setting', String(key), !!value),
-  onState: (fn) => ipcRenderer.on('ct:app-state', (_e, s) => fn(s)),
+  onState: listen('ct:app-state'),
   // sync with another computer (data only; pairing code typed by hand)
   sync: () => ipcRenderer.invoke('ct:sync'),
   syncPairStart: () => ipcRenderer.invoke('ct:sync-pair-start'),
@@ -41,5 +47,5 @@ contextBridge.exposeInMainWorld('ctApp', {
   syncNow: () => ipcRenderer.invoke('ct:sync-now'),
   syncUnpair: (id) => ipcRenderer.invoke('ct:sync-unpair', String(id)),
   syncRename: (name) => ipcRenderer.invoke('ct:sync-rename', String(name || '')),
-  onSync: (fn) => ipcRenderer.on('ct:sync-changed', (_e, v) => fn(v)),
+  onSync: listen('ct:sync-changed'),
 });

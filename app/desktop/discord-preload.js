@@ -12,12 +12,14 @@ if (typeof hook === 'string') hook = { src: hook };   // an older app (before re
 if (hook.src) webFrame.executeJavaScript(hook.src).catch(() => {});
 
 // 2. The bridge (what content.js + background.js do in Chrome).
+// Guard opaque origins (e.g. chrome-error:// when offline or proxy fails) where postMessage(..., 'null') throws.
+const post = (msg) => { const o = location.origin; if (o && o !== 'null') window.postMessage(msg, o); };
 let enabled = false;
-const setEnabled = (on) => { enabled = on; window.postMessage({ __dtControl: true, enabled: on }, location.origin); };
+const setEnabled = (on) => { enabled = on; post({ __dtControl: true, enabled: on }); };
 ipcRenderer.on('ct:status', (_e, on) => setEnabled(!!on));
-ipcRenderer.on('ct:names-init', (_e, names) => { if (names) window.postMessage({ __dtNamesInit: names }, location.origin); });
-ipcRenderer.on('ct:want-directory', () => window.postMessage({ __dtControl: true, directory: true }, location.origin));
-ipcRenderer.on('ct:watch-channels', (_e, ids) => window.postMessage({ __dtControl: true, watch: Array.isArray(ids) ? ids : [] }, location.origin));
+ipcRenderer.on('ct:names-init', (_e, names) => { if (names) post({ __dtNamesInit: names }); });
+ipcRenderer.on('ct:want-directory', () => post({ __dtControl: true, directory: true }));
+ipcRenderer.on('ct:watch-channels', (_e, ids) => post({ __dtControl: true, watch: Array.isArray(ids) ? ids : [] }));
 setInterval(() => setEnabled(enabled), 2000);          // a hook that loaded late still gets the state
 ipcRenderer.send('ct:hello');
 

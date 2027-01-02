@@ -605,7 +605,7 @@ const MIC_OFF_PRELUDE = `(() => { ${KRISP_OFF} try {
 } catch (e) {} })();`;
 let hookSource = '';
 ipcMain.on('ct:hook-source', (e) => {
-  const a = accounts.find((x) => winOf(x.id) && e.sender === winOf(x.id).webContents);
+  const a = accountOfSender(e);
   if (!a) { e.returnValue = {}; return; }
   hookSource ||= fs.readFileSync(path.join(__dirname, 'page-hook.js'), 'utf8');
   const prelude = a.role === 'listener' ? LISTENER_PRELUDE : MIC_OFF_PRELUDE;
@@ -621,7 +621,8 @@ ipcMain.on('ct:hello', (e) => {
 ipcMain.on('ct:audio', (e, m) => {
   const a = accountOfSender(e);
   if (!a || paused || !(m?.pcm instanceof ArrayBuffer || ArrayBuffer.isView(m?.pcm)) || R(a.id).capturing === false) return;
-  const pcm = Buffer.from(m.pcm instanceof ArrayBuffer ? new Uint8Array(m.pcm) : m.pcm);
+  if (m.pcm.byteLength > 512 * 1024) return;
+  const pcm = m.pcm instanceof ArrayBuffer ? Buffer.from(m.pcm) : Buffer.from(m.pcm.buffer, m.pcm.byteOffset, m.pcm.byteLength);
   if ((R(a.id).ws?.bufferedAmount || 0) > 32 * 1024 * 1024) return;    // the server stopped reading: don't pile audio up in memory
   sendTo(a, { type: 'track-audio', user: String(m.user), name: m.name ?? null, ch: m.ch ?? null, t: m.t, pcm: pcm.toString('base64') });
 });
@@ -663,8 +664,9 @@ ipcMain.on('ct:hook-status', (e, s) => {
 });
 ipcMain.on('ct:directory', (e, dir) => {
   const a = accountOfSender(e); if (!a || !Array.isArray(dir)) return;
-  a.directory = dir.filter(isObject).slice(0, 200).map((g) => ({ id: String(g.id), name: String(g.name || ''),
-    channels: (Array.isArray(g.channels) ? g.channels : []).filter(isObject).slice(0, 100).map((c) => ({ id: String(c.id), name: String(c.name || '') })) }));
+  const okId = (x) => /^\d{15,22}$/.test(String(x || ''));
+  a.directory = dir.filter((g) => isObject(g) && okId(g.id)).slice(0, 200).map((g) => ({ id: String(g.id), name: String(g.name || '').slice(0, 120),
+    channels: (Array.isArray(g.channels) ? g.channels : []).filter((c) => isObject(c) && okId(c.id)).slice(0, 100).map((c) => ({ id: String(c.id), name: String(c.name || '').slice(0, 120) })) }));
   a.directoryAt = Date.now(); saveAccounts();
 });
 ipcMain.on('ct:names', (e, names) => {
@@ -1040,7 +1042,8 @@ function pickShareSource(a) {
       pickerDone = null;
       const w = picker; picker = null;
       if (w && !w.isDestroyed()) w.destroy();
-      resolve(id ? await sourceFor(id, ch).catch(() => null) : null);
+      try { resolve(id ? await sourceFor(id, ch).catch(() => null) : null); }
+      finally { pickerSources.clear(); }
     };
     picker.on('closed', () => { if (pickerDone) pickerDone(null); });
     picker.loadFile(path.join(__dirname, 'picker.html'));
@@ -1656,7 +1659,7 @@ async function finishUpdate() {
 }
 // Windows: the new Electron is downloaded next to the old one and takes its place only once it is complete
 // (without internet, the old one still opens). A folder in use can't be renamed: it waits up to 30 s for that.
-const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${dir}"`,
+const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${String(dir).replace(/%/g, '%%')}"`,
   'if exist .update rmdir /s /q .update', 'mkdir .update', 'copy /y package.json .update >nul', 'copy /y package-lock.json .update >nul',
   'cd .update', 'call npm ci --no-audit --no-fund', 'node node_modules\\electron\\install.js', 'cd ..',
   'if not exist .update\\node_modules\\electron\\dist\\electron.exe goto done',
@@ -1685,7 +1688,8 @@ async function installUpdate(todo) {
   if (todo.deps) {
     const uv = IS_WIN ? 'uv' : '/bin/zsh';
     const args = IS_WIN ? ['sync', '--inexact'] : ['-lc', 'uv sync --inexact'];
-    if (await run(uv, args, { cwd: SERVER_DIR, shell: IS_WIN }) !== 0) throw new Error("the server's new parts couldn't be installed. Is the internet connection working?");
+    const env = { ...(typeof process !== 'undefined' && process.env ? process.env : {}), UV_PYTHON_PREFERENCE: 'only-managed' };
+    if (await run(uv, args, { cwd: SERVER_DIR, shell: IS_WIN, env }) !== 0) throw new Error("the server's new parts couldn't be installed. Is the internet connection working?");
     todo.deps = false; noteUpdate(todo);
     if (quitting) return;
   }
@@ -1706,7 +1710,7 @@ async function installUpdate(todo) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
     // (what it says goes to a file, not to this app: the build goes on when Earshot quits)
     const said = buildLog(); let out = 'ignore'; try { out = fs.openSync(said, 'w'); } catch {}
-    const code = await run('/bin/zsh', ['-lc', `"${path.join(ROOT, 'app', 'mac', 'build.sh')}"`], { stdio: ['ignore', out, out] });
+    const code = await run('/bin/zsh', ['-lc', 'exec "$1"', '_', path.join(ROOT, 'app', 'mac', 'build.sh')], { stdio: ['ignore', out, out] });
     if (out !== 'ignore') try { fs.closeSync(out); } catch {}
     if (code !== 0) {
       updating = false; if (quitting) return;
@@ -1723,12 +1727,13 @@ async function installUpdate(todo) {
     catch (e) { if (paused) keepPause(false); throw e; }
   } else if (IS_WIN && todo.app) {
     // electron.exe can't be replaced while it runs: refresh it after we exit, then start again.
+    const escBat = (s) => String(s).replace(/%/g, '%%');
     const exe = path.join(desktopDir, 'node_modules', 'electron', 'dist', 'electron.exe');
-    const script = path.join(app.getPath('temp'), 'ct-update.cmd');
+    const script = path.join(app.getPath('userData'), `ct-update-${Date.now().toString(36)}.cmd`);
     flushBeforeRestart();
     try {
-      fs.writeFileSync(script, `${WIN_UPDATE(desktopDir)}start "" "${exe}" "${desktopDir}"\r\n`);
-      spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      fs.writeFileSync(script, `${WIN_UPDATE(desktopDir)}start "" /D "${escBat(ROOT)}" "${escBat(exe)}" "${escBat(desktopDir)}"\r\ndel /f /q "%~f0"\r\n`);
+      spawn('cmd.exe', ['/d', '/c', 'call', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     } catch (e) { if (paused) keepPause(false); throw e; }
   } else {
     noteUpdate({});

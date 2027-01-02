@@ -72,6 +72,9 @@ function longTermKey(privateKey, peerPub, codeKey, idA, idB) {
   return Buffer.from(crypto.hkdfSync('sha256', Buffer.concat([shared, codeKey]), Buffer.from('earshot-sync-v1'), Buffer.from(ids), 32));
 }
 const ID_RE = /^[a-f0-9]{16}$/;
+const HOST_RE = /^[A-Za-z0-9.:-]+$/;
+const cleanPort = (p, d = 8767) => { const n = Number(p); return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : d; };
+const cleanAddrs = (xs) => xs.filter((a) => typeof a === 'string' && a.length > 0 && a.length < 64 && HOST_RE.test(a));
 
 function newSecret() {
   let s = '';
@@ -90,6 +93,7 @@ function parseCode(text) {
     if (!hp) return null;
     host = hp[1]; port = Number(hp[2]);
   }
+  if (!host || host.length > 253 || !HOST_RE.test(host)) return null;
   if (port !== null && (port < 1 || port > 65535)) return null;
   const secret = m[2].toUpperCase().replace(/-/g, '');
   if (secret.length !== 16 || [...secret].some((ch) => !CODE_ALPHABET.includes(ch))) return null;
@@ -233,17 +237,28 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     l.gotAt = l.inAt = Date.now(); l.gotLines = (l.gotLines || 0) + (r?.added || 0); save(); onChange();
   }
 
+  const authFails = new Map();
+  const badAuth = (ip) => {
+    const now = Date.now(), cur = authFails.get(ip);
+    const n = cur && cur.until > now ? cur.n + 1 : 1;
+    authFails.set(ip, { n, until: now + 60000 });
+    if (authFails.size > 200) for (const [k, v] of authFails) if (v.until <= now) authFails.delete(k);
+  };
   async function handle(req, res) {
     const reply = (status, obj) => { const b = Buffer.from(JSON.stringify(obj)); res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': b.length }); res.end(b); };
     if (req.method !== 'POST' || req.url !== '/earshot-sync/v1') return reply(404, { error: 'not found' });
     const ip = req.socket.remoteAddress?.replace(/^::ffff:/, '') || '';
     const isPair = req.headers['x-earshot-pair'] === '1', from = String(req.headers['x-earshot-from'] || '');
+    if (!isPair) {
+      const f = authFails.get(ip);
+      if (f && f.until > Date.now() && f.n >= 10) { req.resume(); return reply(429, { error: 'too-many' }); }
+    }
     // Decide how much to read before reading anything: only a paired computer may send a lot.
     const limit = isPair ? (pairing && Date.now() < pairing.until ? PAIR_BODY : 0) : keys.has(from) ? MAX_BODY : 0;
     if (!limit) { req.resume(); return reply(403, { error: isPair ? 'no-pairing' : 'unpaired' }); }
     if (Number(req.headers['content-length'] || 0) > limit) { req.resume(); return reply(413, { error: 'too big' }); }
     let env;
-    try { env = JSON.parse((await readBody(req, limit)).toString('utf8')); } catch { return reply(400, { error: 'bad request' }); }
+    try { env = JSON.parse((await readBody(req, limit)).toString('utf8')); } catch { if (!isPair) badAuth(ip); return reply(400, { error: 'bad request' }); }
     if (isPair) {                                       // a computer typing this one's code
       if (!pairing || Date.now() > pairing.until) return reply(403, { error: 'no-pairing' });
       const tries = pairing.fails.get(ip) || 0;
@@ -256,18 +271,19 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       const eph = ephemeral();
       let key;
       try { key = longTermKey(eph.privateKey, msg.epk, pairing.key, state.installId, msg.installId); } catch { return reply(400, { error: 'bad request' }); }
-      const kept = addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: [ip, ...(Array.isArray(msg.addrs) ? msg.addrs : [])].filter((a) => typeof a === 'string' && a.length < 64), port: Number(msg.port) || 8767 }, key);
+      const kept = addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: cleanAddrs([ip, ...(Array.isArray(msg.addrs) ? msg.addrs : [])]), port: cleanPort(msg.port, 8767) }, key);
       if (!kept) return reply(500, { error: 'not-saved' });
       const out = seal(pairing.key, { ts: Date.now(), installId: state.installId, name: state.name, addrs: localAddrs(), port, epk: eph.pub }, 'pair');
       pairing = null; onChange();
       log(`sync: paired with ${msg.name}`);
       return reply(200, out);
     }
-    if (env.from !== from) return reply(400, { error: 'bad request' });
+    if (env.from !== from) { badAuth(ip); return reply(400, { error: 'bad request' }); }
     const key = keys.get(env.from);
     if (!key) return reply(403, { error: 'unpaired' });
     let msg;
-    try { msg = open(key, env, `req:${env.from}`); } catch { return reply(403, { error: 'bad-key' }); }
+    try { msg = open(key, env, `req:${env.from}`); } catch { badAuth(ip); return reply(403, { error: 'bad-key' }); }
+    authFails.delete(ip);
     if (Math.abs(Date.now() - (msg.ts || 0)) > SKEW_MS) return reply(400, { error: 'clock' });
     if (typeof msg.rid !== 'string' || msg.rid.length < 16 || seen.has(msg.rid)) return reply(400, { error: 'replay' });
     seen.set(msg.rid, Date.now());
@@ -519,7 +535,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
         if (!ID_RE.test(msg.installId || '') || msg.installId === state.installId) throw new Error('bad id');
         longKey = longTermKey(eph.privateKey, msg.epk, key, state.installId, msg.installId);
       } catch { return { error: 'The answer didn\'t match the code. Try again with a new code.' }; }
-      const kept = addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: [c.host, ...(Array.isArray(msg.addrs) ? msg.addrs : [])].filter((a) => typeof a === 'string' && a.length < 64), port: Number(msg.port) || p }, longKey);
+      const kept = addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: cleanAddrs([c.host, ...(Array.isArray(msg.addrs) ? msg.addrs : [])]), port: cleanPort(msg.port, p) }, longKey);
       if (!kept) return { error: 'Couldn\'t save the pairing on this computer. Is the disk full? Make some room, then pair again with a new code.' };
       listen();
       clearTimeout(joinTimer);

@@ -145,7 +145,19 @@ const P = (id) => ({ id, username: 'user' + id, password: 'pw' + id, proxy_addre
   const bare6 = parseCode('fd7a:115c:a1e0::1234 ABCD-EFGH-JKMN-PQR2');
   const br6 = parseCode('[fd7a:115c:a1e0::1234]:8767 ABCD-EFGH-JKMN-PQR2');
   const badP = parseCode('100.64.1.2:99999 ABCD-EFGH-JKMN-PQR2');
-  ok('parseCode keeps bare IPv6 intact, parses bracketed IPv6:port, rejects ports > 65535', bare6?.host === 'fd7a:115c:a1e0::1234' && bare6?.port === null && br6?.host === 'fd7a:115c:a1e0::1234' && br6?.port === 8767 && badP === null, [bare6, br6, badP]);
+  const badH1 = parseCode('evil.com/x ABCD-EFGH-JKMN-PQR2');
+  const badH2 = parseCode('u@100.64.1.2 ABCD-EFGH-JKMN-PQR2');
+  ok('parseCode keeps bare IPv6 intact, parses bracketed IPv6:port, rejects bad hosts and ports > 65535', bare6?.host === 'fd7a:115c:a1e0::1234' && bare6?.port === null && br6?.host === 'fd7a:115c:a1e0::1234' && br6?.port === 8767 && badP === null && badH1 === null && badH2 === null, [bare6, br6, badP, badH1, badH2]);
+  // Repeated bad-key requests from one IP hit 429 rate limit
+  const rl = await install({ me: OTHER, port: P3, peers: [{ id: ME, name: 'A', addrs: ['127.0.0.1'], port: P1 }] });
+  const postBad = () => new Promise((res, rej) => {
+    const req = http.request({ host: '127.0.0.1', port: P3, path: '/earshot-sync/v1', method: 'POST', headers: { 'X-Earshot-From': ME, 'Content-Type': 'application/json' } }, (a) => { a.resume(); a.on('end', () => res(a.statusCode)); });
+    req.on('error', rej); req.end(JSON.stringify({ from: ME, n: 'AAAA', c: 'AAAA', t: 'AAAA' }));
+  });
+  const codes = [];
+  for (let i = 0; i < 12; i++) codes.push(await postBad());
+  ok('repeated bad-key sync requests get rate-limited with 429', codes.slice(0, 10).every((c) => c === 403) && codes[10] === 429 && codes[11] === 429, codes);
+  rl.x.stop();
   for (const [x, s, d] of made) { x.stop(); s.close(); fs.rmSync(d, { recursive: true, force: true }); }
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);

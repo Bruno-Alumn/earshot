@@ -119,7 +119,13 @@ async function startRelay(up, { wait = WAIT, linger = 10000 } = {}) {
       const follow = (from, to) => from.on('close', () => (from.readableEnded ? to.destroySoon() : to.destroy()));
       follow(c, s); follow(s, c);
       // The browser is gone, but the far side neither closes nor sends anything: don't keep the pair open for ever.
-      const left = () => { let t; const again = () => { clearTimeout(t); t = setTimeout(() => { s.destroy(); c.destroy(); }, linger).unref(); }; s.on('data', again); again(); };
+      const left = () => {
+        let t;
+        const again = () => { clearTimeout(t); t = setTimeout(() => { s.destroy(); c.destroy(); }, linger).unref(); };
+        const stop = () => { clearTimeout(t); s.off('data', again); };
+        s.on('data', again); s.once('close', stop); c.once('close', stop);
+        again();
+      };
       if (c.readableEnded) left(); else c.once('end', left);
       c.pipe(s); s.pipe(c);
     }, () => no('502 Bad Gateway'));
