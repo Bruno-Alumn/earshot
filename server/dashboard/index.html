@@ -2205,7 +2205,10 @@ function renderState() {
   const set = (id, cls, text) => { const el = $(id); el.className = 'pill ' + cls; el.lastElementChild.textContent = text; };
   const [lv, lt] = statusSummary(st); set('#p-status', lv, lt);
   $('#p-status').setAttribute('aria-label', 'Status: ' + lt + '. Show details');
-  if (!st) { $('#livedot').style.visibility = 'hidden'; renderResources(); refreshPop(); return; }
+  if (!st) {                                       // (nobody is being heard, so the last people it heard don't stay there)
+    $('#livedot').style.visibility = 'hidden'; $('#nowmeta').textContent = ''; $('#audio-lost').hidden = true;
+    drawNow('<span class="empty" style="padding:4px 0">Server not running</span>'); renderResources(); refreshPop(); return;
+  }
   $('#livedot').style.visibility = st.ext?.inCall && isToday() ? 'visible' : 'hidden';
   // Discord can't decrypt the call: say so, and how to fix it
   const lost = SHARE ? [] : (st.accounts || []).filter((a) => a.audioLost);   // never in the shared view
@@ -2223,11 +2226,21 @@ function renderState() {
     if (!SHARE && /^\d{15,22}$/.test(p.user)) return `<button type="button" class="chip link${p.talking ? ' talking' : ''}" data-k="${esc(p.user)}" title="${when}. Open ${esc(p.name)} in People"><span class="sw" style="background:${c}"></span>${esc(p.name)}</button>`;
     return `<span class="chip${p.talking ? ' talking' : ''}" title="${when}"><span class="sw" style="background:${c}"></span>${esc(p.name)}</span>`;
   }).join('') : '<span class="empty" style="padding:4px 0">No one yet</span>';
-  // rebuilt (and re-folded) only when something changed, and never mid-click
-  const nowBox = $('#now');
-  if (nowHtml !== nowBox.dataset.html && !pressing(nowBox)) { nowBox.innerHTML = nowHtml; nowBox.dataset.html = nowHtml; fitChips(); }
+  drawNow(nowHtml);
   sampleRes(st);
   renderResources(); refreshPop();
+}
+
+// The people in "Live": rebuilt (and re-folded) only when something changed, and never mid-click. The name with the
+// keyboard's focus keeps it: people move in this list each time someone else talks.
+function drawNow(html) {
+  const box = $('#now');
+  if (html === box.dataset.html || pressing(box)) return;
+  const was = box.contains(document.activeElement) ? document.activeElement : null, chips = () => [...box.querySelectorAll('.chip.link')], at = was ? chips().indexOf(was) : -1;
+  box.innerHTML = html; box.dataset.html = html; fitChips(was);
+  if (!was || box.contains(document.activeElement)) return;
+  const now = chips(), same = now.find((c) => c.dataset.k === was.dataset.k) || now[Math.min(at, now.length - 1)];      // (gone: whoever is in that place now)
+  (same?.getClientRects().length ? same : moreChip.isConnected ? moreChip : now[0])?.focus({ preventScroll: true });
 }
 
 // A click on a button that gets rebuilt between mousedown and mouseup is lost
@@ -2247,8 +2260,15 @@ let nowOpen = false;
 const moreChip = document.createElement('button'); moreChip.className = 'chip more';
 moreChip.onclick = () => { nowOpen = !nowOpen; fitChips(); };
 $('#now').addEventListener('click', (e) => { const b = e.target.closest('.chip.link[data-k]'); if (b && !SHARE) openPeople(b.dataset.k); });
-function fitChips() {
+// Folding takes "+N" out and puts it back, and can hide the name you are on: the focus stays in the list (`was`: what had it).
+function fitChips(was = document.activeElement) {
   const box = $('#now'); if (!box) return;
+  const inside = was === moreChip || (was !== document.body && box.contains(was));
+  foldChips(box);
+  if (!inside || (document.activeElement === was && was.getClientRects().length)) return;
+  (moreChip.isConnected ? moreChip : was === moreChip ? box.querySelector('.chip.link') : null)?.focus({ preventScroll: true });
+}
+function foldChips(box) {
   const keep = box.scrollTop;   // where the reader is in the opened list
   moreChip.remove();
   const chips = [...box.querySelectorAll('.chip')]; chips.forEach((c) => { c.style.display = ''; });
@@ -2473,16 +2493,38 @@ function wirePop() {
     upd = await api('/api/update/check').catch(() => upd); renderBanner(); refreshPop();
   });
 }
+// New contents for an element that is drawn over and over: what is the same in both stays, and only the rest is written.
+function patchInto(el, html) {
+  const fresh = document.createElement('div'); fresh.innerHTML = html;
+  const what = (n) => n.nodeName + ' ' + n.className + ' ' + JSON.stringify({ ...n.dataset }), like = (a, b) => a && b && what(a) === what(b);      // (a button that does something else now is another button)
+  const fill = (a, b) => {
+    const x = [...a.childNodes], y = [...b.childNodes];
+    let i = 0, j = 0;                                  // how many match at the start, and at the end
+    while (like(x[i], y[i])) i++;
+    while (j < Math.min(x.length, y.length) - i && like(x.at(-1 - j), y.at(-1 - j))) j++;
+    const after = j ? x.at(-j) : null, pairs = [...x.slice(0, i).map((n, k) => [n, y[k]]), ...(j ? x.slice(-j).map((n, k) => [n, y[y.length - j + k]]) : [])];
+    x.slice(i, x.length - j).forEach((n) => n.remove());
+    for (const n of y.slice(i, y.length - j)) a.insertBefore(n, after);
+    for (const [n, m] of pairs) {
+      if (n.nodeType !== 1) { if (n.nodeValue !== m.nodeValue) n.nodeValue = m.nodeValue; continue; }
+      for (const { name } of [...n.attributes]) if (!m.hasAttribute(name)) n.removeAttribute(name);
+      for (const { name, value } of m.attributes) if (n.getAttribute(name) !== value) n.setAttribute(name, value);
+      fill(n, m);
+    }
+  };
+  fill(el, fresh);
+}
 function refreshPop() {
   refreshSettingsInline();
   if (!popFor) return;
-  // the popover repaints every few seconds: keep focus on the same control
   const pop = $('#pop'), had = pop.contains(document.activeElement) ? [...pop.querySelectorAll(POP_FOCUSABLE)].indexOf(document.activeElement) : -2;
   const h = popHtml(popFor);
   if (h === pop.dataset.h && pop.innerHTML) return;          // nothing changed: leave it (a click on it isn't lost)
   if (pressing(pop)) return;                                  // a click is under way: the next refresh catches up
-  pop.innerHTML = h; pop.dataset.h = h; wirePop();
-  if (had > -2) { const f = [...pop.querySelectorAll(POP_FOCUSABLE)]; (f[Math.min(Math.max(had, 0), f.length - 1)] || pop).focus({ preventScroll: true }); }
+  // Its times change every second: only what differs is written, so the button you are on stays that button (made anew and
+  // given the focus back, a screen reader would read it out each time).
+  patchInto(pop, h); pop.dataset.h = h; wirePop();
+  if (had > -2 && !pop.contains(document.activeElement)) { const f = [...pop.querySelectorAll(POP_FOCUSABLE)]; (f[Math.min(Math.max(had, 0), f.length - 1)] || pop).focus({ preventScroll: true }); }
 }
 function closePop() {
   const pop = $('#pop'), wasOpen = pop.style.display === 'block', inside = pop.contains(document.activeElement);

@@ -557,6 +557,31 @@ const tests = [
     await h.p.evaluate(() => showView('calls')); await h.until(() => document.querySelector('#act .hit'));
     ok('Activity has one too', /Bob: /.test(await over('#act .hit[data-i="9"], #act .hit[data-i="8"], #act .hit[data-i="6"]') || '') || await h.p.evaluate(() => [...document.querySelectorAll('#act .hit')].some((x) => /Bob: /.test(document.querySelector('#act').__tip?.(x) || ''))), await says());
   }),
+  () => page('the server stops in a call', { recs: base() }, async (h) => {
+    await h.shows(2);
+    const st = live([{ user: ALICE, name: 'Alice', talking: true }, { user: BOB, name: 'Bob' }], { accounts: [{ account: 'm', label: 'Main', inCall: true, audioLost: true, channel: { id: C1.ch, name: 'V1' } }] });
+    const look = () => h.p.evaluate(() => [document.querySelectorAll('#now .chip').length, document.querySelector('#nowmeta').textContent, !document.querySelector('#audio-lost').hidden]);
+    await h.send(st); const on = await look();
+    ok('in the call: who talks, and that no audio comes through', same(on, [2, '1 talking · 2 heard recently', true]), on);
+    await h.p.evaluate(() => { const gone = __ws.onclose; window.WebSocket = class { constructor() { window.__ws = this; } }; gone(); });
+    const off = await look();
+    ok('nobody is shown as talking any more', same(off, [0, '', false]) && /Server not running/.test(await h.p.textContent('#now')), off);
+    await h.send(st); ok('they are back with the server', same(await look(), on), await look());
+  }),
+  () => page('the keyboard in the list of who is talking', { recs: base() }, async (h) => {
+    await h.shows(2);
+    const P = (n, talking = false) => ({ user: '2000000000000000' + String(n).padStart(2, '0'), name: 'Person number ' + n, talking });
+    const on = () => h.p.evaluate(() => { const a = document.activeElement; return a.closest('#now') ? a.textContent : a.tagName; });
+    await h.send(live([P(1), P(2), P(3)])); await h.p.locator('#now .chip', { hasText: 'number 3' }).focus();
+    await h.send(live([P(3, true), P(1), P(2)])); ok('stays on the person when the list changes', await on() === 'Person number 3', await on());
+    await h.send(live([P(1, true), P(2)])); ok('and in the list when they are gone from it', /^Person/.test(await on()), await on());
+    await h.p.evaluate(() => { document.activeElement.blur(); setCompact(true, false); });
+    const many = (t) => live(Array.from({ length: 30 }, (_, i) => P(i, i === t)));
+    await h.send(many(0)); await h.until(() => /^\+\d+$/.test(document.querySelector('#now .more')?.textContent || ''));
+    await h.p.locator('#now .more').focus(); await h.send(many(5)); ok('stays on "+N"', /^\+\d+$/.test(await on()), await on());
+    await h.p.setViewportSize({ width: 1400, height: 900 }); await h.w(100); ok('also when the window changes', /^\+\d+$/.test(await on()), await on());
+    await h.p.keyboard.press('Enter'); ok('and on the button when it opens the list', await on() === 'less', await on());
+  }),
   () => page('a nickname in another server', { recs: [L('a', noon - 90000, 'at home', C1, { speaker: 'Mum' }), L('p', noon - 80000, 'hi', C1, { user: BOB, speaker: 'user-0012' }), L('b', noon - 3600000, 'raid time', ELSE, { speaker: 'DragonSlayer99' })], split: 'server' }, async (h) => {
     await h.shows(2); await h.send(live([{ user: ALICE, name: 'DragonSlayer99', ch: ELSE.ch }])); await h.p.evaluate((b) => { names[b] = 'Bob'; renderAll(); }, BOB);
     const who = () => h.p.evaluate(() => [...document.querySelectorAll('#feed .who')].map((x) => x.textContent.trim()));
@@ -580,6 +605,14 @@ const tests = [
     const d = await h.p.evaluate(() => { const ls = []; for (let i = 0; i < 38; i++) for (const hour of [0, 23]) { const t = new Date(2026, 1, 10 + i, hour, 30).getTime(); ls.push({ t, end: t + 60000, user: '100000000000000011', speaker: 'Alice', text: 'x' }); }
       allLines = lines = ls; rebuildKeys(); range = 0; renderActivity(stats()); const s = document.querySelector('#act'); return [...s.querySelectorAll('.hit')].map((x) => s.__tip(x)); });
     ok('each day has its own lines', d.length === 38 && d.every((x) => /Alice: 2m 00s/.test(x)) && /Mar 8</.test(d[26]), d.map((x) => x.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).slice(24, 30));
+  }),
+  () => page('the status box while it is open', { recs: base() }, async (h) => {
+    await h.shows(2); await h.send(live([], { uptime: 100 })); await h.p.click('#p-status'); await h.until(() => document.querySelector('#pop button'));
+    const up = () => h.p.evaluate(() => document.querySelector('#pop').textContent.match(/Running for\s*(\S+ \S+)/)[1]);
+    await h.p.evaluate(() => { const b = document.querySelector('#pop button'); b.focus(); window.__b = b; }); const was = await up();
+    await h.send(live([], { uptime: 161, queue: 1 })); await h.send(live([], { uptime: 162, accounts: [{ account: 'm', inCall: true, channel: { id: C1.ch, name: 'V1' } }] }));
+    ok('the button you are on stays that button while the times change', await up() !== was && await h.p.evaluate(() => document.activeElement === window.__b && window.__b.isConnected), [was, await up()]);
+    ok('and a new call is listed', /V1/.test(await h.p.textContent('#pop .st-calls')));
   }),
   () => page('someone who changed their name', { recs: [L('a', noon - 3 * 86400000, 'one'), L('b', noon - 86400000, 'two', C1, { speaker: 'Ali' }), L('c', noon - 60000, 'three', C1, { speaker: 'alice (afk)' }), L('d', noon - 50000, 'hi', C1, { user: BOB, speaker: 'Bob' })], split: 'server' }, async (h) => {
     await h.shows(4); const n = () => h.p.evaluate(() => document.querySelector('#calls .t3n').textContent.split(' · ')[0]);
