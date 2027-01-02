@@ -34,35 +34,41 @@ Step 'Installing Python 3.12 and the transcription server (first time: a few min
 Push-Location (Join-Path $Root 'server')
 try {
     $env:UV_PYTHON_PREFERENCE = 'only-managed'   # our own Python, not whatever else is installed (conda etc.)
+    $ErrorActionPreference = 'Continue'
     uv sync --inexact   # --inexact: keep the GPU engine (torch) installed below, not in the lock file
-    if ($LASTEXITCODE -ne 0) { throw 'Installing the server packages failed (see the messages above).' }
+    $rc = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($rc -ne 0) { throw 'Installing the server packages failed (see the messages above).' }
 } finally { Pop-Location }
 
 # 3. NVIDIA GPU (optional) -------------------------------------------------
 $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($smi) {
-    Step 'NVIDIA GPU found: adding the GPU speech engine (about 3 GB download)'
     $ErrorActionPreference = 'Continue'
     # Pick the PyTorch CUDA build the driver supports (CUDA 12.8 needs driver >= 570).
     $driver = (& nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1)
+    $smiRc = $LASTEXITCODE
     $major = 0
-    if ($driver -match '^(\d+)') { $major = [int]$Matches[1] }
-    $index = 'https://download.pytorch.org/whl/cu128'
-    if ($major -gt 0 -and $major -lt 570) { $index = 'https://download.pytorch.org/whl/cu126' }
-    Write-Host "NVIDIA driver $driver - using $index"
-    $gpuErr = 0
-    uv pip install --python $Py torch torchaudio --index-url $index
-    if ($LASTEXITCODE -ne 0) {
-        $gpuErr = $LASTEXITCODE
-    } else {
-        uv pip install --python $Py 'transformers>=5'
+    if ($smiRc -eq 0 -and $driver -match '^(\d+)') { $major = [int]$Matches[1] }
+    if ($major -gt 0) {
+        Step 'NVIDIA GPU found: adding the GPU speech engine (about 3 GB download)'
+        $index = 'https://download.pytorch.org/whl/cu128'
+        if ($major -lt 570) { $index = 'https://download.pytorch.org/whl/cu126' }
+        Write-Host "NVIDIA driver $driver - using $index"
+        $gpuErr = 0
+        uv pip install --python $Py torch torchaudio --index-url $index
         if ($LASTEXITCODE -ne 0) {
             $gpuErr = $LASTEXITCODE
-            uv pip uninstall --python $Py torch torchaudio 2>$null
+        } else {
+            uv pip install --python $Py 'transformers>=5'
+            if ($LASTEXITCODE -ne 0) {
+                $gpuErr = $LASTEXITCODE
+                uv pip uninstall --python $Py torch torchaudio 2>$null
+            }
         }
-    }
-    if ($gpuErr -ne 0) {
-        Write-Host 'GPU engine could not be installed; the CPU engine will be used instead (still fast).' -ForegroundColor Yellow
+        if ($gpuErr -ne 0) {
+            Write-Host 'GPU engine could not be installed; the CPU engine will be used instead (still fast).' -ForegroundColor Yellow
+        }
     }
     $ErrorActionPreference = 'Stop'
 }
@@ -75,8 +81,11 @@ $env:CT_SERVER_DIR = Join-Path $Root 'server'
 $load = "import os, sys; sys.argv=['x']; sys.path.insert(0, os.environ['CT_SERVER_DIR']); import server as s; " +
         "m = s.model_plan()['live']; print('Speech model:', m['name']); " +
         "s.load_engine(m['engine'], m['repo'], 'en'); print('Model ready.')"
+$ErrorActionPreference = 'Continue'
 & $Py -c $load
-if ($LASTEXITCODE -ne 0) {
+$loadRc = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($loadRc -ne 0) {
     Write-Host 'The model will be downloaded the first time the app starts instead.' -ForegroundColor Yellow
 }
 
@@ -85,7 +94,9 @@ Step 'Installing the app (with Discord built in)'
 if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         Write-Host 'Installing Node.js (needed once to set up the app)'
+        $ErrorActionPreference = 'Continue'
         winget install --id OpenJS.NodeJS.LTS -e --silent --accept-source-agreements --accept-package-agreements
+        $ErrorActionPreference = 'Stop'
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     }
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'Node.js is needed: install it from https://nodejs.org and run install.cmd again.' }
@@ -93,7 +104,7 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
 $want = (Get-Content (Join-Path $Desk 'package.json') -Raw | ConvertFrom-Json).devDependencies.electron
 $verFile = Join-Path $Desk 'node_modules\electron\dist\version'
 $pathTxt = Join-Path $Desk 'node_modules\electron\path.txt'
-$have = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { '' }
+$have = if (Test-Path $verFile) { ([string](Get-Content $verFile -Raw)).Trim() } else { '' }
 if ($have -eq $want -and (Test-Path $Exe) -and (Test-Path $pathTxt)) {
     Write-Host "App runtime (Electron $want) already installed."
 } else {
@@ -110,7 +121,7 @@ if ($have -eq $want -and (Test-Path $Exe) -and (Test-Path $pathTxt)) {
             $rc = $LASTEXITCODE
         }
         $ErrorActionPreference = 'Stop'
-        $have = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { '' }
+        $have = if (Test-Path $verFile) { ([string](Get-Content $verFile -Raw)).Trim() } else { '' }
         if ($rc -ne 0 -or $have -ne $want -or -not (Test-Path $Exe) -or -not (Test-Path $pathTxt)) {
             throw 'Installing the app failed (see the messages above).'
         }
@@ -122,7 +133,7 @@ Remove-Item (Join-Path $Root 'update-parts.json') -ErrorAction SilentlyContinue 
 # 6. Shortcuts -------------------------------------------------------------
 Step 'Creating Start menu and desktop shortcuts'
 $shell = New-Object -ComObject WScript.Shell
-$places = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))
+$places = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) | Where-Object { $_ -and (Test-Path $_) }
 foreach ($dir in $places) {
     Remove-Item (Join-Path $dir 'Call Transcriber.lnk') -ErrorAction SilentlyContinue
     $lnk = $shell.CreateShortcut((Join-Path $dir 'Earshot.lnk'))

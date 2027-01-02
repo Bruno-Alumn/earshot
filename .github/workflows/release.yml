@@ -13,13 +13,17 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest        # (macOS machines can take longer than GitHub waits: v1.12.0 was never published)
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - name: Tag must match VERSION
-        run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}"
-      - name: Build Windows package
-        run: sudo apt-get update -q && sudo apt-get install -yq zsh rsync zip && zsh app/windows/make-zip.sh
+        run: test "v$(tr -d ' \t\r\n' < VERSION)" = "${GITHUB_REF_NAME}"
+      - name: Build and verify Windows package
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq zsh rsync zip && zsh app/windows/make-zip.sh
+          unzip -tq dist/CallTranscriber-Windows.zip
+          for f in VERSION install.cmd install.ps1 PLUGINS.md plugins/example-questions/manifest.json plugins/example-questions/main.js server/server.py server/sync.py server/voiceprint.py server/pyproject.toml server/uv.lock server/.python-version server/langwords.txt.gz server/dashboard/index.html app/desktop/package.json app/desktop/package-lock.json app/desktop/main.js app/desktop/page-hook.js app/desktop/store.js app/desktop/sync.js app/desktop/socks-relay.js app/windows/call_transcriber.pyw app/windows/icon.ico; do unzip -l dist/CallTranscriber-Windows.zip "CallTranscriber/$f" > /dev/null || { echo "missing: $f"; exit 1; }; done
       - name: Release notes = tag message
         # (the checkout step replaces the tag with a bare one that has no message: fetch the real one)
         run: |
@@ -29,5 +33,10 @@ jobs:
       - name: Publish release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh release create "${GITHUB_REF_NAME}" --title "Earshot ${GITHUB_REF_NAME}" --notes-file notes.md \
-            dist/CallTranscriber-Windows.zip
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/CallTranscriber-Windows.zip --clobber
+            gh release edit "${GITHUB_REF_NAME}" --title "Earshot ${GITHUB_REF_NAME}" --notes-file notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" --title "Earshot ${GITHUB_REF_NAME}" --notes-file notes.md \
+              dist/CallTranscriber-Windows.zip
+          fi

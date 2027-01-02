@@ -59,7 +59,7 @@ JSON
 # (JSON-quoted path, so spaces and quotes in it are safe)
 node -e "require('fs').writeFileSync(process.argv[1], 'require(' + JSON.stringify(process.argv[2]) + ');\n')" "$RES/app/index.js" "$DESKTOP/main.js"
 
-codesign --force --deep -s - "$APP" 2>/dev/null
+codesign --force --deep -s - "$APP"
 DEST="${CT_INSTALL_DIR:-$HOME/Applications}"     # (tests install elsewhere)
 DEST="${DEST:a}"                                 # (whole, so a name that starts with a dash isn't taken for an option)
 mkdir -p "$DEST"
@@ -95,6 +95,10 @@ rm -rf build || true                              # (250 MB; made afresh every t
 # "Update now" notes what is still to be installed: this was the app's part of it (the server's Python packages may be left)
 NOTE="$REPO/update-parts.json"
 if [ -f "$NOTE" ] && [ -z "${CT_INSTALL_DIR:-}" ]; then
-  if grep -q '"deps": true' "$NOTE"; then echo '{"rebuild": false, "app": false, "deps": true}' > "$NOTE"; else rm -f "$NOTE"; fi
+  if grep -qE '"deps"[[:space:]]*:[[:space:]]*true' "$NOTE"; then
+    printf '{"rebuild": false, "app": false, "deps": true}\n' > "$NOTE.tmp" && mv -f "$NOTE.tmp" "$NOTE"
+  else
+    rm -f "$NOTE"
+  fi
 fi
 echo "Installed: $DEST/Earshot.app"
