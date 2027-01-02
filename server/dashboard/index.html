@@ -2586,7 +2586,7 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape') closePop(); });
 // ------------------------------------------------------------ updates
 let upd = null, updDismissed = null;
 try { updDismissed = localStorage.getItem('ct-upd-dismissed'); } catch {}
-async function loadUpdate() { upd = await fetch('/api/update').then((r) => r.json()).catch(() => null); renderBanner(); }
+async function loadUpdate() { upd = await fetch('/api/update').then((r) => (r.ok ? r.json() : null)).catch(() => null); renderBanner(); }
 function renderBanner() {
   const b = $('#banner');
   const applied = upd?.applied;
@@ -3779,7 +3779,7 @@ async function renderSettingsPage(keepScroll, keyNote) {
       ${'voiceWatch' in ss ? sel('voiceWatch', 'Who is in voice', ss.voiceWatch || 'recorded', [['recorded', 'Servers I record'], ['all', 'All my servers'], ['off', 'Off']], 'Lists who is in each voice channel, under Calls and in People. It only reads what Discord already shows the main account.') : ''}
       ${sub('Updates')}
       ${tog('autoUpdate', 'Check for updates automatically', ss.autoUpdate !== false, 'Checks when the app starts and every 6 hours.')}
-      <div class="srow"><span><b>Version ${esc(upd?.current || '—')}</b><small>${upd?.available ? `${esc(upd.latest)} is available.` : upd?.checked ? `Last checked ${ago(upd.checked * 1000)}.` : ''}</small></span><button data-a="check">Check for updates</button></div>
+      <div class="srow" id="set-upd"><span><b>Version ${esc(upd?.current || '—')}</b><small>${upd?.applied?.ok ? `Updated to v${esc(upd.applied.version)}. Restart the app to finish.` : upd?.available ? `${esc(upd.latest)} is available.` : upd?.checked ? `Last checked ${ago(upd.checked * 1000)}.` : ''}</small></span><span class="keyin"><button data-a="check">Check for updates</button>${upd?.available && !upd?.applied?.ok ? '<button data-a="update" class="primary">Update now</button>' : ''}</span></div>
       ${sub('Plugins')}
       ${pluginList.length ? pluginList.map((pl) => tog('plugin:' + pl.id, esc(pl.name || pl.id), pl.enabled, esc((pl.description || '') + (pl.error ? ' · Error: ' + pl.error : '')))).join('') : '<div class="srow"><span><b>No plugins installed</b><small>Put a plugin folder in plugins/ and reopen Settings.</small></span></div>'}
       <div class="srow"><span><small>Plugins run inside Earshot and can read your transcripts. Only turn on plugins you trust. Changes apply when the dashboard reloads.</small></span>${desk ? '<button data-a="plugdir">Open plugins folder</button>' : ''}</div>
@@ -3860,11 +3860,30 @@ async function renderSettingsPage(keepScroll, keyNote) {
   on('delkey', () => setKey(''));
   on('how', () => openHowReads());
   on('plugdir', () => desk.openPluginsFolder?.());
+  const wireUpd = () => {
+    const row = page.querySelector('#set-upd'); if (!row) return;
+    const sm = row.querySelector('small'), acts = row.querySelector('.keyin');
+    if (sm && upd) sm.textContent = upd.applied?.ok ? `Updated to v${upd.applied.version}. Restart the app to finish.` : upd.available ? `${upd.latest} is available.` : upd.checked ? `Last checked ${ago(upd.checked * 1000)}.` : '';
+    const old = acts.querySelector('[data-a="update"]');
+    if (upd?.available && !upd?.applied?.ok) {
+      if (!old) {
+        const ub = document.createElement('button'); ub.dataset.a = 'update'; ub.className = 'primary'; ub.textContent = 'Update now';
+        acts.appendChild(ub);
+      }
+      acts.querySelector('[data-a="update"]').onclick = () => {
+        updDismissed = null; try { localStorage.removeItem('ct-upd-dismissed'); } catch {}
+        showView('calls'); applyUpdate();
+      };
+    } else old?.remove();
+  };
+  wireUpd();
   on('check', async (e) => {
     const b = e.currentTarget; msg('Checking…', b); b.disabled = true;
-    await fetch('/api/update/check', { method: 'POST', headers: { 'X-CT': '1' } }).catch(() => {}); await loadUpdate();
-    b.disabled = false; msg(upd?.available ? `${upd.latest} is available.` : upd?.error || 'You have the latest version.', b);
-    const sm = b.closest('.srow').querySelector('small'); if (sm && upd?.checked) sm.textContent = `Last checked ${ago(upd.checked * 1000)}.`;
+    const ok = await fetch('/api/update/check', { method: 'POST', headers: { 'X-CT': '1' } }).then((r) => r.ok).catch(() => false);
+    await loadUpdate();
+    b.disabled = false;
+    msg(!ok && !upd ? 'Couldn\'t check for updates.' : upd?.available ? `${upd.latest} is available.` : upd?.error || 'You have the latest version.', b);
+    wireUpd();
   });
   if (keyNote) msg(keyNote, keyBtn);
   settingsSpy(page);

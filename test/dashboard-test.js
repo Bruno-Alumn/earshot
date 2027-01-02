@@ -800,6 +800,23 @@ const tests = [
     h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
     ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
   }),
+  () => page('updating after pressing Later on the banner', { recs: base() }, async (h) => {
+    let upd = { current: '1.13.17', latest: 'v1.13.18', available: true, notes: 'Fixes', checked: noon / 1000 - 60, error: null, busy: false, applied: null };
+    let applied = 0;
+    await h.p.route(/\/api\/update/, (r) => {
+      const u = new URL(r.request().url());
+      if (u.pathname === '/api/update/apply') { applied++; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, version: '1.13.18' }) }); }
+      if (u.pathname === '/api/update/check') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(upd) });
+      return r.fulfill({ contentType: 'application/json', body: JSON.stringify(upd) });
+    });
+    await h.p.evaluate(() => loadUpdate()); await h.until(() => getComputedStyle(document.querySelector('#banner')).display !== 'none');
+    await h.p.click('#b-later');
+    ok('Later hides the banner', await h.p.evaluate(() => getComputedStyle(document.querySelector('#banner')).display === 'none'));
+    await h.p.evaluate(() => showView('settings')); await h.until(() => document.querySelector('#set-upd [data-a="update"]'));
+    await h.p.click('#set-upd [data-a="update"]');
+    await h.until(() => document.querySelector('#shell').dataset.view === 'calls' && /Updated to v1\.13\.18/.test(document.querySelector('#banner').innerText));
+    ok('Update now in Settings installs it and shows the banner', applied === 1 && await h.p.evaluate(() => !localStorage.getItem('ct-upd-dismissed')), applied);
+  }),
   () => page('a plugin that never finishes starting', { recs: base(), plugins: [{ id: 'stuck', name: 'Stuck', enabled: true, main: 'main.js', js: 'export default () => new Promise(() => {});' }, { id: 'fine', name: 'Fine', enabled: true, main: 'main.js', js: 'export default () => { window.__fine = true; };' }] }, async (h) => {
     ok('doesn\'t hold up the next one', await h.p.waitForFunction(() => window.__fine, null, { timeout: 14000 }).then(() => true, () => false));
   }),
