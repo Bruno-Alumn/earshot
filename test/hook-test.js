@@ -147,6 +147,20 @@ const TESTS = {
     step(6000);
     ok('late webpack + partial Discord stores complete discovery instead of locking out', partialFound && w2.__dtHook.storeDiag.result === 'ok' && w2.__dtHook.here() === '900000000000000001', [partialFound, w2.__dtHook.storeDiag, w2.__dtHook.here()]);
   }
+  // one person, two tracks: their microphone is the one heard, whatever a stream of theirs plays
+  {
+    let clk = 50000; const out = [], a = HOOK.indexOf('const owner = new Map();'), b = HOOK.indexOf('async function readTrack', a);
+    const c = { readers: new Map(), lastActive: new Map(), idName: new Map(), H: { chunks: 0 }, currentChannel: () => 'c', location: { origin: 'x' }, Date: { now: () => clk }, window: { postMessage: (m) => out.push(m.t) } };
+    require('vm').runInNewContext(HOOK.slice(a, b) + '\nthis.emit = emit; this.gone = (e) => { readers.delete(e.trackId); releaseOwner(e); };', c);
+    const add = (id, video, more = {}) => { const e = { trackId: id, userId: 'u', stream: { getVideoTracks: () => (video ? [1] : []) }, pc: { connectionState: 'connected' }, ...more }; c.readers.set(id, e); return e; };
+    const heard = (...es) => { out.length = 0; for (const e of es) c.emit(e, e.trackId, {}, 0.1); clk += 200; return out.join(); };
+    const cam = add('cam', true); ok('someone with their camera on, and one track, is heard', heard(cam) === 'cam', out);
+    const mic = add('mic', false); ok('when their microphone comes as its own track it takes over at once', heard(mic) === 'mic', out);
+    ok('and what their stream plays isn\'t written down as theirs', heard(cam, mic, cam) === 'mic', out);
+    c.gone(mic); clk += 2000; ok('without it the other track is heard again', heard(cam) === 'cam', out);
+    c.gone(cam); const was = add('old', false, { fromVoiceOp5: true }); heard(was); was.pc.connectionState = 'closed'; clk += 1600;
+    ok('after a reconnect the new track isn\'t held back by the closed one', heard(add('new', false)) === 'new', out);
+  }
   // who the page says was in the call: someone who left isn't told about for days, under a name they had then
   const users = {}, timers = [], posts = [], G = '800000000000000001', C = '900000000000000001', at = (n) => String(100000000000000000n + BigInt(n));
   let clock = Date.now(), inCall = [];

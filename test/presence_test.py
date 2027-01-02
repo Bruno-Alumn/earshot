@@ -355,5 +355,27 @@ P.check(now9 + 60_000); check(not P.open, "and someone is no longer shown once t
 obs(lobby(T9, {C1: [person(A)]}), T9); P.check(T9 - H1); check(not P.open, "also when the clock changes after the last report")
 obs(lobby(T9 + 1000, {C1: [person(A)]}), T9 + 1000); obs(lobby(T9 - 5000, {C1: [person(A)]}), T9 - 5000); check(A in P.open and not P.open[A]["cut"], "another window's slightly older report changes nothing")
 
+# --- the file was locked at the start: what was seen meanwhile and what is on disk come together, once
+pf = S.Presence().file; real = S.read_lines
+st = lambda i, u, s, e: {"id": i, "u": u, "c": C1, "g": G, "s": T + s, "e": T + e, "cut": False}
+kept = pf.read_text(encoding="utf-8") if pf.exists() else None
+pf.write_text("".join(json.dumps(x) + "\n" for x in (st("d1", A, 0, 100_000), st("d2", B, 0, 50_000))), encoding="utf-8")
+def locked(p):
+    if p == pf: raise PermissionError("locked")
+    return real(p)
+slept, S.time.sleep = S.time.sleep, lambda *_: None
+S.read_lines = locked
+try:
+    L = S.Presence(); L._set_closed([st("d2", B, 0, 90_000), st("n1", D, 0, 80_000)]); L.recompute(T + 200_000)
+    check({x["id"] for x in L.closed} == {"d2", "n1"}, "while the file is locked, what was seen since is there")
+finally:
+    S.read_lines, S.time.sleep = real, slept
+L.recompute(T + 200_000); L.recompute(T + 200_000)
+check(sorted(x["id"] for x in L.closed) == ["d1", "d2", "n1"], f"once it can be read, each stay is there once ({[x['id'] for x in L.closed]})")
+check(next(x for x in L.closed if x["id"] == "d2")["e"] == T + 90_000, "the longer end of a stay that went on is kept")
+check(len(L.by_user[A]) == 1 and len(L.by_user[B]) == 1, "nobody's stays are doubled")
+if kept is None: pf.unlink()
+else: pf.write_text(kept, encoding="utf-8")
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nall presence checks passed")
 sys.exit(1 if fails else 0)

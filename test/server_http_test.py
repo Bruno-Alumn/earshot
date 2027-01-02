@@ -39,8 +39,9 @@ root = Path(tempfile.mkdtemp()); atexit.register(shutil.rmtree, root, True)
 (root / "transcripts" / "2026-11-10.jsonl").write_text(json.dumps({"id": "a1", "t": 1794340800000, "end": 1794340801000, "user": "100000000000000012", "speaker": "Bo", "text": "hello", "ch": "900000000000000001"}) + "\n", encoding="utf-8")
 now = int(time.time() * 1000)
 (root / "presence.jsonl").write_text(json.dumps({"id": "s1", "u": "100000000000000012", "c": "900000000000000001", "g": "800000000000000001", "s": now - 7200000, "e": now - 3600000, "cn": "V1"}) + "\n", encoding="utf-8")
+(root / "go").touch()                             # (while this is there, the slow libraries below are through at once)
 for lib in ("mlx_vlm", "torch"):                  # a large library that takes a while to load, and then isn't there
-    (root / "slow").mkdir(exist_ok=True); (root / "slow" / f"{lib}.py").write_text("import time; print('loading a slow library', flush=True); time.sleep(2.5); raise ImportError('not here')", encoding="utf-8")
+    (root / "slow").mkdir(exist_ok=True); (root / "slow" / f"{lib}.py").write_text(f"import os, time; print('loading a slow library', flush=True); end = time.time() + 20\nwhile not os.path.exists({str(root / 'go')!r}) and time.time() < end: time.sleep(0.05)\nraise ImportError('not here')", encoding="utf-8")
 # says so when a day's file is read on the thread that carries live audio
 (root / "slow" / "sitecustomize.py").write_text('''import sys, threading
 def seen(event, args):
@@ -101,12 +102,12 @@ try:
         before = loading(); t0 = time.time(); info = json.loads(get("/api/persona/info")[2]); took = time.time() - t0; time.sleep(0.2)
         check(info["localAvailable"] and loading() == before and took < 2, f"opening the dashboard doesn't load the reading model's library ({took:.1f} s)")
     for path, lib in (("/api/persona/start?day=2026-11-10", "the reading model's library"), ("/api/models", "a speech library")):
-        said = loading(); slow = threading.Thread(target=get, args=(path,), kwargs={"X_CT": "1"}); slow.start()
+        (root / "go").unlink(); said = loading(); slow = threading.Thread(target=get, args=(path,), kwargs={"X_CT": "1"}); slow.start()
         end = time.time() + 10
         while sum("loading a slow library" in x for x in log) <= said and time.time() < end:
             time.sleep(0.02)
         t0 = time.time(); status, _, _ = get("/api/settings"); took = time.time() - t0
-        check(status == 200 and took < 1.5 and slow.is_alive(), f"while {lib} loads, the rest goes on ({took:.1f} s)"); slow.join()
+        check(status == 200 and took < 1.5 and slow.is_alive(), f"while {lib} loads, the rest goes on ({took:.1f} s)"); (root / "go").touch(); slow.join()
 
     # the live feed: this server's own page and the app only
     check(asyncio.run(ws(OWN)) is not None, "the dashboard gets the live feed")
@@ -128,15 +129,19 @@ try:
         check(get("/plugins/example-questions/main.js", Sec_Fetch_Site=site)[0] == 403, f"a {site} page can't load plugin files")
         check(get("/", Sec_Fetch_Site=site)[0] == 200, f"a {site} link to the dashboard opens it")
     check(get("/api/names", Origin="http://localhost:3000")[0] == 403, "a request from another origin is refused without Sec-Fetch-Site too")
-    for host in ("evil.example", f"127.0.0.1.evil.example:{PORT}", f"localhost.evil.example:{PORT}", "127.0.0.1:3000", "localhost:3000"):
+    for host in ("evil.example", f"127.0.0.1.evil.example:{PORT}", f"localhost.evil.example:{PORT}", "127.0.0.1:3000", "localhost:3000", "127.0.0.1", "localhost"):
         check(get("/api/state", Host=host)[0] == 403, f"addressed as {host}: refused")
     check(get("/api/state", Host="127.0.0.1:3000", Origin="http://127.0.0.1:3000")[0] == 403, "wrong-port Host + matching Origin: refused")
+    check(get("/api/state", Host=f"LOCALHOST:{PORT}")[0] == 200, "however its own name is written")
+    check(get("/api/plugins/enable?id=example-questions&on=1")[0] == 403 and get("/plugins/example-questions/main.js")[0] == 404, "a plugin can't be turned on without X-CT: 1")
     check(get("/api/settings?key=boost&value=high")[0] == 403, "/api/settings write without X-CT: 1 is refused")
     check(get("/api/qa?days=2026-11-10")[0] == 403, "/api/qa without X-CT: 1 is refused")
     check(get("/api/qa?days=2026-11-10", X_CT="1")[0] == 200, "/api/qa with X-CT: 1 succeeds")
     check(get("/plugins/example-questions/main.js")[0] == 404, "disabled plugin files return 404")
     check(get("/api/plugins/enable?id=example-questions&on=1", X_CT="1")[0] == 200, "enabling example-questions succeeds")
     check(get("/plugins/example-questions/main.js")[0] == 200, "enabled plugin files are served")
+    for p in ("..%2F..%2FVERSION", "../../VERSION", "..%5C..%5CVERSION", "plugin.json.bak", "main.py"):
+        check(get("/plugins/example-questions/" + p)[0] in (400, 403, 404), f"nothing outside an enabled plugin is served ({p})")
     check(get("/api/plugins/enable?id=example-questions&on=0", X_CT="1")[0] == 200, "disabling example-questions succeeds")
     check(get("/plugins/example-questions/main.js")[0] == 404, "re-disabled plugin files return 404 again")
     check(get("/api/sync/parts?names=qa,merges,archive,study", X_CT="1")[0] == 200, "/api/sync/parts without peer runs off-thread and returns 200")
@@ -194,7 +199,7 @@ try:
                 await asyncio.sleep(0.2)
         asyncio.run(stop())
         try:
-            srv.wait(8)
+            srv.wait(20)
         except subprocess.TimeoutExpired:
             pass
         reader.join(3)

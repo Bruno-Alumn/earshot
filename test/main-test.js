@@ -935,6 +935,25 @@ function preloadSafety() {
   } catch { threw = true; }
   ok('discord-preload ignores opaque origin without throwing DOMException', !threw && posted.length === 0, [threw, posted.length]);
 }
+// The account that stops being the main one is silent from then on, in its own window too.
+function demoted() {
+  const did = [], win = (id) => ({ setTitle: (t) => did.push(`${id} ${/listener/.test(t)}`), webContents: { setAudioMuted: (m) => did.push(`${id} muted ${m}`), reload: () => did.push(`${id} reload`) } });
+  const wins = { m: win('m'), l: win('l') }, accounts = [{ id: 'm', role: 'main', muted: false }, { id: 'l', role: 'listener', muted: true }];
+  const c = { accounts, acct: (id) => accounts.find((x) => x.id === id), mainAccount: () => accounts.find((x) => x.role === 'main'), winOf: (id) => wins[id], nameOf: (a) => a.id, hello() {}, saveAccounts: () => true, buildMenu() {}, broadcast() {}, accountSummary: (a) => a };
+  vm.createContext(c); vm.runInContext(cut('function setRole', 'function transcribeChannel') + '\nthis.role = setRole;', c);
+  c.role('l', 'main');
+  ok('the old main account is muted before its page loads again', did.indexOf('m muted true') >= 0 && did.indexOf('m muted true') < did.indexOf('m reload'), did);
+  ok('and nobody is unmuted by it', !did.some((x) => /muted false/.test(x)), did);
+}
+// "Transcribe a channel" waits for you to click Join: that channel is taken until then, and free again after 10 minutes.
+async function hintHolds() {
+  const hold = (ago) => { const x = world(), l2 = { id: 'l2', userId: '2', directory: x.a.directory }, r2 = { hint: { guildId: G, channelId: CH, at: Date.now() - ago }, status: { me: { id: '2' } }, statusAt: Date.now() };
+    x.cleared = []; x.c.clearJoinHint = (a) => x.cleared.push(a.id); x.c.accounts.push(l2); x.c.rt.set('l2', r2); x.c.winOf = (id) => (id === 'l1' ? x.w : null); x.c.createDiscord = () => {}; x.r2 = r2; return x; };
+  const x = hold(1000); x.c.tick(); await settle();
+  ok('no other account joins a channel one is waiting to join', !x.w.loads.length && !x.wc.clicks && !!x.r2.hint, [x.w.loads, x.wc.clicks]);
+  const y = hold(11 * 60000); y.c.tick(); await settle();
+  ok('until it has waited 10 minutes', y.w.loads.length === 1 && y.w.loads[0].endsWith(CH) && !y.r2.hint && y.cleared.join() === 'l2', [y.w.loads, y.r2.hint, y.cleared]);
+}
 async function autoJoinSafety22() {
   // Redirect off target channel sets cooldown so auto-join doesn't tight-loop reloads
   const x = world(); x.wc.getURL = () => 'https://discord.com/channels/@me';
@@ -949,7 +968,7 @@ async function autoJoinSafety22() {
   ok('aborted autoJoinChannel preserves r.autoJoined and avoids cooling down current channel', y.r.autoJoined === CH && !y.r.cooldowns?.[CH], [y.r.autoJoined, y.r.cooldowns]);
 }
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety, addAccountWithRealProxy, preloadSafety, autoJoinSafety22]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety, addAccountWithRealProxy, preloadSafety, autoJoinSafety22, demoted, hintHolds]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

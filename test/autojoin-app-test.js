@@ -126,7 +126,8 @@ const site = http.createServer((req, res) => {
   // it must not rejoin, and the dashboard's Auto switch must say it stopped.
   await sleep(3000);
   await app.evaluate(({ BrowserWindow }, SITE) => BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().startsWith(`http://localhost:${SITE}`))?.webContents.executeJavaScript('window.__joined = false'), SITE);
-  await sleep(12000);
+  await waitFor(async () => logs.join('').includes('stopped there'), 40);      // (it waits 10 s first, for a page that is only reloading)
+  await sleep(4000);                                                            // and then it stays out
   const kicked = await acc();
   console.log('AFTER KICK:', JSON.stringify(kicked?.channel?.name || null));
   if (!logs.join('').includes('stopped there')) fail('the controller should log that it stopped after the kick');
@@ -138,10 +139,8 @@ const site = http.createServer((req, res) => {
     console.log('AUTO PILL:', JSON.stringify(label));
     if (label !== 'Auto-join · 1 stopped') fail('the Auto switch should say "Auto-join · 1 stopped"; got ' + label);
     // Turning Auto off and on starts it there again.
-    await dash.click('#p-auto'); await sleep(800);
-    const off = await dash.getAttribute('#p-auto', 'aria-checked');
-    await dash.click('#p-auto'); await sleep(800);
-    const on = await dash.getAttribute('#p-auto', 'aria-checked');
+    const turned = async (to) => { await dash.click('#p-auto'); await waitFor(async () => await dash.getAttribute('#p-auto', 'aria-checked') === to, 15); return dash.getAttribute('#p-auto', 'aria-checked'); };
+    const off = await turned('false'), on = await turned('true');
     if (off !== 'false' || on !== 'true') fail(`the Auto switch should go off then on; got ${off} then ${on}`);
     const again = await waitFor(async () => (await acc())?.channel?.name === 'Standup', 40);
     console.log('AFTER AUTO OFF/ON, BACK IN STANDUP:', again);
@@ -175,7 +174,7 @@ const site = http.createServer((req, res) => {
   if (afterRestart?.channel) fail('after a kick and a restart the account must not rejoin; it went to ' + afterRestart.channel.name);
   clearInterval(seeder);
 
-  await app.evaluate(({ app }) => app.quit()); await sleep(2500); site.close();
+  { const gone = new Promise((r) => app.process().once('exit', r)); await app.evaluate(({ app }) => app.quit()).catch(() => {}); await Promise.race([gone, sleep(90000)]); } site.close();
   if (failed) { console.log(`\n${failed} FAILED`); console.log(logs.join('').split('\n').slice(-25).join('\n')); process.exit(1); }
   console.log('\nPASS'); process.exit(0);
 })().catch((e) => { console.error(e); site.close(); process.exit(1); });

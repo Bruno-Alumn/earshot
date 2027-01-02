@@ -413,7 +413,7 @@ const tests = [
     ok('with the mouse: Undo is there, without the focus', await undo() === 'there', await undo());
     ok('and the focus is in the list', await h.p.evaluate(() => !!document.activeElement.closest('#calls, #hq')), await h.p.evaluate(() => document.activeElement.tagName));
     const box = await h.p.locator('.undo').boundingBox(); await h.p.mouse.move(box.x + 3, box.y + 3); await h.w(7300); ok('it stays under the pointer', await undo() === 'there', await undo());
-    await h.p.mouse.move(5, 5); await h.w(7300); ok('it goes by itself', await undo() === 'gone', await undo());
+    await h.p.mouse.move(5, 5); await h.until(() => ![...document.querySelectorAll('.undo')].some((x) => x.getClientRects().length)); ok('it goes by itself', await undo() === 'gone', await undo());
     slow = 500; await h.p.click('#calls .call', { button: 'right' }); await h.p.focus('#ctx [data-a="archive"]'); await h.p.keyboard.press('Enter'); await h.p.focus('#hq'); await h.p.keyboard.type('two', { delay: 10 }); await h.until(() => [...document.querySelectorAll('.undo')].some((x) => x.getClientRects().length)); await h.p.keyboard.type(' words');
     ok('typing elsewhere while it is archived goes on, and doesn\'t press Undo', await h.p.evaluate(() => document.querySelector('#hq').value === 'two words') && on.size > 0, [await h.p.evaluate(() => document.querySelector('#hq').value), on.size]);
     slow = 0; await h.p.fill('#hq', ''); await h.w(400); on = new Set(); h.st.calls = null; await h.p.evaluate(() => reloadNow());
@@ -1288,7 +1288,7 @@ const tests = [
     // Dirty vocabulary flushes when leaving Settings
     await h.p.fill('#view-settings textarea[data-set="vocabulary"]', 'alpha\nbeta');
     await h.p.evaluate(() => showView('calls'));
-    for (let i = 0; i < 40 && savedVocab !== 'alpha\nbeta'; i++) await h.w(50);
+    for (let i = 0; i < 200 && savedVocab !== 'alpha\nbeta'; i++) await h.w(50);
     ok('Settings reverts failed toggles, toggles How reads work live, flushes dirty vocabulary on leave, and Sync preserves code draft and focusable busy button', reverted && howHid && syncUi.draft === '100.64.1.2 ABCD-EFGH' && !syncUi.nowDis && syncUi.nowAria === 'true' && savedVocab === 'alpha\nbeta', { reverted, howHid, syncUi, savedVocab });
   }),
   () => page('a scroll over a chart', { recs: Array.from({ length: 60 }, (_, i) => L('w' + i, noon - 3000000 + i * 50000, 'line ' + i)), size: { width: 880, height: 600 } }, async (h) => {

@@ -8,14 +8,18 @@
 // text is checked: only microphones, sound, who transcribes, and Transcribe a channel.
 const { _electron: electron } = require('playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
-const SCRATCH = path.resolve(process.argv[2]);
+const SCRATCH = path.resolve(process.argv[2] || fs.mkdtempSync(path.join(require('os').tmpdir(), 'ct-multi-')));
 fs.mkdirSync(SCRATCH, { recursive: true });
 const DESKTOP = path.join(__dirname, '..', 'app', 'desktop');
-const [PORT, SITE] = require('./ports')(2);
+const [SITE, ...PORTS] = require('./ports')(4);
+let PORT = PORTS[0];          // one for each of the three starts: the one before may still be letting go of its own
 const exe = process.env.EXE || (process.platform === 'darwin'
   ? path.join(DESKTOP, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
   : path.join(DESKTOP, 'node_modules', 'electron', 'dist', 'electron.exe'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// until it has really gone (a busy CI Mac has taken over 20 s)
+const quit = async (app) => { const gone = new Promise((r) => app.process().once('exit', () => r(true))); await app.evaluate(({ app }) => app.quit()).catch(() => {}); if (!await Promise.race([gone, sleep(90000)])) fail('the app was still running 90 s after it was told to quit'); };
+const until = async (f, secs) => { for (const end = Date.now() + secs * 1000; Date.now() < end; await sleep(300)) if (await f()) return true; return false; };
 let failed = false;
 const NO_MODEL = process.env.HF_HUB_OFFLINE === '1';
 const fail = (m) => { console.log('FAIL', m); failed = true; };
@@ -29,14 +33,14 @@ const site = http.createServer((req, res) => {
 }).listen(SITE);
 
 async function scenario(name, listenerQuery) {
-  console.log(`\n== ${name}`);
+  console.log(`\n== ${name}`); PORT = PORTS.pop();
   const dir = path.join(SCRATCH, name), out = path.join(dir, 'tx'), ud = path.join(dir, 'userdata');
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(ud, { recursive: true });
   fs.writeFileSync(path.join(ud, 'accounts.json'), JSON.stringify([
     { id: 'main', role: 'main', partition: 'persist:test-main', testQuery: 'me=1' },
     { id: 'l1', role: 'listener', partition: 'persist:test-l1', muted: true, testQuery: listenerQuery },
   ]));
-  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP],
+  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP], timeout: 120000,
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/`, CT_USER_DATA: ud,
       CT_SERVER_ARGS: `--out ${out} ${process.env.SERVER_ARGS || ''}` } });
   const logs = []; app.process().stdout.on('data', (d) => logs.push(String(d))); app.process().stderr.on('data', (d) => logs.push(String(d)));
@@ -76,7 +80,7 @@ async function scenario(name, listenerQuery) {
   console.log('ACCOUNTS', JSON.stringify((st?.accounts || []).map((a) => ({ role: a.role, ch: a.channel?.name, capturing: a.capturing, present: a.present.length }))), 'own', JSON.stringify(st?.own));
   if (!NO_MODEL) await sleep(20000);
   const calls = await get('/api/calls');
-  await app.evaluate(({ app }) => app.quit()); await sleep(3000);
+  await quit(app);
   const lines = fs.existsSync(out) ? fs.readdirSync(out).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(out, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))) : [];
   for (const l of lines) console.log(`  ${l.speaker.padEnd(15)} [${l.chName}] ${l.text.slice(0, 60)}`);
   console.log('CALLS', JSON.stringify((calls || []).map((c) => `${c.chName}: ${c.lines} lines`)));
@@ -84,19 +88,20 @@ async function scenario(name, listenerQuery) {
 }
 
 async function transcribeFlow() {
-  console.log('\n== transcribe a channel');
+  console.log('\n== transcribe a channel'); PORT = PORTS.pop();
   const dir = path.join(SCRATCH, 'pick'), out = path.join(dir, 'tx'), ud = path.join(dir, 'userdata');
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(ud, { recursive: true });
   fs.writeFileSync(path.join(ud, 'accounts.json'), JSON.stringify([
     { id: 'main', role: 'main', partition: 'persist:test-main', testQuery: 'me=1' },
     { id: 'l1', role: 'listener', partition: 'persist:test-l1', muted: true, testQuery: 'set=b&me=2' },
   ]));
-  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP],
+  const app = await electron.launch({ executablePath: exe, args: [...require('./quiet'), DESKTOP], timeout: 120000,
     env: { ...process.env, CT_TEST: '1', CT_PORT: String(PORT), CT_DISCORD_URL: `http://localhost:${SITE}/`, CT_USER_DATA: ud, CT_SERVER_ARGS: `--out ${out}` } });
   for (let i = 0; i < 240 && !(NO_MODEL ? await get('/api/state') : (await get('/api/state'))?.modelReady); i++) await sleep(500);
   let dash;
   for (let i = 0; i < 60 && !dash; i++) { dash = app.windows().find((w) => w.url().startsWith(`http://127.0.0.1:${PORT}`)); await sleep(300); }
-  await sleep(10000);                                  // accounts report their servers
+  await until(() => dash.evaluate(async () => (await window.ctApp.accounts()).guilds.some((g) => g.accounts.length && g.channels.some((c) => c.name === 'Voice 4'))), 40);      // accounts report their servers
+  await sleep(3000);
   const info = await dash.evaluate(() => window.ctApp.accounts());
   console.log('DIRECTORY', JSON.stringify(info.guilds.map((g) => `${g.name}: ${g.channels.map((c) => c.name).join('/')} [${g.accounts.join(',')}]`)));
   if (!info.guilds.some((g) => g.channels.some((c) => c.name === 'Voice 4'))) fail('channel directory missing');
@@ -107,13 +112,15 @@ async function transcribeFlow() {
   const r = await dash.evaluate(() => window.ctApp.transcribe('900000000000000001', '700000000000000001'));
   console.log('ASSIGNED', JSON.stringify(r));
   if (r.account !== 'l1') fail('should pick the free listener');
-  await sleep(4500);
+  await until(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => /Join Voice/.test(w.getTitle()))), 20);
+  await sleep(1500);
   const lw = app.windows().find((w) => w.url().includes('set=b'));
   const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()).find((t) => /Join Voice/.test(t)));
   const outline = await lw.evaluate(() => getComputedStyle(document.querySelector('#join')).outlineStyle);
   console.log('HINT title:', title, '| join button outline:', outline, '| url ch:', new URL(lw.url()).searchParams.get('ch'));
   if (!title || outline !== 'solid') fail('Join Voice not highlighted');
-  await lw.click('#join'); await sleep(9000);
+  await lw.click('#join');
+  await until(async () => ((await get('/api/state'))?.accounts || []).find((a) => a.account === 'l1')?.channel?.name === 'Voice 4', 30);
   const st = await get('/api/state');
   const l1 = (st.accounts || []).find((a) => a.account === 'l1');
   const title2 = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()).filter((t) => /Discord ·/.test(t)));
@@ -122,7 +129,7 @@ async function transcribeFlow() {
   const again = await dash.evaluate(() => window.ctApp.transcribe('900000000000000001', '700000000000000002'));
   console.log('SECOND PICK (listener busy, main free)', JSON.stringify(again));
   if (again.account !== 'main') fail('second channel should go to the next free account');
-  await app.evaluate(({ app }) => app.quit()); await sleep(3000);
+  await quit(app);
 }
 
 (async () => {
