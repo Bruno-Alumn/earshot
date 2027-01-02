@@ -1390,6 +1390,9 @@ function visibleLines() {
 }
 function renderFeed(onlyAppend = false, around = null) {
   const feed = $('#feed');
+  // reading back, with People, the study or Settings open: the lines there have no place on screen to come back to, so it
+  // is drawn when the calls are shown again
+  if (!onlyAppend && !around && !feedFollow && curView !== 'calls') { feedStale = true; if (lines.length > shownLines.length) $('#jump').style.display = 'block'; return; }
   const keepTop = feed.scrollTop;
   // reading back during a full redraw: remember the first line on screen and where
   // it sits, and put it back there afterwards (lines above it may come or go)
@@ -2108,10 +2111,11 @@ document.querySelectorAll('#tl-range button').forEach((b) => b.onclick = () => {
 
 // ------------------------------------------------------------ words
 function renderWords() {
+  if (!panelShown('words')) return;       // (hidden by default: counting every word of a long log for each new line is a lot of work for nobody)
   const counts = new Map();
   for (const r of lines) {
     if ((filter && keyOf.get(r) !== filter) || !own(r)) continue;
-    for (let w of r.text.toLowerCase().replace(/[^a-z0-9' ]/g, ' ').split(/\s+/)) {
+    for (let w of r.text.toLowerCase().replace(/’/g, "'").replace(/[^a-z0-9' ]/g, ' ').split(/\s+/)) {
       w = w.replace(/^'+|'+$/g, '');
       if (w.length < 3 || STOP.has(w) || /^\d+$/.test(w)) continue;
       counts.set(w, (counts.get(w) || 0) + 1);
@@ -2774,7 +2778,7 @@ const STAR_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="curre
 // Several calls can be live at once (one per account/voice channel).
 const liveChannels = () => new Set([...(liveState?.accounts || []).filter((a) => a.inCall && a.channel?.id).map((a) => a.channel.id),
   ...(liveState?.ext?.inCall && liveState.ext.channel?.id ? [liveState.ext.channel.id] : [])]);
-const isLiveCall = (c) => !!c && partsOf(c).some((p) => p.day === today() && Date.now() - p.end < GAP && (c === calls[0] || (!!calls[0] && partsOf(calls[0]).includes(p)) || (!!p.ch && liveChannels().has(p.ch))));
+const isLiveCall = (c) => { const d = today(), now = Date.now(); return !!c && partsOf(c).some((p) => p.day === d && now - p.end < GAP && (c === calls[0] || (!!calls[0] && partsOf(calls[0]).includes(p)) || (!!p.ch && liveChannels().has(p.ch)))); };
 const liveCallCount = () => channels.filter(isLiveCall).length;
 // What opens on the right is a channel: every call in it as one log (see rebuildChannels)
 const channelOf = (call) => call ? channels.find((x) => x.calls.includes(call)) : null;
@@ -2817,7 +2821,10 @@ function rebuildChannels() {
       day: parts[0].day, start: parts[0].start, end: Math.max(...parts.map((p) => p.end)),
       people: [...talk.keys()].sort((a, b) => talk.get(b) - talk.get(a)),
       lines: sum(cs, 'lines'), words: sum(cs, 'words'), total: sum(cs, 'total') };
-  }).sort((a, b) => b.end - a.end);
+  });
+  // live ones first, then the latest call first. (By when calls started: by the last line, two live calls changed places at each one.)
+  const lv = new Set(channels.filter(isLiveCall));
+  channels.sort((a, b) => lv.has(b) - lv.has(a) || b.parts.at(-1).start - a.parts.at(-1).start);
 }
 let archOpen = false;
 try { archOpen = localStorage.getItem('ct-arch-open') === '1'; } catch {}
@@ -3520,7 +3527,7 @@ function applyLayout() {
   $('#kpis').style.display = curLayout.kpis === false ? 'none' : '';
   if (feed) { feedFollow ? pinFeed() : (feed.scrollTop = keepTop); }
   if (editing) decorateLayout();
-  requestAnimationFrame(() => { const s = stats(); renderActivity(s); renderTimeline(s); if (panelShown('persona')) renderPers(); renderSpotlight(); });
+  requestAnimationFrame(() => { const s = stats(); renderActivity(s); renderTimeline(s); renderWords(); if (panelShown('persona')) renderPers(); renderSpotlight(); });
   emit('layout', curLayout);
 }
 function changeLayout(fn) { const back = layoutFocus(); fn(curLayout); saveLayout(); applyLayout(); back?.(); }
@@ -5143,9 +5150,13 @@ async function showCall(fresh = false) {
 function reveal(c) { if (c) { closedGroups.delete(c.srvKey || srvKey(c)); saveClosed(); } }
 // id: a channel ('ch:…') or one of its calls; scrollToT: the time of a line to open at
 async function openCall(id, scrollToT) {
+  const find = () => channels.find((x) => x.id === id) || channelOf(callById(id));
+  let ch = find();
+  if (!ch) {                          // (a call this page hasn't heard of yet)
+    const read = await loadCalls(); ch = read && find();
+    if (!ch) return toast(read ? 'That call is not in your transcripts any more.' : 'Could not read your calls. Is Earshot still running?');
+  }
   feedFollow = !scrollToT;            // opening at a search hit: stay there
-  const ch = channels.find((x) => x.id === id) || channelOf(calls.find((c) => c.id === id || partsOf(c).some((p) => p.id === id)));
-  if (!ch) return;
   selected = ch === channelOf(calls[0]) && isLiveCall(ch) && liveCallCount() <= 1 && !scrollToT ? 'live' : ch.id;
   reveal(ch);
   filter = null; query = ''; $('#q').value = '';
@@ -5164,6 +5175,17 @@ function goToLine(scrollToT) {
     el.classList.remove('new'); void el.offsetWidth; el.classList.add('new');
   }
   return !!el;
+}
+// A call, or the call a part is in, by its id: the day and the start of its first line. The server's id changes when an
+// earlier line comes in late or that line is rewritten, and the one here is from when the list was read. So without an
+// exact match it is the call of that day going on at that time that started nearest to it (as the server finds them).
+function callById(id) {
+  const same = calls.find((c) => c.id === id || partsOf(c).some((p) => p.id === id));
+  if (same) return same;
+  const [day, at] = String(id).split('@'), t = +at;
+  let best, off = Infinity;
+  for (const c of t ? calls : []) for (const p of partsOf(c)) if (p.day === day && t >= p.start - 60000 && t <= p.end && Math.abs(p.start - t) < off) { best = c; off = Math.abs(p.start - t); }
+  return best;
 }
 let callsAgain = 0, callsAsk = 0, callsGot = 0;
 // the call a line belongs to: the open call in its channel (several can run at once), and which part of it
@@ -5218,7 +5240,7 @@ async function loadCalls() {
 // history search (sidebar)
 let hq = '', hqTimer;
 // a hit's channel in the list (the server says which call it is in)
-const hitChannel = (h) => h.call ? channelOf(calls.find((c) => c.id === h.call || partsOf(c).some((p) => p.id === h.call))) : null;
+const hitChannel = (h) => h.call ? channelOf(callById(h.call)) : null;
 let hqHits = [], hqTotal = 0, hqCh = '', hqFailed = false;
 function renderHits() {
   if (hqFailed) {
@@ -5233,7 +5255,7 @@ function renderHits() {
   const more = hqTotal > hqHits.length ? ` of ${hqTotal.toLocaleString()}` : '';
   const pick = chs.length > 1 ? `<select id="hq-ch" aria-label="Show matches from one channel"><option value="">All channels</option>${chs.map((c) => `<option value="${esc(c.id)}"${c.id === hqCh ? ' selected' : ''}>${esc(chTitle(c))}${c.guildName ? ' · ' + esc(c.guildName) : ''}</option>`).join('')}</select>` : '';
   $('#calls').innerHTML = `<div class="hits-h"><div class="group">${shown.length.toLocaleString()}${hqCh ? '' : more} ${shown.length === 1 && !more ? 'match' : 'matches'}</div>${pick}</div>` + (shown.map(({ h, ch }) => `
-      <button class="hit" data-ch="${esc(ch?.id || '')}" data-t="${h.t}" title="Open ${esc(ch ? chTitle(ch) : 'this channel')} at this line">
+      <button class="hit" data-ch="${esc(ch?.id || h.call || '')}" data-t="${h.t}" title="Open ${esc(ch ? chTitle(ch) : 'this channel')} at this line">
         <div class="m0">${CH_ICON}${esc(h.chName || (ch && chTitle(ch)) || 'Unknown channel')}${h.guildName ? ' · ' + esc(h.guildName) : ''}</div>
         <div class="m1">${dayLabel(h.day)} ${fmtHM(h.t)}</div>
         <div class="m2"><b>${highlight(h.speaker, hq)}</b> ${highlight(h.text, hq)}${h.bg && bgMode() !== 'show' ? '<span class="bgtag">background</span>' : ''}</div>
@@ -5256,7 +5278,10 @@ async function searchAll() {
   renderHits();
 }
 
-function renderAll() { rebuildKeys(); const s = stats(); renderKPIs(s); renderBars(s); renderActivity(s); renderTimeline(s); renderWords(); renderFeed(); renderState(); if (panelShown('persona')) renderPers(); renderSpotlight(); }
+// "to now", "now" and "Today" are only true while the call goes on and the day lasts: when that changes, it is all drawn again
+let drawnAs = '';
+const drawAs = () => today() + isToday();
+function renderAll() { drawnAs = drawAs(); rebuildKeys(); const s = stats(); renderKPIs(s); renderBars(s); renderActivity(s); renderTimeline(s); renderWords(); renderFeed(); renderState(); if (panelShown('persona')) renderPers(); renderSpotlight(); }
 let qTimer; $('#q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { query = $('#q').value.trim(); feedFollow = true; renderFeed(); }, 120); };
 const narrowSide = matchMedia('(max-width: 999px)');
 // the list floats over the dashboard on narrow windows and in compact view (at every width)
@@ -5341,14 +5366,15 @@ function connect() {
       if (c && daysOf(c).some((x) => touched.has(x))) {
         feedStale = true;       // until that redraw, a new line can't simply be added to what's drawn
         // rewrites come a few seconds after each line: one redraw for a burst of them
-        throttle('replace', 800, () => { const cc = currentCall(); if (!cc) return; allLines = callRecs(cc); lines = linesOf(cc, allLines); renderAll(); });   // renderFeed keeps the reader's place
+        if (document.hidden) { allLines = callRecs(c); lines = linesOf(c, allLines); feedDirty = true; }
+        else throttle('replace', 800, () => { const cc = currentCall(); if (!cc) return; allLines = callRecs(cc); lines = linesOf(cc, allLines); renderAll(); });   // renderFeed keeps the reader's place
       }
       // the sidebar's line and word counts for calls that changed
       for (const cc of calls) if (daysOf(cc).includes(d) && daysOf(cc).every((x) => dayCache.has(x))) {
         const ls = linesOf(cc, callRecs(cc)).filter((x) => !x.bg);   // as the server counts them
         if ((m.lines || []).some((x) => x.t >= cc.start && x.t <= cc.end)) { cc.lines = ls.length; cc.words = ls.reduce((n, x) => n + x.text.split(/\s+/).length, 0); }
       }
-      renderCalls();
+      if (document.hidden) feedDirty = true; else renderCalls();
       setTimeout(() => emit('replace', m), 0);
     }
     else if (m.type === 'line') {
@@ -5391,7 +5417,11 @@ function connect() {
   };
   ws.onclose = () => { liveState = null; renderState(); if (voiceData) { voiceData = null; voiceSig = ''; voiceAt = 0; renderCalls(); } setTimeout(connect, backoff = Math.min(backoff * 2, 5000)); };
 }
-setInterval(() => { if (!document.hidden && isToday() && lines.length) { const s = stats(); renderActivity(s); renderTimeline(s); } }, 5000);
+setInterval(() => {
+  if (document.hidden || !lines.length) return;
+  if (drawnAs !== drawAs()) { renderWhere(); renderAll(); }
+  else if (isToday()) { const s = stats(); renderActivity(s); renderTimeline(s); }
+}, 5000);
 setInterval(() => { if (!document.hidden) renderCalls(); else feedDirty = true; }, 30000);     // "LIVE" badge & durations age out
 addEventListener('resize', () => { const s = stats(); renderActivity(s); renderTimeline(s); });
 // Charts follow their panel's size (compact-mode panels resize as content and the window change).

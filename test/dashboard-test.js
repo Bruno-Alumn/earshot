@@ -255,7 +255,7 @@ const tests = [
       ok('and keeps focus through the redraw', await h.p.evaluate((s) => document.activeElement.matches(s), sel), await h.p.evaluate(() => document.activeElement.outerHTML.slice(0, 80)));
       await h.p.keyboard.press(' '); ok('Space takes the filter off', await h.p.evaluate(() => !filter));
     }
-    await h.p.evaluate(() => document.querySelector('#layout').append(document.querySelector('#words').closest('.card')));   // (this panel is off by default)
+    await h.p.evaluate(() => changeLayout((L) => L.cols[1].panels.push({ id: 'words', grow: 0 })));   // (this panel is off by default)
     await h.p.focus('#words .word'); await h.p.keyboard.press('Enter');
     ok('a word under Most said searches for it', await h.p.evaluate(() => query === 'elephant' && document.querySelectorAll('#feed .line').length === 1));
     await h.p.focus('#calls .more'); await h.p.evaluate(() => renderCalls());
@@ -582,6 +582,60 @@ const tests = [
     await h.p.setViewportSize({ width: 1400, height: 900 }); await h.w(100); ok('also when the window changes', /^\+\d+$/.test(await on()), await on());
     await h.p.keyboard.press('Enter'); ok('and on the button when it opens the list', await on() === 'less', await on());
   }),
+  () => page('a call whose first sentence came last', { recs: [L('o1', noon - 3 * 3600000, 'an older call')], split: 'server' }, async (h) => {
+    await h.shows(1);
+    await h.line(L('b', noon + 3000, 'yeah', C1, { user: BOB, speaker: 'Bob' })); await h.shows(2);      // the call is read from the server now, under this line's time
+    await h.line({ ...L('a', noon, 'a very long first sentence'), end: noon + 8000 });
+    for (let i = 0; i < 60; i++) await h.line(L('n' + i, noon + 10000 + i * 1000, i === 5 ? 'the walrus arrives' : 'more talk ' + i));
+    const marked = () => h.p.evaluate(() => document.querySelector('#feed .line.new[data-t="' + window.__t + '"] .text')?.textContent);
+    const hit = async (r, call) => { h.st.hits = [{ day: dayOf(r.t), t: r.t, speaker: r.speaker, text: r.text, chName: r.chName, guildName: r.guildName, call }]; await h.p.evaluate((t) => { window.__t = t; }, r.t); await h.p.fill('#hq', ''); await h.p.fill('#hq', r.text); await h.until((c) => hqHits[0]?.call === c && !!document.querySelector('#calls .hit'), call); };
+    const w = h.st.recs.find((r) => /walrus/.test(r.text));
+    await hit(w, serverCalls(h.st.recs).find((c) => c.start === noon).id); await h.p.click('#calls .hit'); await h.w(150);
+    ok('a search hit in it opens at its line', await marked() === w.text, await marked());
+    // a call from the other computer that this page hasn't heard of
+    const far = L('z', noon - 86400000, 'said on the other computer', C2); h.st.recs.push(far);
+    await hit(far, serverCalls(h.st.recs).find((c) => c.ch === C2.ch).id); await h.p.click('#calls .hit'); await h.until((t) => document.querySelector(`#feed .line.new[data-t="${t}"]`), far.t);
+    ok('a hit in a call it didn\'t know opens too', await marked() === far.text, await marked());
+    await hit(far, '2020-01-01@1'); await h.p.evaluate(() => { feedFollow = true; }); await h.p.click('#calls .hit'); await h.until(() => /not in your transcripts/.test(document.querySelector('#toast')?.textContent || ''));
+    ok('a call that is gone is said, and nothing else changes', await h.p.evaluate(() => /not in your transcripts any more/.test(document.querySelector('#toast')?.textContent || '') && feedFollow));
+  }),
+  () => page('reading back with another page open', { recs: Array.from({ length: 2400 }, (_, i) => L('k' + i, noon - 2460000 + i * 1000, 'line ' + i)) }, async (h) => {
+    await h.shows(600);
+    const first = () => h.p.evaluate(() => { const f = document.querySelector('#feed'), top = f.getBoundingClientRect().top; return [...f.querySelectorAll('.line')].find((x) => x.getBoundingClientRect().bottom > top + 1)?.querySelector('.text').textContent; });
+    await h.p.evaluate(() => goToLine(lines[700].t)); await h.p.evaluate(() => { feedFollow = false; }); const was = await first();
+    await h.p.evaluate(() => showView('settings'));
+    await h.send({ type: 'replace', ids: ['k2390'], lines: [L('k2390', noon - 70000, 'written again')] }); await h.w(1000);
+    await h.line(L('late', noon - 65500, 'came in late')); await h.line(L('new', noon, 'the newest'));
+    await h.p.evaluate(() => showView('calls')); await h.until(() => lastRenderedCount > 0 && document.querySelector('#feed').clientHeight > 0); await h.w(150);
+    ok('the place is kept', await first() === was && /line (69\d|70\d|68\d)/.test(was), [was, await first()]);
+    await h.p.click('#jump'); await h.until(() => document.querySelector('#feed').textContent.includes('the newest'));
+    const f = await h.feed(); ok('and what came meanwhile is there', ['written again', 'came in late', 'the newest'].every((x) => f.includes(x)), f.slice(-4));
+  }),
+  () => page('two calls at once', { recs: [L('x', noon - 500000, 'hi'), L('y', noon - 400000, 'hi', C2), L('o', noon - 86400000, 'old', { ...C1, ch: '900000000000000003', chName: 'V3' })], split: 'server' }, async (h) => {
+    await h.shows(1);
+    await h.send(live([], { accounts: [C1, C2].map((c, i) => ({ account: 'a' + i, role: i ? 'listener' : 'main', inCall: true, channel: { id: c.ch, name: c.chName } })) }));
+    const order = new Set();
+    for (let i = 0; i < 6; i++) { await h.line(L('l' + i, noon - 5000 + i * 800, 'line', i % 2 ? C1 : C2)); order.add(await h.p.evaluate(() => { renderCalls(); return [...document.querySelectorAll('#calls .call .ch')].map((x) => x.textContent).join(); })); }
+    ok('they keep their places in the list', same([...order], ['V2,V1,V3']), [...order]);
+  }),
+  () => page('a call that is over', { recs: [L('y', noon - 86400000, 'yesterday'), L('a', noon - 3000, 'today')], split: 'server' }, async (h) => {
+    await h.shows(2);
+    const sep = () => h.p.evaluate(() => [[...document.querySelectorAll('.callsep')].at(-1)?.textContent, /now/.test(document.querySelector('#tl').textContent)]);
+    const on = await sep(); await h.p.evaluate(() => __later(3 * 3600000));
+    await h.until(() => !/to now/.test([...document.querySelectorAll('.callsep')].at(-1)?.textContent));
+    ok('says from when to when, no longer "to now"', /^Today · .* to now$/.test(on[0]) && on[1] && /^Today · .* to .*· 1s$/.test((await sep())[0]) && !(await sep())[1], [on, await sep()]);
+    await h.p.evaluate(() => __later(12 * 3600000)); await h.until(() => /^Yesterday/.test([...document.querySelectorAll('.callsep')].at(-1)?.textContent));
+    ok('and the next day that it was yesterday', /^Yesterday · /.test((await sep())[0]), await sep());
+  }),
+  () => page('a hidden window', { recs: base() }, async (h) => {
+    await h.shows(2);
+    await h.p.evaluate(() => { window.__hide = true; Object.defineProperty(document, 'hidden', { get: () => window.__hide }); window.__drawn = 0; for (const f of ['renderAll', 'renderFeed', 'renderCalls']) { const was = window[f]; window[f] = (...a) => { window.__drawn++; return was(...a); }; } });
+    await h.line(L('n', noon, 'first try')); h.st.recs.pop(); h.st.recs.push(L('n2', noon, 'second try'));
+    await h.send({ type: 'replace', ids: ['n'], lines: [L('n2', noon, 'second try')] }); await h.w(1000);
+    ok('draws nothing for a line that is written again', await h.p.evaluate(() => window.__drawn) === 0, await h.p.evaluate(() => window.__drawn));
+    await h.p.evaluate(() => { window.__hide = false; document.dispatchEvent(new Event('visibilitychange')); });
+    ok('and shows it when it is back', same(await h.feed(), ['old one', 'old two', 'second try']), await h.feed());
+  }),
   () => page('a nickname in another server', { recs: [L('a', noon - 90000, 'at home', C1, { speaker: 'Mum' }), L('p', noon - 80000, 'hi', C1, { user: BOB, speaker: 'user-0012' }), L('b', noon - 3600000, 'raid time', ELSE, { speaker: 'DragonSlayer99' })], split: 'server' }, async (h) => {
     await h.shows(2); await h.send(live([{ user: ALICE, name: 'DragonSlayer99', ch: ELSE.ch }])); await h.p.evaluate((b) => { names[b] = 'Bob'; renderAll(); }, BOB);
     const who = () => h.p.evaluate(() => [...document.querySelectorAll('#feed .who')].map((x) => x.textContent.trim()));
@@ -605,6 +659,13 @@ const tests = [
     const d = await h.p.evaluate(() => { const ls = []; for (let i = 0; i < 38; i++) for (const hour of [0, 23]) { const t = new Date(2026, 1, 10 + i, hour, 30).getTime(); ls.push({ t, end: t + 60000, user: '100000000000000011', speaker: 'Alice', text: 'x' }); }
       allLines = lines = ls; rebuildKeys(); range = 0; renderActivity(stats()); const s = document.querySelector('#act'); return [...s.querySelectorAll('.hit')].map((x) => s.__tip(x)); });
     ok('each day has its own lines', d.length === 38 && d.every((x) => /Alice: 2m 00s/.test(x)) && /Mar 8</.test(d[26]), d.map((x) => x.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).slice(24, 30));
+  }),
+  () => page('"Most said" while it isn\'t shown', { recs: [L('a', noon - 60000, 'pineapple pineapple'), L('b', noon - 50000, 'don’t say pineapple')] }, async (h) => {
+    await h.shows(2);
+    const words = () => h.p.evaluate(() => [...document.querySelectorAll('#words .word b')].map((x) => x.textContent));
+    ok('counts nothing', !(await h.p.evaluate(() => panelShown('words'))) && same(await words(), []), await words());
+    await h.p.evaluate(() => changeLayout((L) => L.cols[1].panels.push({ id: 'words', grow: 0 }))); await h.until(() => document.querySelector('#words .word'));
+    ok('and is filled once it is', same(await words(), ['pineapple']), await words());
   }),
   () => page('the status box while it is open', { recs: base() }, async (h) => {
     await h.shows(2); await h.send(live([], { uptime: 100 })); await h.p.click('#p-status'); await h.until(() => document.querySelector('#pop button'));
