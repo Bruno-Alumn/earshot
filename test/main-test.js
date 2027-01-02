@@ -20,7 +20,7 @@ function world({ here = null } = {}) {
   const now = Date.now();
   const a = { id: 'l1', userId: '1', directory: [{ id: G, name: 'Stone Harbor', channels: [{ id: CH, name: 'Voice 4' }, { id: OTHER, name: 'Side room' }] }] };
   const r = { win: w, wsOpen: true, capturing: true, statusAt: now, status: { me: { id: '1' }, occ: [{ id: CH, count: 3, limit: 0 }] } };
-  const c = { ...require('../app/desktop/autojoin'), console: { log() {} }, setTimeout: quick, Date, JSON, Map, Set, Math, Object, Promise, URL, sleep: (ms) => new Promise((f) => quick(f, ms)),
+  const c = { ...require('../app/desktop/autojoin'), console: { log() {} }, setTimeout: quick, clearTimeout, Date, JSON, Map, Set, Math, Object, Promise, URL, sleep: (ms) => new Promise((f) => quick(f, ms)),
     rt: new Map([['l1', r]]), R: () => r, winOf: () => w, accounts: [a], settings: { autoJoin: true }, paused: false, quitting: false, proxiesReady: true, channelFlags: { [CH]: { auto: true } },
     AUTOJOIN_MIN: 1, AUTOJOIN_ALONE: 60, AUTOJOIN_IDLE: 300, AUTOJOIN_COOLDOWN: 60000, AUTOJOIN_BLIP: 10000, AUTOJOIN_SETTLE: 8000, saved: 0,
     nameOf: () => 'Listener', clearJoinHint() {}, sendWatchList() {}, broadcast() {}, createDiscord() {}, discordUrl: (_a, p) => 'https://discord.com' + p,
@@ -159,9 +159,9 @@ function windowsUpdate() {
 async function updating() {
   const noted = [], did = [], c = { updating: false, mayQuit: async () => true, asking: false, stayed: 0, agreed: false, quitAsked: false, noServer() {}, console: { log() {} }, writeJson: (f, d) => { noted.push({ ...d }); c.left = { ...d }; return true; }, readJson: (f) => ({ data: /parts/.test(f) ? c.parts : c.left }), ROOT: '/r', isObject: (x) => !!x, fs: { rmSync(f) { if (/parts/.test(f)) c.parts = null; else c.left = null; } }, path, SERVER_DIR: '/s', splash: (t, o) => { c.said = [t, o]; }, stopServer: async () => did.push('stop'), run: async () => 0, __dirname: '/x', IS_MAC: false, IS_WIN: false, quitting: false, paused: false, keepPause: (on) => did.push('paused ' + on), saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), app: { getPath: () => '/u', relaunch: () => did.push('relaunch'), exit: () => did.push('exit') } };
   vm.createContext(c); vm.runInContext(cut('async function relaunchAfterUpdate', '// ----------------------------------------------------------------- menu / tray') + '\nthis.go = relaunchAfterUpdate; this.finish = finishUpdate; this.retry = retryUpdate; this.state = () => updating;', c);
-  await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('exit') && did.includes('kicks'), did);
+  await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('relaunch') && did.indexOf('relaunch') < did.indexOf('exit'), did);
   const going = did.join(); c.updating = c.quitting = false; c.paused = true; did.length = 0; await c.go({}); c.paused = false;
-  ok('transcribing is paused: that is noted before it restarts', !/paused/.test(going) && /paused true,saved,exit$/.test(did.join()), [going, did]);
+  ok('transcribing is paused: that is noted before it restarts', !/paused/.test(going) && /paused true,saved,relaunch,exit$/.test(did.join()), [going, did]);
   // no internet: the server's new parts can't be downloaded
   c.updating = c.quitting = false; did.length = 0; c.run = async () => 1; await c.go({ deps: true });
   ok('parts that can\'t be downloaded: it says so and doesn\'t restart', !did.includes('relaunch') && !did.includes('exit') && /internet/.test(c.said?.[0]) && c.said[1].offerStart && c.left?.deps, [did, c.said, c.left]);
@@ -215,13 +215,13 @@ async function updating() {
     let builds = 1; const mac = async (cmd, a) => { const b = /build\.sh/.test(a[1]); did.push(b ? 'build' : 'uv'); return b ? builds : 0; };
     Object.assign(c, { IS_MAC: true, TEST: false, process: { env: {} }, spawn: () => { did.push('open'); return { unref() {} }; }, fs: { ...c.fs, openSync: () => 7, closeSync() {}, readFileSync: () => '' } });
     await go({ rebuild: true, deps: true, app: true }, mac); const l1 = [did.join(), left()]; did.length = 0; await c.retry(); const l2 = [did.join(), left()]; builds = 0; did.length = 0; await c.retry();
-    ok('the server\'s parts are in and the rebuild failed: only the rebuild is tried again', l1.join() === 'stop,uv,build,rebuild,app' && l2.join() === 'stop,build,rebuild,app' && /^stop,build,open/.test(did.join()) && !left(), [l1, l2, did]);
+    ok('the server\'s parts are in and the rebuild failed: only the rebuild is tried again', l1.join() === 'stop,uv,build,rebuild,app' && l2.join() === 'stop,build,rebuild,app' && /^stop,build,kicks,saved,open,exit$/.test(did.join()) && !left(), [l1, l2, did]);
     let throws = true; c.spawn = () => { if (throws) throw new Error('no'); did.push('open'); return { unref() {} }; }; c.app.relaunch = () => did.push('relaunch'); await go({ rebuild: true }, mac); const o1 = left(); did.length = 0; await c.retry();
     ok('the app is rebuilt but couldn\'t be opened: it isn\'t built again', !o1 && !/build/.test(did.join()) && did.includes('relaunch'), [o1, did]);
     Object.assign(c, { IS_MAC: false, IS_WIN: true, app: { ...c.app, getPath: () => '/t' }, fs: { ...c.fs, writeFileSync() { if (throws) throw new Error('full'); } } }); await go({ deps: true, app: true }, mac); const w1 = [did.join(), left()]; throws = false; did.length = 0; await c.retry();
-    ok('Windows: the same', w1.join() === 'stop,uv,app' && /^stop,open/.test(did.join()), [w1, did]);
+    ok('Windows: the same', w1.join() === 'stop,uv,kicks,saved,app' && /^stop,kicks,saved,open,exit$/.test(did.join()), [w1, did]);
     Object.assign(c, { IS_WIN: false }); throws = true; c.app.relaunch = () => { if (throws) throw new Error('Really? \n'); did.push('relaunch'); }; await go({ deps: true }, mac); const r1 = [did.join(), left(), c.said[0]]; throws = false; did.length = 0; await c.retry();
-    ok('all is in, only the restart failed: only that is tried again', r1[0] === 'stop,uv' && !r1[1] && /finish: Really\? You can also start the server and go on without it/.test(r1[2]) && /^stop,relaunch/.test(did.join()) && !left(), [r1, did]);
+    ok('all is in, only the restart failed: only that is tried again', r1[0] === 'stop,uv,kicks,saved' && !r1[1] && /finish: Really\? You can also start the server and go on without it/.test(r1[2]) && /^stop,kicks,saved,relaunch,exit$/.test(did.join()) && !left(), [r1, did]);
     [c.fs, c.IS_MAC, c.IS_WIN, c.spawn] = was; Object.assign(c, { left: null, updating: false }); await go({ deps: true }, () => parts(1));
     c.quitting = true; did.length = 0; await c.retry(); ok('not while it quits', !did.length, did); Object.assign(c, { quitting: false, left: null }); }
   c.quitting = false;
@@ -345,9 +345,9 @@ async function menusWhileQuitting() {
   vm.createContext(a); vm.runInContext(cut('async function addAccount', '  const c = cleanCreds') + '}\nthis.add = addAccount;', a); const adding = a.add('signin', { value: 'h:1' }); await settle(); a.quitting = true; set({ ok: true }); const res = await adding;
   const after = settled(); ok('an account being added when you quit isn\'t added half, and its proxy connection is closed', /quitting/.test(res?.error) && a.accounts.length === 1 && after === 'relay closed', [res, after]);
   set = null; const no = await Promise.race([a.add('signin', { value: 'h:1' }), sleep(50)]); ok('one added after that isn\'t even started', /quitting/.test(no?.error) && !set && !did.length, [no, did]);
-  const tc = { quitting: true, accounts: [main], accountSummary: () => ({}), R: () => { did.push('planned'); return {}; }, noteKick() {}, discordUrl: () => '', winOf: () => disc, createDiscord: () => did.push('window'), showJoinHint() {}, showDiscord: () => did.push('window'), reveal: () => did.push('window'), broadcast() {}, nameOf: () => 'L', Date, setTimeout };
+  const tc = { quitting: true, accounts: [main], rt: new Map(), accountSummary: () => ({}), R: () => { did.push('planned'); return {}; }, noteKick() {}, discordUrl: () => '', winOf: () => disc, createDiscord: () => did.push('window'), showJoinHint() {}, showDiscord: () => did.push('window'), reveal: () => did.push('window'), broadcast() {}, nameOf: () => 'L', Date, setTimeout };
   main.directory = [{ id: 'g' }]; vm.createContext(tc); vm.runInContext(cut('function transcribeChannel', 'const JOIN_CSS') + '\nthis.go = transcribeChannel;', tc);
-  const t1 = tc.go('g', 'c'), none = settled(); tc.quitting = false; const t2 = tc.go('g', 'c'); ok('Transcribe a Channel opens nothing while Earshot quits, and otherwise its window', /quitting/.test(t1.error) && !none && t2.account === 'm' && settled() === 'planned,window', [t1, none, t2]);
+  const t1 = tc.go('g', CH), none = settled(); tc.quitting = false; const tBad = tc.go('g', 'bad'); const t2 = tc.go('g', CH); ok('Transcribe a Channel opens nothing while Earshot quits, rejects bad channel ids, and otherwise opens its window', /quitting/.test(t1.error) && !none && /doesn't look right/.test(tBad.error) && t2.account === 'm' && settled() === 'planned,window', [t1, none, tBad, t2]);
 }
 // You quit while Earshot is still starting: no window, question or server comes after that.
 async function quitWhileStarting() {
@@ -367,9 +367,10 @@ async function quitWhileStarting() {
   first.did.length = 0; const fin = await first.c.finish(); ok('an unfinished update isn\'t asked about while Earshot quits', fin === false && !first.did.length, [fin, first.did]);
 }
 async function closing() {
-  const did = [], c = { BrowserWindow: { getAllWindows: () => [] }, quitting: false, setTimeout() {}, console, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: null, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
+  const did = [], relays = new Map([['a1', {}]]), rt = new Map([['a1', { ws: { close: () => did.push('ws') } }]]);
+  const c = { BrowserWindow: { getAllWindows: () => [] }, quitting: false, setTimeout() {}, console, mayQuit: async () => true, asking: false, agreed: false, quitAsked: false, saveAgain: () => did.push('saved'), noteKicksNow: () => did.push('kicks'), syncer: { stop: () => did.push('sync') }, pickerDone: (v) => did.push('picker:' + v), relays, useRelay: (id, r) => did.push('relay:' + id + ':' + r), rt, psbId: 7, powerSaveBlocker: { stop: (id) => did.push('psb:' + id) }, stopServer: async () => did.push('stop'), app: { quit: () => did.push('quit') } };
   vm.createContext(c); vm.runInContext(cut('async function quit()', '// ----------------------------------------------------------------- lifecycle') + '\nthis.go = quit;', c); await c.go();
-  ok('quitting saves kicks before the server stops, and ones from while it did, and then what is still unsaved', did.join() === 'kicks,stop,kicks,saved,quit', did);
+  ok('quitting dismisses picker, closes sync/ws/relays, saves kicks, stops server and powerSaveBlocker', did.join() === 'kicks,picker:null,sync,ws,relay:a1:null,stop,kicks,saved,psb:7,quit', did);
 }
 // A proxy that refuses the login: not asked again with the same one, and the page waits longer each time.
 function refusedLogin() {
@@ -598,6 +599,16 @@ async function restart() {
   await s2; c.stop(); await sleep(200 / SPEED); c.start(); await sleep(50 / SPEED); said.length = 0; c.open(); ok('and while Start waits for the old one to stop', said.join() === 'Starting the transcription server…', said);
   { await c.stop(); await sleep(1500 / SPEED); c.retry = { deps: true }; c.end(true); await c.start(); const kept = c.retry; c.end(false); await c.start(); ok('Start drops the update that failed: its button is gone', !!kept && c.retry === null, [kept, c.retry]); await c.stop(); await sleep(1500 / SPEED); const k2 = n; c.end(true); await c.start(); await c.again(); await sleep(1000 / SPEED); ok('Start or Restart pressed while Earshot quits: no server is started', n === k2 && !c.now(), [n, k2]); c.end(false); }
   await c.stop(); await sleep(3000 / SPEED); said.length = 0; c.open(); ok('but not after Stop', /is stopped/.test(said.join()), said);
+  // stopServer skips the 5 s wait when /api/shutdown fails to connect (null)
+  let sleeps = 0, killed = 0;
+  const origSleep = c.sleep, origReq = c.request, origKill = c.killTree;
+  c.sleep = async (ms) => { sleeps++; return origSleep(ms); };
+  c.request = async () => null;
+  c.killTree = async (pid) => { killed++; return origKill(pid); };
+  await c.start(); await settled(() => owner && c.now()?.pid === owner.pid);
+  sleeps = 0; killed = 0; await c.stop({ quiet: true });
+  c.sleep = origSleep; c.request = origReq; c.killTree = origKill;
+  ok('stopServer skips the 5 s wait when /api/shutdown returns null', killed === 1 && sleeps === 0, [killed, sleeps]);
 }
 // The server crashes: started again by itself, unless you (or the app) decided otherwise meanwhile.
 async function crashed() {
@@ -695,12 +706,13 @@ async function noButton() {
   ok('ten seconds out of voice before it counts as left', new Function('process', cut('const AUTOJOIN_BLIP', '\n') + '\nreturn AUTOJOIN_BLIP;')({ env: {} }) === 10000);
 }
 function crashing() {
-  const waits = [], wc = new EventEmitter(), r = {}, clock = { t: 1e9 }; wc.getURL = () => 'u';
-  const c = { wc, a: { id: 'l1' }, R: () => r, Date: { now: () => clock.t }, Math, console: { log() {} }, nameOf: () => '', quitting: false, reloadIn: (ms) => waits.push(ms) };
+  const waits = [], urls = [], wc = new EventEmitter(), r = {}, clock = { t: 1e9 }; wc.getURL = () => 'https://discord.com/channels/1/2';
+  const c = { wc, a: { id: 'l1' }, R: () => r, Date: { now: () => clock.t }, Math, console: { log() {} }, nameOf: () => '', quitting: false, isDiscordUrl: (u) => /^https:\/\/discord\.com/.test(u), reloadIn: (ms, u) => { waits.push(ms); urls.push(u); } };
   vm.createContext(c); vm.runInContext(cut("wc.on('render-process-gone', (_e, det)", "w.on('page-title-updated'"), c);
   for (let i = 0; i < 9; i++) wc.emit('render-process-gone', {}, { reason: 'crashed' });
   ok('a page that keeps crashing waits longer each time, five minutes at most', waits.join() === '3000,6000,12000,24000,48000,96000,192000,300000,300000', waits);
-  waits.length = 0; clock.t += 600001; wc.emit('render-process-gone', {}, { reason: 'crashed' }); ok('ten quiet minutes later it is quick again', waits.join() === '3000', waits);
+  waits.length = 0; urls.length = 0; clock.t += 600001; wc.getURL = () => 'chrome-error://chromewebdata/'; wc.emit('render-process-gone', {}, { reason: 'crashed' });
+  ok('ten quiet minutes later it is quick again, and non-Discord error URLs fall back to null', waits.join() === '3000' && urls[0] === null, [waits, urls]);
   waits.length = 0; wc.emit('render-process-gone', {}, { reason: 'clean-exit' }); ok('one that was closed isn\'t brought back', !waits.length, waits);
 }
 function viewMenu() {
@@ -745,7 +757,7 @@ async function starting() {
   const ask = (p) => { let a; h.ask(null, p, (v) => { a = v; }); return a; }, no = ['media', 'geolocation', 'notifications', 'midiSysex', 'display-capture', 'clipboard-read', 'openExternal'];
   ok('our own pages may copy text and nothing else', ask('clipboard-sanitized-write') && h.check(null, 'clipboard-sanitized-write') && no.every((p) => ask(p) === false && h.check(null, p) === false));
   ok('waking up is noticed', h.resume === c.afterSleep);
-  const closed = [], d = { acct: () => ({ id: 'b', role: 'listener', partition: 'p' }), dialog: { showMessageBox: async () => ({ response: 0 }) }, dash: null, nameOf: () => '', accounts: [{ id: 'b' }], saveAccounts() {}, winOf: () => null, rt: new Map(), useRelay: (id, y) => closed.push([id, y]), session: { fromPartition: () => ({ clearStorageData: async () => {} }) }, buildMenu() {}, broadcast() {} };
+  const closed = [], d = { quitting: false, acct: () => ({ id: 'b', role: 'listener', partition: 'p' }), dialog: { showMessageBox: async () => ({ response: 0 }) }, dash: null, nameOf: () => '', accounts: [{ id: 'b' }], saveAccounts: () => true, notSaved: (w) => w, saveAutoStops() {}, proxyTurn: new Map(), proxyApplied: new Set(), winOf: () => null, rt: new Map(), useRelay: (id, y) => closed.push([id, y]), session: { fromPartition: () => ({ clearStorageData: async () => {} }) }, buildMenu() {}, broadcast() {} };
   vm.createContext(d); vm.runInContext(cut('async function removeAccount', 'function setRole') + '\nthis.go = removeAccount;', d); await d.go('b');
   ok('removing an account closes its relay', JSON.stringify(closed) === '[["b",null]]', closed);
 }
@@ -755,7 +767,7 @@ function sleeping() {
 }
 function picking() {
   const go = (lastIn, ch) => { const kicks = [], r = { lastIn }, wc = { once() {} }, w = { webContents: wc, loadURL: async () => {}, isDestroyed: () => false, show() {}, focus() {} };
-    const c = { quitting: false, accounts: [{ id: 'l1', directory: [{ id: G }] }], accountSummary: () => ({}), nameOf: () => '', R: () => r, discordUrl: () => '', winOf: () => w, createDiscord() {}, broadcast() {}, setTimeout, Date, noteKick: () => kicks.push(1) };
+    const c = { quitting: false, accounts: [{ id: 'l1', directory: [{ id: G }] }], rt: new Map(), accountSummary: () => ({}), nameOf: () => '', R: () => r, discordUrl: () => '', winOf: () => w, createDiscord() {}, broadcast() {}, setTimeout, Date, noteKick: () => kicks.push(1) };
     vm.createContext(c); vm.runInContext(cut('function transcribeChannel', 'const JOIN_CSS') + cut('function reveal', 'function windowBg') + '\nthis.go = transcribeChannel;', c); c.go(G, ch); return [kicks.length, r.lastIn]; };
   const kicked = { channelId: OTHER, guildId: G, at: 1, outAt: 2 };
   ok('picking a channel right after a kick from another keeps that stop', JSON.stringify(go({ ...kicked }, CH)) === '[1,null]');
@@ -767,7 +779,7 @@ async function windows() {
   const c = { updating: false, stopping: null, starting: null, launching: 0, startGen: 1, startingSplash: () => c.splash('Starting'), sleep: (ms) => new Promise((f) => quick(f, ms)), noServer: () => c.splash('The server is stopped.'), quitting: false, dash: null, server: {}, shareWins: new Map(), BASE: 'http://127.0.0.1:1/', path, __dirname: '/x', shell: {}, Math, Date, Promise, encodeURIComponent, URL, setTimeout: quick, windowBg: () => '', icon: () => undefined, openExternal() {}, isDashUrl: () => true, appState: () => ({}), serverUp: async () => true, stoppedByUser: false,
     shown: 0, splash: (t) => { c.said = t; }, showDashboard: () => { c.shown++; }, up: true,
     BrowserWindow: class extends EventEmitter { constructor() { super(); this.dead = false; this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send() {} }); made.push(this); } show() {} hide() {} showInactive() {} isDestroyed() { return this.dead; } destroy() { this.dead = true; this.emit('closed'); }
-      async loadURL() { quick(() => this.webContents.emit('did-finish-load'), 50); if (!c.up) throw new Error('refused'); } } };
+      async loadURL() { if (c.up === 'hang') return; quick(() => this.webContents.emit('did-finish-load'), 50); if (!c.up) throw new Error('refused'); } } };
   vm.createContext(c); vm.runInContext(cut('// The dashboard, or what there', '// ----------------------------------------------------------------- accounts') + cut('function createDashboard', 'function chromeUserAgent') + cut('function openShareView', 'async function sourceFor') + cut('function reveal', 'function windowBg') + '\nthis.make = createDashboard; this.open = openDashboard; this.share = openShareView;', c);
   c.make(); c.dash.webContents.emit('render-process-gone', {}, { reason: 'oom' }); await sleep(1500 / SPEED);
   ok('a crashed dashboard loads again', c.shown === 1, c.shown);
@@ -797,13 +809,20 @@ async function windows() {
   ok('the next one is reused', await c.share('1') === good);
   good.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); const next = await c.share('1');
   ok('a crashed shared view is replaced', next !== good && good.dead && !next.dead);
+  // a share window closed before did-finish-load resolves null instead of hanging forever
+  c.up = 'hang';
+  const pendingShare = c.share('2');
+  const closingWin = c.shareWins.get('2');
+  closingWin.emit('closed');
+  const closedRes = await Promise.race([pendingShare, sleep(100).then(() => 'hung')]);
+  ok('a share window closed before loading resolves null', closedRes === null, closedRes);
 }
 // A SOCKS5 proxy with a login goes through the app's own relay; whatever fails, the account stays offline.
 async function socksLogin() {
   const set = [], closed = []; let n = 0, refuse = false, noRelay = false;
   const ses = { setProxy: async (x) => { if (refuse && !/:9$/.test(x.proxyRules)) throw new Error('no'); set.push(x.proxyRules || x.mode); }, clearAuthCache: async () => {}, closeAllConnections: async () => {} };
-  const c = { ...require('../app/desktop/proxy'), needsRelay: require('../app/desktop/socks-relay').needsRelay, session: { fromPartition: () => ses }, Map, Set, Number,
-    startRelay: async (p) => { if (noRelay) throw new Error('no'); const k = ++n; return { host: '127.0.0.1', port: 5000 + k, username: 'earshot', password: 'pw' + k, up: p, close: () => closed.push(k) }; }, accountOfWebContents: (x) => x, accounts: [{ id: 'a' }, { id: 'b' }] };
+  const c = { ...require('../app/desktop/proxy'), needsRelay: require('../app/desktop/socks-relay').needsRelay, session: { fromPartition: () => ses }, Map, Set, Number, quitting: false,
+    startRelay: async (p) => { if (noRelay) throw new Error('no'); const k = ++n; return { host: '127.0.0.1', port: 5000 + k, username: 'earshot', password: 'pw' + k, up: p, close: () => closed.push(k) }; }, accountOfWebContents: (x) => x, accounts: [{ id: 'a' }, { id: 'b' }], acct: (id) => c.accounts.find((x) => x.id === id) };
   vm.createContext(c); vm.runInContext(cut('const relays = new Map()', '// One change at a time per account') + cut('function proxyDetailsFor', 'function setupDiscordSession') + '\nthis.apply = applyProxy; this.login = proxyDetailsFor;', c);
   const a = { id: 'a', partition: 'pa', proxy: 'socks5://bob:pw@s.example:1080' }, b = { id: 'b', partition: 'pb', proxy: 'socks5://eve:pw@s.example:1080' };
   await c.apply(a); await c.apply(b);
@@ -816,8 +835,25 @@ async function socksLogin() {
   ok('no relay: offline, not on your own address', !r.ok && set.at(-1) === 'http://127.0.0.1:9', [r, set.at(-1)]);
   noRelay = false; refuse = true; r = await c.apply(b); ok('a relay the browser won\'t take is closed again, and the account is offline', !r.ok && set.at(-1) === 'http://127.0.0.1:9' && closed.includes(3), [r, closed]);
 }
+async function accountSafety() {
+  let cleared = 0, savedOk = false;
+  const accounts = [{ id: 'm', role: 'main', partition: 'pm' }, { id: 'l', role: 'listener', partition: 'pl' }];
+  const c = { accounts, acct: (id) => c.accounts.find((x) => x.id === id), mainAccount: () => c.accounts.find((x) => x.role === 'main') || c.accounts[0],
+    quitting: false, dash: {}, nameOf: (a) => a.id, dialog: { showMessageBox: async () => ({ response: 0 }) },
+    proxyTurn: new Map(), proxyApplied: new Set(['pl']), rt: new Map(), winOf: () => null, useRelay() {}, saveAutoStops() {},
+    saveAccounts: () => savedOk, notSaved: (w) => w, buildMenu() {}, broadcast() {}, reloadAccount() {}, accountSummary: (a) => ({ id: a.id, role: a.role }),
+    session: { fromPartition: () => ({ clearStorageData: async () => { cleared++; } }) } };
+  vm.createContext(c); vm.runInContext(cut('async function removeAccount', 'function reloadAccount') + '\nthis.rm = removeAccount; this.role = setRole;', c);
+  c.role('m', 'listener');
+  ok('setRole refuses to demote the sole main account', c.accounts[0].role === 'main', c.accounts[0]);
+  const r = await c.rm('l');
+  ok('removeAccount aborts without clearing storage when saveAccounts fails', !!r.error && c.accounts.length === 2 && cleared === 0, [r, c.accounts.length, cleared]);
+  savedOk = true;
+  const r2 = await c.rm('l');
+  ok('removeAccount succeeds and clears storage when saveAccounts succeeds', !!r2.ok && c.accounts.length === 1 && cleared === 1, [r2, c.accounts.length, cleared]);
+}
 (async () => {
-  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
+  for (const t of [joining, crashed, saving, joinHint, kicked, clicking, chatButtons, pageMessages, kickedThenReloaded, reloadedEmpty, quitting, kickedWhileMoving, unsavedQuit, closing, closingWindow, openedAgain, menusWhileQuitting, quitWhileStarting, refusedLogin, windowsUpdate, updating, pauseKept, nobodyKnowsTheServer, fullDisk, hint, sharing, oldScreenCapture, proxySave, proxyTwice, stops, heldFiles, heldAccounts, restart, blips, neverGetsIn, noButton, crashing, viewMenu, neverGetsInAnywhere, newRooms, starting, sleeping, picking, windows, socksLogin, accountSafety]) await Promise.resolve().then(t).catch((e) => ok(t.name + ' ran', false, e.message));
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);
 })();

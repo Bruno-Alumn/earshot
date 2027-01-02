@@ -156,6 +156,9 @@ ok('not on a private call page', !onChannelPage('https://discord.com/channels/@m
 ok('not on another channel', !onChannelPage('https://discord.com/channels/111/2222', '222'));
 ok('test harness: channel in the query', onChannelPage('http://localhost:8899/?me=2&ch=222', '222'));
 ok('no URL', !onChannelPage('', '222'));
+ok('idle in a trackless muted channel (ctx none, 0 tracks)', isIdle({ status: { ctx: 'none', tracks: 0, heardAgo: 200 }, joinedAt: 0, now: 300000, idleSec: 180 }));
+ok('not idle if ctx is none with active tracks', !isIdle({ status: { ctx: 'none', tracks: 1, heardAgo: 200 }, joinedAt: 0, now: 300000, idleSec: 180 }));
+ok('not idle if ctx is suspended', !isIdle({ status: { ctx: 'suspended', tracks: 2, heardAgo: 200 }, joinedAt: 0, now: 300000, idleSec: 180 }));
 
 console.log(failed ? '\nFAILED' : '\nPASS');
 process.exit(failed ? 1 : 0);

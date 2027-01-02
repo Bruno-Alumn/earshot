@@ -66,7 +66,7 @@ if (TEST && process.env.CT_USER_DATA) app.setPath('userData', process.env.CT_USE
 if (IS_WIN) app.setAppUserModelId('local.calltranscriber');
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
-let dash = null, tray = null;
+let dash = null, tray = null, psbId = null;
 let server = null, stopping = null, updating = false, stoppedByUser = false, quitting = false, paused = false;
 
 // ----------------------------------------------------------------- helpers
@@ -113,7 +113,7 @@ function listeningPids() {
   return new Promise((resolve) => {
     if (IS_WIN) {
       execFile('netstat', ['-ano', '-p', 'tcp'], { windowsHide: true }, (_e, out = '') => resolve([...new Set(out.split('\n')
-        .map((l) => l.trim().split(/\s+/)).filter((c) => c[1]?.endsWith(':' + PORT) && c[3] === 'LISTENING').map((c) => Number(c[4])))]));
+        .map((l) => l.trim().split(/\s+/)).filter((c) => c[1]?.endsWith(':' + PORT) && (c[2] === '0.0.0.0:0' || c[2] === '[::]:0' || c[3] === 'LISTENING')).map((c) => Number(c[4])).filter(Boolean))]));
     } else {
       execFile('/usr/sbin/lsof', ['-nP', '-t', `-iTCP:${PORT}`, '-sTCP:LISTEN'], (_e, out = '') =>
         resolve(out.split('\n').map(Number).filter(Boolean)));
@@ -232,8 +232,10 @@ async function stopServer({ quiet = false } = {}) {
   if (!p || p.exitCode !== null) { if (!quiet) noServer(); return; }
   stoppedByUser = true; stopping = p;
   if (!quiet) splash('Stopping the server…');
-  await request('api/shutdown', { method: 'POST', app: true, timeout: 1500 });   // clean stop: flushes pending lines
-  for (let i = 0; i < 50 && p.exitCode === null; i++) await sleep(100);
+  const r = await request('api/shutdown', { method: 'POST', app: true, timeout: 1500 });   // clean stop: flushes pending lines
+  if (r !== null && (!r || r.status < 500)) {
+    for (let i = 0; i < 50 && p.exitCode === null; i++) await sleep(100);
+  }
   if (p.exitCode === null) await killTree(p.pid);
 }
 
@@ -457,8 +459,8 @@ function connect(a) {
   // (a new connection starts out transcribing on the server's side too; it says so when this one should stand by)
   sock.onopen = () => { r.wsOpen = true; r.capturing = true; hello(a); broadcast(); };
   sock.onclose = () => {
-    if (r.ws === sock) { r.ws = null; r.wsOpen = false; broadcast(); }
-    if (winOf(a.id) && acct(a.id)) setTimeout(() => connect(a), 2000);
+    if (r.ws === sock) { r.ws = null; r.wsOpen = false; if (!quitting) broadcast(); }
+    if (!quitting && winOf(a.id) && acct(a.id)) setTimeout(() => connect(a), 2000);
   };
   sock.onerror = () => {};
   sock.onmessage = (m) => {
@@ -822,7 +824,9 @@ async function applyProxy(a) {
   let relay = null;
   try {
     if (needsRelay(p.proxy)) relay = await startRelay(p.proxy);      // Chromium can't sign in to SOCKS5: see socks-relay.js
+    if (quitting || !acct(a.id)) { relay?.close(); return { ok: false, error: 'That account no longer exists.' }; }
     await ses.setProxy(relay ? { mode: 'fixed_servers', proxyRules: `http://${relay.host}:${relay.port}` } : p.config);
+    if (quitting || !acct(a.id)) { relay?.close(); return { ok: false, error: 'That account no longer exists.' }; }
     proxyApplied.add(a.partition);
     useRelay(a.id, relay);
     // The browser keeps the login it last gave a proxy address. Webshare's proxies share one
@@ -877,7 +881,7 @@ async function changeProxy(id, value) {
 const webshareFile = () => path.join(app.getPath('userData'), 'webshare.json');
 function webshareKey() {
   try {
-    const d = JSON.parse(fs.readFileSync(webshareFile(), 'utf8'));
+    const d = readJson(webshareFile(), isObject).data || {};
     if (d.keyEnc) return safeStorage.decryptString(Buffer.from(d.keyEnc, 'base64'));
     return d.key || '';
   } catch { return ''; }
@@ -891,8 +895,8 @@ async function setWebshareKey(key) {
   let list;
   try { list = await webshare.listProxies(key, webshareFetch); }      // check it works before saving it
   catch (err) { return { error: err.message || 'Couldn\'t check that key with Webshare.' }; }
-  const enc = (() => { try { return safeStorage.isEncryptionAvailable(); } catch { return false; } })();
-  const data = enc ? { keyEnc: safeStorage.encryptString(key).toString('base64') } : { key };
+  let data = { key };
+  try { if (safeStorage.isEncryptionAvailable()) data = { keyEnc: safeStorage.encryptString(key).toString('base64') }; } catch {}
   if (!writeJson(webshareFile(), data)) return { error: 'Couldn\'t save the key.' };
   webshareCache = { at: Date.now(), key, list };
   return { ok: true, hasKey: true, count: list.length };
@@ -1001,11 +1005,11 @@ function openShareView(ch = '') {
     shareWins.set(ch, w);
     w.webContents.on('will-navigate', (e) => e.preventDefault());
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    w.on('closed', () => { if (shareWins.get(ch) === w) shareWins.delete(ch); });
+    w.on('closed', () => { if (shareWins.get(ch) === w) shareWins.delete(ch); resolve(null); });
     // Didn't load (the server is down) or crashed: close it, so the next try gets a new one instead of a blank page.
     const gone = () => { resolve(null); if (!w.isDestroyed()) w.destroy(); };
     w.webContents.on('render-process-gone', gone);
-    w.webContents.once('did-finish-load', () => { if (w.isDestroyed()) return; reveal(w, 'showInactive'); setTimeout(() => resolve(w.isDestroyed() ? null : w), 400); });
+    w.webContents.once('did-finish-load', () => { if (w.isDestroyed()) return resolve(null); reveal(w, 'showInactive'); setTimeout(() => resolve(w.isDestroyed() ? null : w), 400); });
     w.loadURL(BASE + '?view=share' + (ch ? '&ch=' + encodeURIComponent(ch) : '')).catch(gone);
   });
 }
@@ -1142,7 +1146,7 @@ function createDiscord(a, { show = true, url } = {}) {
     rr.crashes = (rr.crashes || []).filter((x) => t - x < 600000).concat(t);
     const wait = Math.min(3000 * 2 ** (rr.crashes.length - 1), 300000);
     console.log(`page for ${nameOf(a)} went away (${det?.reason}); reloading it in ${Math.round(wait / 1000)} s`);
-    if (det?.reason !== 'clean-exit' && !quitting) reloadIn(wait, wc.getURL());
+    if (det?.reason !== 'clean-exit' && !quitting) reloadIn(wait, isDiscordUrl(wc.getURL()) ? wc.getURL() : null);
   });
   w.on('page-title-updated', (e) => e.preventDefault());      // keep "Discord · <account>"
   if (a.role === 'listener') wc.on('did-finish-load', () => wc.insertCSS('*,*::before,*::after{animation-duration:0s!important;transition-duration:0s!important}').catch(() => {}));
@@ -1244,19 +1248,29 @@ async function removeAccount(id) {
   const a = acct(id); if (!a || a.role === 'main') return { error: 'The main account can\'t be removed.' };
   const { response } = await dialog.showMessageBox(dash, { type: 'warning', buttons: ['Remove', 'Cancel'], defaultId: 1, cancelId: 1,
     message: `Remove ${nameOf(a)}?`, detail: 'Its Discord window closes and it is signed out on this computer. Your transcripts are kept.' });
-  if (response !== 0) return { cancelled: true };
-  accounts = accounts.filter((x) => x.id !== id); saveAccounts();
+  if (response !== 0 || quitting) return { cancelled: true };
+  const wait = proxyTurn.get(id);
+  if (wait) await wait.catch(() => {});
+  if (quitting) return { cancelled: true };
+  const cur = acct(id);
+  if (!cur || cur.role === 'main') return { error: 'The main account can\'t be removed.' };
+  const before = accounts;
+  accounts = accounts.filter((x) => x.id !== id);
+  if (!saveAccounts()) { accounts = before; return { error: notSaved('Couldn\'t remove that account.') }; }
   const w = winOf(id); const r = rt.get(id);
+  try { r?.cancelJoin?.(); } catch {}
   try { r?.ws?.close(); } catch {}
   if (w) w.destroy();
-  rt.delete(id); useRelay(id, null);
-  await session.fromPartition(a.partition).clearStorageData().catch(() => {});
+  rt.delete(id); useRelay(id, null); proxyApplied.delete(cur.partition); proxyTurn.delete(id);
+  saveAutoStops();
+  await session.fromPartition(cur.partition).clearStorageData().catch(() => {});
   buildMenu(); broadcast();
   return { ok: true };
 }
 
 function setRole(id, role) {
   const a = acct(id); if (!a || a.role === role) return accountSummary(a || {});
+  if (a.role === 'main' && role !== 'main') return accountSummary(a);   // never leave zero main accounts
   if (role === 'main') { const m = mainAccount(); if (m && m !== a) { m.role = 'listener'; reloadAccount(m); } }
   a.role = role; if (role === 'listener') a.muted = true;
   saveAccounts(); reloadAccount(a); buildMenu(); broadcast();
@@ -1276,15 +1290,17 @@ function reloadAccount(a) {       // a role change takes effect in a fresh page 
 // place the app joins on its own; see autoJoinTick.)
 function transcribeChannel(guildId, channelId) {
   if (quitting) return { error: 'Earshot is quitting.' };
+  if (!/^\d{15,22}$/.test(String(channelId || ''))) return { error: 'That channel doesn\'t look right.' };
   const inServer = accounts.filter((a) => (a.directory || []).some((g) => g.id === guildId));
   if (!inServer.length) return { error: 'None of your accounts is in that server.' };
-  const busy = (a) => { const s = accountSummary(a); return s.inCall; };
+  const busy = (a) => { const s = accountSummary(a); return s.inCall || !!rt.get(a.id)?.hint; };
   const already = inServer.find((a) => { const s = accountSummary(a); return s.inCall && s.channel?.id === channelId; });
   if (already) { showDiscord(already.id); return { account: already.id, label: nameOf(already), already: true }; }
   const free = inServer.filter((a) => !busy(a)).sort((x, y) => (x.role === 'listener' ? 0 : 1) - (y.role === 'listener' ? 0 : 1));
   const a = free[0];
   if (!a) return { error: 'Every account in that server is already in a call. Add another account, or leave a call first.' };
   const r = R(a.id);
+  r.cancelJoin?.(); r.autoTarget = null;
   const url = discordUrl(a, `/channels/${guildId}/${channelId}`);
   r.hint = { guildId, channelId, at: Date.now() };
   if (r.lastIn?.outAt) noteKick(a);              // taken out a moment ago: auto-join stays out, also of this one if you never click Join
@@ -1357,8 +1373,9 @@ const mayJoin = (a, cand) => !!flagFor(channelFlags, cand.guildId, { id: cand.ch
 // `from`: the channel the account was in when this was decided (null = none).
 async function autoJoinChannel(a, cand, from = null) {
   const r = R(a.id), w = winOf(a.id); if (!w) return;
+  r.cancelJoin?.();
   const at = Date.now();
-  r.autoTarget = cand.channelId; r.autoTargetAt = at; r.autoJoined = null; r.autoGuild = cand.guildId;
+  r.autoTarget = cand.channelId; r.autoTargetAt = at; r.autoJoined = null; r.autoGuild = cand.guildId; r.clickedDelay = 0;
   // Reports are a few seconds old: ask the page where it is right now, and leave it alone
   // if you put it in a call (or moved it) meanwhile.
   const here = await Promise.race([sleep(3000), w.webContents.executeJavaScript('window.__dtHook?.here ? { ch: window.__dtHook.here() } : null').catch(() => null)]);
@@ -1368,17 +1385,21 @@ async function autoJoinChannel(a, cand, from = null) {
   const wc = w.webContents;
   // One load, one click: the listeners go as soon as this load ends either way, so a
   // failed or replaced load can't leave a click waiting for whatever page loads next.
-  const done = () => { wc.removeListener('did-finish-load', onLoad); wc.removeListener('did-fail-load', onFail); };
+  let clickTimer = null;
+  const unlisten = () => { wc.removeListener('did-finish-load', onLoad); wc.removeListener('did-fail-load', onFail); };
+  const done = () => { clearTimeout(clickTimer); clickTimer = null; unlisten(); if (r.cancelJoin === done) r.cancelJoin = null; };
+  r.cancelJoin = done;
   const onLoad = () => {
-    done();
-    setTimeout(() => {
-      const ww = winOf(a.id);
-      if (!ww || ww.webContents !== wc || R(a.id).autoTarget !== cand.channelId) return;   // moved on since
-      if (!appSettings().autoJoin || paused || quitting || !mayJoin(a, cand)) return;                   // Auto or the channel's flag turned off meanwhile
-      if (R(a.id).lastIn?.outAt) { R(a.id).autoTarget = null; return; }                     // taken out of the last channel as it left: the next check stops auto-join there
-      if (!onChannelPage(wc.getURL(), cand.channelId)) return;                             // ended up on another page
+    unlisten();
+    clickTimer = setTimeout(() => {
+      done();
+      const ww = winOf(a.id), rr = R(a.id);
+      if (!ww || ww.webContents !== wc || rr.autoTarget !== cand.channelId || rr.autoTargetAt !== at) return;   // moved on since
+      if (!appSettings().autoJoin || paused || quitting || !mayJoin(a, cand)) { rr.autoTarget = null; return; }  // Auto or the channel's flag turned off meanwhile
+      if (rr.lastIn?.outAt) { rr.autoTarget = null; return; }                              // taken out of the last channel as it left: the next check stops auto-join there
+      if (!onChannelPage(wc.getURL(), cand.channelId)) { rr.autoTarget = null; return; }   // ended up on another page
       sendWatchList(a);
-      wc.executeJavaScript(CLICK_JOIN_JS(cand.channelId), true).then((hit) => { if (hit === true && r.autoTargetAt === at) r.clickedAt = at; }).catch(() => {});
+      wc.executeJavaScript(CLICK_JOIN_JS(cand.channelId), true).then((hit) => { if (hit === true && rr.autoTargetAt === at) { rr.clickedAt = at; rr.clickedDelay = Math.max(0, Date.now() - at); } }).catch(() => {});
     }, 2500);
   };
   // (-3: the page that was still loading got cut off by this one; this load is still coming)
@@ -1456,11 +1477,12 @@ function autoJoinTick() {
     if (connected && r.noShow) r.noShow = r.noShow.filter((x) => x.ch !== connected);      // it does get in there
     // Resolve a join we started: confirm it, or give up and cool the channel down.
     if (r.autoTarget) {
-      if (connected === r.autoTarget) { r.autoJoined = r.autoTarget; r.autoTarget = null; r.autoJoinAt = now; }
-      else if (!connected && r.lastIn?.channelId === r.autoTarget && r.lastIn.at > (r.autoTargetAt || 0)) r.autoTarget = null;   // it got in and is out again already: handled below
-      else if (now - (r.autoTargetAt || 0) > 20000) {
+      const waitFrom = (r.autoTargetAt || 0) + (r.clickedAt && r.clickedAt === r.autoTargetAt ? (r.clickedDelay || 0) : 0);
+      if (connected === r.autoTarget) { r.cancelJoin?.(); r.autoJoined = r.autoTarget; r.autoTarget = null; r.autoJoinAt = now; }
+      else if (!connected && r.lastIn?.channelId === r.autoTarget && r.lastIn.at > (r.autoTargetAt || 0)) { r.cancelJoin?.(); r.autoTarget = null; }   // it got in and is out again already: handled below
+      else if (now - waitFrom > 20000) {
         const ch = r.autoTarget;
-        r.cooldowns[ch] = now + AUTOJOIN_COOLDOWN; r.autoTarget = null;
+        r.cancelJoin?.(); r.cooldowns[ch] = now + AUTOJOIN_COOLDOWN; r.autoTarget = null;
         // Join was clicked, yet its page never said it got in. That happens twice when something throws it
         // out within a second (a bot, too quick for the page's reports): stop there instead of trying for ever.
         // (However long ago the first was: a wrong stop is seen and undone, a rejoin after a kick is not.)
@@ -1538,7 +1560,6 @@ function autoJoinTick() {
         r.cooldowns[connected] = now + AUTOJOIN_COOLDOWN;
         r.aloneIn = null; r.aloneSince = 0;
         autoJoinChannel(a, to, connected);
-        if (connectedNow.get(connected) === a.id) connectedNow.delete(connected);
         connectedNow.set(to.channelId, a.id);
       } else if (cands.length
           && isIdle({ status, joinedAt: Math.max(r.autoJoinAt || 0, r.inSince || 0), now, idleSec: AUTOJOIN_IDLE })) {
@@ -1547,7 +1568,7 @@ function autoJoinTick() {
         const to = busiestFirst(cands)[0];
         console.log(`auto-join: ${nameOf(a)} heard nobody in ${connected} for ${AUTOJOIN_IDLE} s, moving to ${to.name || to.channelId}`);
         autoJoinChannel(a, to, connected);
-        connectedNow.delete(connected); connectedNow.set(to.channelId, a.id);
+        connectedNow.set(to.channelId, a.id);
       }
     } else if (cands.length) {
       const to = busiestFirst(cands)[0];             // the most people (favourites first)
@@ -1666,6 +1687,15 @@ async function installUpdate(todo) {
     if (quitting) return;
   }
   const desktopDir = __dirname;
+  // Save state before spawning the replacement app, so the new copy never reads stale files or races the lock.
+  const flushBeforeRestart = () => {
+    try { noteKicksNow(); } catch {}      // (no checks ran while the server was stopped)
+    if (paused) keepPause(true);
+    saveAgain();
+    try { syncer?.stop(); } catch {}
+    try { for (const id of [...relays.keys()]) useRelay(id, null); } catch {}
+    try { if (psbId !== null) { powerSaveBlocker.stop(psbId); psbId = null; } } catch {}
+  };
   if (IS_MAC && (todo.rebuild || todo.app)) {
     // The app bundle embeds Electron: rebuild it, then open the new copy.
     // (what it says goes to a file, not to this app: the build goes on when Earshot quits)
@@ -1682,21 +1712,25 @@ async function installUpdate(todo) {
     if (quitting) return;
     const bundle = path.join(process.env.CT_INSTALL_DIR || path.join(app.getPath('home'), 'Applications'), 'Earshot.app');
     const envArgs = TEST ? Object.entries(process.env).filter(([k]) => k.startsWith('CT_')).flatMap(([k, v]) => ['--env', `${k}=${v}`]) : [];
-    spawn('/usr/bin/open', ['-n', ...envArgs, bundle], { detached: true, stdio: 'ignore' }).unref();
+    flushBeforeRestart();
+    try { spawn('/usr/bin/open', ['-n', ...envArgs, bundle], { detached: true, stdio: 'ignore' }).unref(); }
+    catch (e) { if (paused) keepPause(false); throw e; }
   } else if (IS_WIN && todo.app) {
     // electron.exe can't be replaced while it runs: refresh it after we exit, then start again.
     const exe = path.join(desktopDir, 'node_modules', 'electron', 'dist', 'electron.exe');
     const script = path.join(app.getPath('temp'), 'ct-update.cmd');
-    fs.writeFileSync(script, `${WIN_UPDATE(desktopDir)}start "" "${exe}" "${desktopDir}"\r\n`);
-    spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    flushBeforeRestart();
+    try {
+      fs.writeFileSync(script, `${WIN_UPDATE(desktopDir)}start "" "${exe}" "${desktopDir}"\r\n`);
+      spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } catch (e) { if (paused) keepPause(false); throw e; }
   } else {
     noteUpdate({});
-    app.relaunch();
+    flushBeforeRestart();
+    try { app.relaunch(); } catch (e) { if (paused) keepPause(false); throw e; }
   }
-  try { noteKicksNow(); } catch {}      // (no checks ran while the server was stopped)
-  if (paused) keepPause(true);
-  saveAgain();
   quitting = true;
+  try { tray?.destroy(); } catch {}
   app.exit(0);
 }
 
@@ -1809,14 +1843,18 @@ async function quit() {
   if ((!agreed && !(await mayQuit())) || quitting) return;
   quitting = true;
   // Out of sight at once: what is left to do needs no window. (A full-screen one would leave an empty space.)
+  try { pickerDone?.(null); } catch {}
   for (const w of BrowserWindow.getAllWindows()) try { if (!w.isFullScreen()) w.hide(); } catch {}
   try { syncer?.stop(); } catch {}
+  try { for (const r of rt.values()) { r.cancelJoin?.(); r.ws?.close(); } } catch {}
+  try { for (const id of [...relays.keys()]) useRelay(id, null); } catch {}
   try { await stopServer({ quiet: true }); } catch (e) { console.log('quit: the server:', e && e.message); }
   try { noteKicksNow(); } catch {}      // (the calls go on until the windows close)
   saveAgain();                          // (there may be room on the disk by now)
+  try { if (psbId !== null) { powerSaveBlocker.stop(psbId); psbId = null; } } catch {}
   mayGo = true;
   app.quit();
-  setTimeout(() => { console.log('quit: something kept a window open; ending anyway'); app.exit(0); }, 10000);      // (everything is saved by now)
+  setTimeout(() => { console.log('quit: something kept a window open; ending anyway'); try { tray?.destroy(); } catch {} app.exit(0); }, 10000);      // (everything is saved by now)
 }
 
 // ----------------------------------------------------------------- lifecycle
@@ -1829,6 +1867,7 @@ app.on('before-quit', (e) => {
 });
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (ev) => ev.preventDefault());
+  wc.on('will-prevent-unload', (ev) => { if (quitting) ev.preventDefault(); });
 });
 // A proxy that asks for a username and password gets the ones saved with the
 // account whose window made the request. Anything else keeps Electron's
@@ -1851,7 +1890,7 @@ function startSync() {
     serverBase: BASE.replace(/\/$/, ''),
     port: Number(process.env.CT_SYNC_PORT) || 8767,
     name: (IS_MAC ? (() => { try { return require('child_process').execFileSync('/usr/sbin/scutil', ['--get', 'ComputerName'], { encoding: 'utf8' }).trim(); } catch { return ''; } })() : '') || os.hostname().replace(/\.local$/, ''),
-    sealKey: (k) => (enc() ? { enc: safeStorage.encryptString(k).toString('base64') } : { key: k }),
+    sealKey: (k) => { try { if (enc()) return { enc: safeStorage.encryptString(k).toString('base64') }; } catch {} return { key: k }; },
     unsealKey: (o) => (o?.enc ? safeStorage.decryptString(Buffer.from(o.enc, 'base64')) : o?.key),
     log: (m) => console.log(m),
     onChange: () => { if (dash && !dash.isDestroyed()) dash.webContents.send('ct:sync-changed', syncer.view()); },
@@ -1882,7 +1921,7 @@ app.whenReady().then(async () => {
   if (quitting) return;                                    // (you quit meanwhile: no window, question or server any more)
   proxiesReady = true;
   buildMenu();
-  powerSaveBlocker.start('prevent-app-suspension');        // keep transcribing at full speed in the background
+  psbId = powerSaveBlocker.start('prevent-app-suspension');        // keep transcribing at full speed in the background
   if (IS_WIN && !TEST) {      // shortcuts from before the rename: "Call Transcriber" -> "Earshot"
     for (const dir of [path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'), app.getPath('desktop')]) {
       const old = path.join(dir, 'Call Transcriber.lnk');

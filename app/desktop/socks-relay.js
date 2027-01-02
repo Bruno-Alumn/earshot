@@ -52,6 +52,7 @@ function throughSocks(up, host, port, { wait = WAIT, sockets } = {}) {
         } else {
           if (buf.length < 5) return;
           if (buf[0] !== 5 || buf[1] !== 0) return fail('the proxy could not connect (' + buf[1] + ')');
+          if (buf[3] !== 1 && buf[3] !== 3 && buf[3] !== 4) return fail('bad proxy reply');
           const n = buf[3] === 1 ? 10 : buf[3] === 4 ? 22 : 7 + buf[4];
           if (buf.length < n) return;
           clearTimeout(timer);

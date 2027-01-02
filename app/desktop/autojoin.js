@@ -63,7 +63,8 @@ function candidates({ directory = [], flags = {}, occ = {}, ownChannels = new Se
 // idle window, so a freshly joined channel is given its full chance to speak.
 function isIdle({ status, joinedAt = 0, now = 0, idleSec = 180 } = {}) {
   if (!status) return false;
-  if (status.ctx !== 'running') return false;             // audio not flowing: not real silence
+  // audio not flowing (suspended/closed): not real silence; 'none' with 0 tracks means nobody sent audio yet (all muted)
+  if (status.ctx !== 'running' && !(status.ctx === 'none' && !status.tracks)) return false;
   if (now - joinedAt < idleSec * 1000) return false;      // give the channel its full window first
   const ago = status.heardAgo;                            // seconds since the last speech (or since we joined)
   return typeof ago === 'number' && ago >= idleSec;

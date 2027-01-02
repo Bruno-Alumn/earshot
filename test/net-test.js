@@ -141,6 +141,11 @@ const P = (id) => ({ id, username: 'user' + id, password: 'pw' + id, proxy_addre
   const synced = async (x) => { let s; while ((s = await x.syncNow()).busy) await new Promise((f) => setTimeout(f, 50)); return s; };
   r = await full(A, pair); ok('a failed new pairing leaves the working one alone', !!r.error && A.x.view().peers.length === 1 && !(await synced(B.x))['1'.repeat(16)].error?.includes('Pair them again'), r);
   A.x.stop(); B.x.stop();
+  const { parseCode } = require('../app/desktop/sync');
+  const bare6 = parseCode('fd7a:115c:a1e0::1234 ABCD-EFGH-JKMN-PQR2');
+  const br6 = parseCode('[fd7a:115c:a1e0::1234]:8767 ABCD-EFGH-JKMN-PQR2');
+  const badP = parseCode('100.64.1.2:99999 ABCD-EFGH-JKMN-PQR2');
+  ok('parseCode keeps bare IPv6 intact, parses bracketed IPv6:port, rejects ports > 65535', bare6?.host === 'fd7a:115c:a1e0::1234' && bare6?.port === null && br6?.host === 'fd7a:115c:a1e0::1234' && br6?.port === 8767 && badP === null, [bare6, br6, badP]);
   for (const [x, s, d] of made) { x.stop(); s.close(); fs.rmSync(d, { recursive: true, force: true }); }
   console.log(failed ? `\n${failed} FAILED` : '\nPASS');
   process.exit(failed ? 1 : 0);

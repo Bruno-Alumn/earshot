@@ -5,9 +5,14 @@ const fs = require('fs');
 
 function put(file, text, mode) {
   const tmp = file + '.tmp';
-  const fd = fs.openSync(tmp, 'w', mode || 0o600);
-  try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  fs.renameSync(tmp, file);
+  try {
+    const fd = fs.openSync(tmp, 'w', mode || 0o600);
+    try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
 }
 const held = new Set();             // files that couldn't be opened, see readJson
 // Returns whether it was saved, copy included. The copy (.bak) holds the same as the file, never

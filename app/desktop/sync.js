@@ -83,8 +83,14 @@ function parseCode(text) {
   const m = String(text || '').trim().match(/^(\S+?)\s+([A-Za-z0-9-]{16,24})$/);
   if (!m) return null;
   let host = m[1], port = null;
-  const hp = host.match(/^\[?([^\]]+?)\]?(?::(\d{2,5}))?$/);
-  if (hp) { host = hp[1]; port = hp[2] ? Number(hp[2]) : null; }
+  const br = host.match(/^\[([^\]]+)\](?::(\d{1,5}))?$/);
+  if (br) { host = br[1]; port = br[2] ? Number(br[2]) : null; }
+  else if ((host.match(/:/g) || []).length === 1) {
+    const hp = host.match(/^([^:]+):(\d{1,5})$/);
+    if (!hp) return null;
+    host = hp[1]; port = Number(hp[2]);
+  }
+  if (port !== null && (port < 1 || port > 65535)) return null;
   const secret = m[2].toUpperCase().replace(/-/g, '');
   if (secret.length !== 16 || [...secret].some((ch) => !CODE_ALPHABET.includes(ch))) return null;
   return { host, port, secret };
@@ -279,20 +285,28 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
   }
 
   function addPeer(p, key) {
-    const was = [state.peers, keys.get(p.id)];
+    let keyStore;
+    try { keyStore = sealKey(b64(key)); } catch { return false; }
+    const wasPeers = state.peers, wasKey = keys.get(p.id);
     // the same computer paired again (say after a reinstall, with a new id): the old entry goes
     const stale = state.peers.filter((x) => x.id !== p.id && x.name === p.name && x.addrs.some((a) => p.addrs.includes(a)));
+    const staleSnap = stale.map((x) => [x.id, keys.get(x.id), state.last[x.id]]);
     for (const x of stale) { keys.delete(x.id); delete state.last[x.id]; }
     state.peers = state.peers.filter((x) => x.id !== p.id && !stale.includes(x));
-    state.peers.push({ ...p, addrs: [...new Set(p.addrs)].slice(0, 8), pairedAt: Date.now(), keyStore: sealKey(b64(key)) });
+    state.peers.push({ ...p, addrs: [...new Set(p.addrs)].slice(0, 8), pairedAt: Date.now(), keyStore });
     keys.set(p.id, key);
     const ok = save();
-    if (!ok) { state.peers = was[0]; if (was[1]) keys.set(p.id, was[1]); else keys.delete(p.id); save(); }      // it would be gone after a restart, on this computer only
+    if (!ok) {
+      state.peers = wasPeers;
+      if (wasKey) keys.set(p.id, wasKey); else keys.delete(p.id);
+      for (const [sid, sk, sl] of staleSnap) { if (sk) keys.set(sid, sk); if (sl !== undefined) state.last[sid] = sl; }
+      save();
+    }      // it would be gone after a restart, on this computer only
     onChange();
     return ok;
   }
 
-  let listening$ = null, listenTimer = null, stopped = false;
+  let listening$ = null, listenTimer = null, pairTimer = null, joinTimer = null, stopped = false;
   // Another program had the port (often this app's last run, still closing): try again until it is free.
   function listenAgain() {
     clearTimeout(listenTimer);
@@ -451,14 +465,16 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     clearTimeout(timer); clearTimeout(startTimer);
     startTimer = setTimeout(() => syncNow().catch(() => {}), 20000);
     const next = () => {                           // a little jitter, so two computers rarely start at the same moment
-      timer = setTimeout(async () => { if (unread || state.peers.length) await syncNow(null, true).catch(() => {}); next(); }, ROUND_MS + Math.floor(Math.random() * 30000));
+      if (stopped) return;
+      timer = setTimeout(async () => { if (stopped) return; if (unread || state.peers.length) await syncNow(null, true).catch(() => {}); if (!stopped) next(); }, ROUND_MS + Math.floor(Math.random() * 30000));
     };
     next();
   }
   function stop() {
     stopped = true;
-    clearTimeout(timer); clearTimeout(startTimer); clearTimeout(listenTimer);
-    if (server) { server.close(); server = null; listening = false; }
+    clearTimeout(timer); clearTimeout(startTimer); clearTimeout(listenTimer); clearTimeout(pairTimer); clearTimeout(joinTimer);
+    listening$ = null;
+    if (server) { try { server.closeAllConnections?.(); } catch {} server.close(); server = null; listening = false; }
   }
 
   return {
@@ -476,11 +492,12 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       if (!(await listen())) return { error: `The other computer couldn't reach this one: ${listenError} Pair from this computer instead: show the code on the other one and type it here.` };
       const secret = newSecret();
       pairing = { secret, key: pairKey(secret), until: Date.now() + PAIR_MS, fails: new Map() };
-      setTimeout(() => { closeIfIdle(); onChange(); }, PAIR_MS + 1000);
+      clearTimeout(pairTimer);
+      pairTimer = setTimeout(() => { if (stopped) return; closeIfIdle(); onChange(); }, PAIR_MS + 1000);
       onChange();
       return this.view().pairing;
     },
-    cancelPairing() { pairing = null; closeIfIdle(); onChange(); },
+    cancelPairing() { pairing = null; clearTimeout(pairTimer); closeIfIdle(); onChange(); },
     async join(code) {
       if (!ready()) return { error: UNREAD };
       const c = parseCode(code);
@@ -505,7 +522,8 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
       const kept = addPeer({ id: msg.installId, name: String(msg.name || 'Other computer').slice(0, 60), addrs: [c.host, ...(Array.isArray(msg.addrs) ? msg.addrs : [])].filter((a) => typeof a === 'string' && a.length < 64), port: Number(msg.port) || p }, longKey);
       if (!kept) return { error: 'Couldn\'t save the pairing on this computer. Is the disk full? Make some room, then pair again with a new code.' };
       listen();
-      setTimeout(() => syncNow(msg.installId).catch(() => {}), 1000);
+      clearTimeout(joinTimer);
+      joinTimer = setTimeout(() => { if (!stopped) syncNow(msg.installId).catch(() => {}); }, 1000);
       return { ok: true, name: msg.name };
     },
     unpair(id) {

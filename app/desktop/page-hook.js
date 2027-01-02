@@ -438,7 +438,7 @@
   const owner = new Map();             // user id -> { entry, at }
   function emit(entry, t, pcm, rms) {
     const own = owner.get(entry.userId), now = Date.now();
-    if (own && own.entry !== entry && now - own.at < 1500 && readers.has(own.entry.trackId)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
+    if (own && own.entry !== entry && now - own.at < 1500 && readers.get(own.entry.trackId) === own.entry) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
     owner.set(entry.userId, { entry, at: now });
     if (rms > 0.01) lastActive.set(entry.userId, Date.now());
     window.postMessage({ __dtAudio: true, user: entry.userId, name: idName.get(entry.userId) || null, ch: currentChannel(), t, pcm }, location.origin, [pcm]);
@@ -465,13 +465,14 @@
     const src = c.createMediaStreamSource(stream);
     const silent = c.createGain(); silent.gain.value = 0; silent.connect(c.destination);
     let node;
-    if (await workletReady) {
-      if (track.readyState === 'ended' || readers.get(track.id) !== entry) {   // gone while we waited
-        if (readers.get(track.id) === entry) readers.delete(track.id);
-        try { silent.disconnect(); } catch {}
-        sink.srcObject = null;
-        return;
-      }
+    const workletOk = await workletReady;
+    if (track.readyState === 'ended' || readers.get(track.id) !== entry) {   // gone while we waited
+      if (readers.get(track.id) === entry) readers.delete(track.id);
+      try { silent.disconnect(); } catch {}
+      sink.srcObject = null;
+      return;
+    }
+    if (workletOk) {
       node = new AudioWorkletNode(c, 'dt-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
       node.port.onmessage = ({ data }) => {
         H.frames = (H.frames || 0) + 1;
@@ -609,8 +610,10 @@
   }, 5000);
   function postStatus() {
     const now = Date.now();
+    const prevHere = toldHere;
     toldHere = hereNow();
-    if (pcs.size && readers.size) callSince ||= now; else callSince = 0;
+    if (toldHere !== prevHere) callSince = 0;
+    if (toldHere || (pcs.size && readers.size)) callSince ||= now; else callSince = 0;
     const heardRef = Math.max(H.lastHeard || 0, callSince);
     window.postMessage({ __dtStatus: true, s: {
       decryptFails: failsAt.reduce((t, x) => t + x[1], 0), heardAgo: heardRef ? Math.round((now - heardRef) / 1000) : null,
