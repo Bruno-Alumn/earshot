@@ -2773,6 +2773,7 @@ $('#export').onclick = () => { const c = currentCall(); if (c) chooseFormat({ la
 
 // ------------------------------------------------------------ calls (sidebar) & plumbing
 let calls = [], selected = 'live';          // call id, or 'live' = follow the current call
+let held = null;                            // while following: the channel it stays with for now (then it is `selected` too), see followLive
 const dayCache = new Map();                 // day -> lines
 const CH_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 2.5a.6.6 0 0 1 1 .45v10.1a.6.6 0 0 1-1 .45L4.9 10.8H2.6A.6.6 0 0 1 2 10.2V5.8c0-.33.27-.6.6-.6h2.3L8 2.5Zm3.1 2.2a.6.6 0 0 1 .85.05 5 5 0 0 1 0 6.5.6.6 0 1 1-.9-.8 3.8 3.8 0 0 0 0-4.9.6.6 0 0 1 .05-.85Z"/></svg>';
 const BOLT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M9.2 1.3 3.4 8.6a.5.5 0 0 0 .4.8h2.9l-1 5.1a.4.4 0 0 0 .73.3l5.8-7.3a.5.5 0 0 0-.4-.8H8.9l1-5.1a.4.4 0 0 0-.73-.3Z"/></svg>';
@@ -3926,10 +3927,10 @@ function syncArrived(m) {                     // the other computer's lines came
   clearTimeout(syncRefreshT);
   syncRefreshT = setTimeout(async () => {
     // stay on what you're looking at: a call from the other computer can be newer than yours
-    const was = selected === 'live' ? currentCall()?.id : null;
+    const was = selected === 'live' || selected === held ? currentCall()?.id : null;
     await loadCalls();
-    // a newer call there that none of your accounts here is in: it's the other computer's; stay put
-    if (was && currentCall()?.id !== was && channels.some((c) => c.id === was) && !partsOf(calls[0] || {}).some((p) => p.ch && liveChannels().has(p.ch))) selected = was;
+    // a newer call there that none of your accounts here is in: it's the other computer's; stay put (until one begins here)
+    if (was && currentCall()?.id !== was && channels.some((c) => c.id === was) && !inOurCall(calls[0])) selected = held = was;
     const days = new Set(syncDays); syncDays.clear();
     await showCall(days);
   }, 400);
@@ -5138,7 +5139,7 @@ function shareFollow(st) {
   if (ch || !SHARE_CH) shareLeft = 0;
   else if (st.now - (shareLeft ||= st.now) < 10000) return;       // (on its way from one channel to the next, say)
   if (ch === SHARE_CH && !shareWaits) return;
-  if (ch !== SHARE_CH) { SHARE_CH = ch; selected = 'live'; }
+  if (ch !== SHARE_CH) { SHARE_CH = ch; selected = 'live'; held = null; }
   shareWaits = false;
   loadCalls().then(() => showCall(true));
 }
@@ -5175,7 +5176,7 @@ async function openCall(id, scrollToT) {
     if (!ch) return toast(read ? 'That call is not in your transcripts any more.' : 'Could not read your calls. Is Earshot still running?');
   }
   feedFollow = !scrollToT;            // opening at a search hit: stay there
-  selected = ch === channelOf(calls[0]) && isLiveCall(ch) && liveCallCount() <= 1 && !scrollToT ? 'live' : ch.id;
+  selected = ch === channelOf(calls[0]) && isLiveCall(ch) && liveCallCount() <= 1 && !scrollToT ? 'live' : ch.id; held = null;
   reveal(ch);
   filter = null; query = ''; $('#q').value = '';
   chartView.act = chartView.tl = null;
@@ -5205,6 +5206,24 @@ function callById(id) {
   for (const c of t ? calls : []) for (const p of partsOf(c)) if (p.day === day && t >= p.start - 60000 && t <= p.end && Math.abs(p.start - t) < off) { best = c; off = Math.abs(p.start - t); }
   return best;
 }
+// Following the live call, the next call that begins is shown, but not while the one on screen still goes on with one of
+// your accounts in it: two of them can be in two calls, and the other one is in the list. Your main account's own call
+// does take over, unless you are in the middle of something (reading back, one person's lines, a search, selected words).
+// A newer call that only the other computer is in never does.
+const inOurCall = (c) => !!c && partsOf(c).some((p) => p.ch && liveChannels().has(p.ch));
+const inMainCall = (c) => { const ch = (liveState?.accounts || []).find((a) => a.role === 'main')?.channel?.id; return !!c && !!ch && partsOf(c).some((p) => p.ch === ch); };
+function followLive(was, started) {
+  const c = channels.find((x) => x.id === was), top = calls[0];
+  const busy = !feedFollow || filter || query || keepSelection($('#feed'));
+  const stay = c && c !== channelOf(top) && ((SHARE ? inOurCall(c) : isLiveCall(c) && (busy || !inMainCall(top) || inMainCall(c))) || (held && !started && !inOurCall(top)));
+  held = stay ? c.id : null; selected = held || 'live';
+}
+// None of your accounts is left in the call the page stayed with: on to the one they are in now. (The server can say where
+// an account is a few seconds after the first words there, so the new call may have begun while it still seemed to be here.)
+function moveOn() {
+  if (!held || inOurCall(channels.find((x) => x.id === held)) || !inOurCall(calls[0])) return;
+  held = null; selected = 'live'; showCall();
+}
 let callsAgain = 0, callsAsk = 0, callsGot = 0;
 // the call a line belongs to: the open call in its channel (several can run at once), and which part of it
 const partFor = (c, m) => partsOf(c).find((p) => p.day === dayOf(m.t) && (!m.ch || !p.ch || p.ch === m.ch) && m.t - p.end < GAP);
@@ -5220,7 +5239,7 @@ function addToCall(c, m, count) {
   }
   if (m.ch && !c.ch) Object.assign(c, { ch: m.ch, chName: m.chName, guildName: m.guildName });
 }
-async function loadCalls() {
+async function loadCalls(started = false) {     // started: because a call began here
   const nth = ++callsAsk, asked = Date.now();
   const get = (u) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const [cs, nm] = await Promise.all([get('/api/calls'), get('/api/names')]);
@@ -5231,7 +5250,7 @@ async function loadCalls() {
     return false;
   }
   callsGot = nth;
-  const prevTop = calls[0]?.id;
+  const prevTop = calls[0]?.id, open = selected === 'live' || selected === held ? currentCall()?.id : null;
   // the shared view of one account's call has nothing from any other channel in it
   calls = !SHARE_CH ? cs : cs.map((c) => {
     const ps = partsOf(c), own = ps.filter((p) => p.ch === SHARE_CH);
@@ -5246,6 +5265,7 @@ async function loadCalls() {
     if (r.end > to || r.t < from) addToCall(c, r, true);
   }
   rebuildChannels();
+  if (open) followLive(open, started);
   if (calls[0] && calls[0].id !== prevTop && isLiveCall(calls[0])) reveal(channelOf(calls[0]));
   if (selected !== 'live' && !channels.some((c) => c.id === selected)) selected = 'live';
   if (SHARE_CH) {                     // shared view of one account's call: follow that channel
@@ -5365,8 +5385,8 @@ function connect() {
   ws.onopen = async () => { backoff = 500; await loadCalls(); { const open = new Set(currentCall() ? daysOf(currentCall()) : []); for (const d of [...dayCache.keys()]) if (!open.has(d)) dayCache.delete(d); } showCall(true); loadUpdate(); loadModels(); };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    if (m.type === 'state' && document.hidden) { liveState = m; shareFollow(m); sampleRes(m); stateDirty = true; emit('state', m); }   // hidden: catch up when shown
-    else if (m.type === 'state') { liveState = m; shareFollow(m); renderState(); loadVoice(); if (voiceRedraw) redrawVoice(); if (!calls.length) renderWhere(); emit('state', m); }
+    if (m.type === 'state' && document.hidden) { liveState = m; shareFollow(m); moveOn(); sampleRes(m); stateDirty = true; emit('state', m); }   // hidden: catch up when shown
+    else if (m.type === 'state') { liveState = m; shareFollow(m); moveOn(); renderState(); loadVoice(); if (voiceRedraw) redrawVoice(); if (!calls.length) renderWhere(); emit('state', m); }
     else if (m.type === 'sync') syncArrived(m);
     else if (m.type === 'replace') {
       // the 2B pass rewrote some live lines: swap them in place (in the day each line belongs to:
@@ -5429,7 +5449,7 @@ function connect() {
       } else {
         // a new call (new channel, or after a long quiet gap)
         clearTimeout(callsTimer);
-        callsTimer = setTimeout(async () => { await loadCalls(); showCall(selected === 'live' ? new Set([d]) : false); }, 300);   // (the open channel may have gained this call: past midnight, say)
+        callsTimer = setTimeout(async () => { await loadCalls(true); showCall(selected === 'live' ? new Set([d]) : false); }, 300);   // (the open channel may have gained this call: past midnight, say)
       }
     }
   };

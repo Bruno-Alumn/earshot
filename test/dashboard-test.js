@@ -636,6 +636,20 @@ const tests = [
     await h.p.evaluate(() => { window.__hide = false; document.dispatchEvent(new Event('visibilitychange')); });
     ok('and shows it when it is back', same(await h.feed(), ['old one', 'old two', 'second try']), await h.feed());
   }),
+  () => page('a call that begins elsewhere', { recs: [L('a1', noon - 60000, 'old one'), L('a2', noon - 50000, 'old two')], split: 'server' }, async (h) => {
+    await h.shows(2); let t = noon;
+    const V = (n) => ({ ...C1, ch: '90000000000000000' + n, chName: 'V' + n }), where = () => h.p.evaluate(() => currentCall().chName);
+    const says = async (n) => { t += 1000; const k = await h.p.evaluate(() => callsGot); await h.line(L('v' + n + t, t, 'hello from V' + n, V(n))); return k; };
+    const begins = async (n) => { const k = await says(n); await h.until((k) => callsGot > k, k); await h.w(100); };
+    const are = (main, ...others) => h.send(live([], { accounts: [main, ...others].map((n, i) => ({ account: 'a' + i, role: i ? 'listener' : 'main', inCall: !!n, channel: n ? { id: V(n).ch, name: 'V' + n } : null })) }));
+    await are(1, 2); await begins(2); ok('doesn\'t take the page from the call you are in', await where() === 'V1' && /V2.*LIVE/s.test(await h.p.textContent('#calls')), await where());
+    await are(3, 2); await h.until(() => currentCall().chName === 'V2'); await begins(3); ok('your own next call is shown', await where() === 'V3', await where());
+    await begins(4); await are(4, 2); await h.until(() => currentCall().chName === 'V4'); ok('also when its first words come before the server says you moved', await where() === 'V4', await where());
+    await are(0, 2, 5); await begins(5); ok('with you in none, the next one is', await where() === 'V5', await where());
+    await are(1, 2, 5); await h.p.fill('#q', 'hello'); await h.until(() => query === 'hello'); await h.p.evaluate(() => __later(16 * 60000)); t += 16 * 60000; await says(5);
+    await begins(1); ok('not even your own takes you out of a search', await where() === 'V5' && await h.p.inputValue('#q') === 'hello', await where());
+    await h.p.evaluate(() => __later(16 * 60000)); t += 16 * 60000; await begins(2); ok('until that call is over', await where() === 'V2', await where());
+  }),
   () => page('the shared view opened from the menu', { url: '/?view=share', recs: [L('a1', noon - 60000, 'planning the party'), L('x0', noon - 50000, 'not for them', ELSE, { user: BOB, speaker: 'Cara' })], split: 'server' }, async (h) => {
     const look = () => h.p.evaluate(() => [document.querySelector('#where b')?.textContent, [...document.querySelectorAll('#feed .line .text')].map((x) => x.textContent).join(), [...document.querySelectorAll('#now .chip')].map((x) => x.textContent).join()]);
     await h.until(() => callsGot > 0); await h.w(200); ok('shows nothing before it knows which call is yours', !(await h.feed()).length, await look());
@@ -657,6 +671,21 @@ const tests = [
     const file = await h.p.evaluate(async () => { let out = ''; saveFile = (n, t) => { out = t; }; await exportCalls({ label: 'x', calls }, 'txt'); return out; });
     ok('nor in a file', /Mum: at home/.test(file) && /DragonSlayer99: raid time/.test(file) && /Bob: hi/.test(file), file);
     await h.send(live([{ user: ALICE, name: 'Mummy' }])); await h.p.evaluate(() => renderAll()); ok('a new one in this server is', same(await who(), ['Mummy', 'Bob']), await who());
+  }),
+  () => page('a newer call on the other computer', { recs: [L('a1', noon - 60000, 'old one'), L('a2', noon - 50000, 'old two')], split: 'server' }, async (h) => {
+    await h.shows(2); const where = () => h.p.evaluate(() => currentCall().chName);
+    const acc = (c) => live([], { accounts: c ? [{ account: 'a', inCall: true, channel: { id: c.ch, name: c.chName } }] : [] });
+    await h.send(acc()); h.st.recs.push(L('b', noon - 5000, 'said over there', C2)); const k = await h.p.evaluate(() => callsGot);
+    await h.send({ type: 'sync', days: [dayOf(noon)] }); await h.until((k) => callsGot > k, k); await h.w(150);
+    ok('doesn\'t take over', await where() === 'V1', await where());
+    const V3 = { ...C1, ch: '900000000000000003', chName: 'V3' };
+    await h.send(acc(V3)); await h.line(L('c', noon, 'a call here', V3)); await h.until(() => currentCall().chName === 'V3');
+    ok('a call that begins here is still shown', await where() === 'V3', await where());
+  }),
+  () => page('typing when the next call begins', { recs: [L('a1', noon - 3600000, 'old one')], split: 'server' }, async (h) => {
+    await h.shows(1); await h.p.focus('#q'); await h.p.keyboard.type('old'); await h.w(200);
+    const V3 = { ...C1, ch: '900000000000000003', chName: 'V3' }; await h.line(L('c1', noon, 'a new channel', V3)); await h.until(() => currentCall().chName === 'V3');
+    ok('keeps what you typed', await h.p.inputValue('#q') === 'old' && await h.p.evaluate(() => currentCall().chName) === 'V3');
   }),
   // ---- a log of many days
   ...[[3, 3], [14, 5], [60, 3], [400, 3]].map(([days, least]) => () => page(`the charts of a log of ${days} days`, { recs: Array.from({ length: days }, (_, i) => [L('m' + i, noon - (days - 1 - i) * 86400000 - 7200000, 'good morning'), L('e' + i, noon - (days - 1 - i) * 86400000 - 3600000, 'good evening')]).flat(), split: 'server' }, async (h) => {
