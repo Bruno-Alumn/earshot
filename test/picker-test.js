@@ -19,7 +19,7 @@ const NONE = { app: [], screens: [], windows: [], note: 'No windows to share.' }
     await p.addInitScript((s) => { window.got = []; window.picker = { sources: async () => s, choose: (id) => window.got.push(id) }; }, sources);
     await p.goto(PAGE); await p.waitForFunction(() => !document.querySelector('#list').textContent.includes('Loading'));
     await does(p, (id) => p.locator('.src', { hasText: id }));
-    const r = await p.evaluate(() => { const names = (q) => [...document.querySelectorAll(q)].map((x) => x.querySelector('.nm').textContent); return { got: window.got, on: names('.src.on'), pressed: names('.src[aria-pressed="true"]'), off: document.querySelector('#go').disabled }; });
+    const r = await p.evaluate(() => { const names = (q) => [...document.querySelectorAll(q)].map((x) => x.querySelector('.nm span').textContent); return { got: window.got, on: names('.src.on'), pressed: names('.src[aria-pressed="true"]'), off: document.querySelector('#go').disabled }; });
     await p.close(); return r;
   }
   const key = (k) => (p) => p.keyboard.press(k);
@@ -78,6 +78,23 @@ const NONE = { app: [], screens: [], windows: [], note: 'No windows to share.' }
     const res = await p.evaluate(() => ({ text: document.querySelector('#list').textContent, off: document.querySelector('#go').disabled, status: !!document.querySelector('#list [role="status"]') }));
     ok('sources failure clears Loading, shows role="status" error message, and keeps Share disabled', /Couldn't list screens/.test(res.text) && res.off && res.status, res);
     await p.close();
+  }
+
+  r = await open(async (p) => { await p.keyboard.press('ArrowRight'); await p.keyboard.press('Enter'); });
+  ok('the right arrow goes to the next picture, and choosing it is a separate press', is(r, [], 'Earshot dashboard'), r);
+  r = await open(async (p) => { await p.keyboard.press('End'); await p.keyboard.press('ArrowUp'); await p.keyboard.press('Enter'); }); ok('End, then up a row', is(r, [], 'Entire screen'), r);
+  r = await open(async (p) => { await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowLeft'); await p.keyboard.press('ArrowLeft'); await p.keyboard.press('ArrowLeft'); }); ok('the arrows alone choose and share nothing', is(r, [], FIRST), r);
+  {
+    const p = await browser.newPage(); await p.setViewportSize({ width: 420, height: 500 });
+    await p.addInitScript((s) => { window.got = []; window.n = 0; window.picker = { sources: async () => { if (!window.n++) throw new Error('boom'); return s; }, choose: (id) => window.got.push(id) }; }, { ...SOURCES, windows: [{ id: 'w', name: 'A very long window name that cannot fit under its picture', note: 'a note' }] });
+    await p.goto(PAGE); await p.waitForSelector('.again');
+    ok('after a failure the keyboard is on Try again', await p.evaluate(() => document.activeElement.className === 'again' && !list.hasAttribute('aria-busy')));
+    await p.keyboard.press('Enter'); await p.waitForSelector('.src');
+    ok('which lists them, the first one chosen and nothing shared', await p.evaluate(() => document.querySelectorAll('.src').length === 4 && !go.disabled && !got.length && document.activeElement === document.querySelector('.src.on')));
+    ok('a long name with a note under it ends in an ellipsis', await p.evaluate(() => { const x = [...document.querySelectorAll('.nm span')].at(-1); return x.scrollWidth > x.clientWidth && getComputedStyle(x).textOverflow === 'ellipsis'; }));
+    await p.close();
+    const q = await browser.newPage(); await q.addInitScript(() => { window.got = []; window.picker = { sources: async () => { throw new Error('boom'); }, choose: (id) => window.got.push(id) }; });
+    await q.goto(PAGE); await q.waitForSelector('.again'); await q.keyboard.press('Escape'); ok('Escape still cancels after a failure', await q.evaluate(() => JSON.stringify(got) === '[null]')); await q.close();
   }
 
   await browser.close();
