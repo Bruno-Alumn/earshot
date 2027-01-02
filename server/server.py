@@ -176,6 +176,11 @@ class VadStream:
 
 
 # ---------------------------------------------------------------- segmenter
+class _Marks(list):
+    """Chunk offset/timestamp list carrying the active-speech slice for voiceprinting."""
+    vp_slice: tuple[int, int] | None = None
+
+
 class Segmenter:
     """One person's stream -> utterances. Loudness is a cheap first gate; what
     passes it is scored by the VAD (once loaded), which decides speech."""
@@ -290,10 +295,10 @@ class Segmenter:
         audio = np.concatenate([p for _, p in self.cur])
         # (sample offset in `audio`, clock ms) per chunk: skipped silence means
         # audio time != clock time, and lines are split back onto the clock.
-        marks, off = [], 0
+        marks, off = _Marks(), 0
         for t, p in self.cur:
             marks.append((off, t)); off += len(p)
-        vp_slice = (max(0, min(self.vp_start, len(audio))), max(0, min(self.vp_end, len(audio))))
+        marks.vp_slice = (max(0, min(self.vp_start, len(audio))), max(0, min(self.vp_end, len(audio))))
         self.cur, self.silent_ms, self.cur_samples, self.vp_start, self.vp_end = [], 0, 0, 0, 0
         self.carry = False
         # A quick "no" or "yes" scores about 250 ms of speech; a cough, a click
@@ -309,7 +314,7 @@ class Segmenter:
             # pad it with silence rather than lose it to the length minimum.
             audio = np.pad(audio, (0, int(SR * 0.4) - len(audio)))
         if len(audio) >= SR * 0.4:
-            self.out.put((t0, audio, self.label, self.uid, self.channel, marks, vp_slice))
+            self.out.put((t0, audio, self.label, self.uid, self.channel, marks))
 
 
 # ---------------------------------------------------------------- output
@@ -4531,7 +4536,8 @@ class PersonaBook:
                 self._fail(uid, f"{type(e).__name__}: {e}"[:300] if eng == "claude" else load_problem(LLM_NAME, e, what=READS_MODEL), True)
             finally:
                 with self.lock:
-                    self.status.pop(uid, None)
+                    if self.status.get(uid, {}).get("state") == "reading":
+                        self.status.pop(uid, None)
 
     def _read(self, uid: str):
         with self.lock:
@@ -5796,7 +5802,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                         drop_loader()
                     with loader_lock:
                         lid = loader.get("seq", 0) + 1
-                        loader.clear(); loader.update(target=target, seq=lid, active=lid)
+                        loader.clear(); loader.update(target=target, seq=lid, active=lid, lang=language)
                     hub.refine_loading = target[0]
                     def load_refine(tg=target, lg=language, my=lid):
                         try:
@@ -5808,7 +5814,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                                 snapshot_download(tg[2])
                                 with loader_lock:
                                     if loader.get("active") == my:
-                                        loader.update(done=True, run=None, target=tg)
+                                        loader.update(done=True, run=None, target=tg, lang=lg)
                             else:
                                 loaded = load_engine(tg[1], tg[2], lg)
                                 with loader_lock:
@@ -5839,6 +5845,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                         del l_run
                         free_memory(target[1])                                 # English only changed while loading: load again
                     else:
+                        run = None
                         try:
                             run = l_run or load_engine(target[1], target[2], language)
                             l_run = None
@@ -5850,8 +5857,8 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                                 hub.model_error = None                     # (it works again)
                             print("Rewrite pass ready.", flush=True)
                         except Exception as e:
-                            if l_run is not None:
-                                del l_run
+                            if run is not None or l_run is not None:
+                                run = l_run = None
                                 free_memory(target[1])
                             hub.model_error = load_problem(target[0], e); hub.want_refine = None
             else:
@@ -5887,7 +5894,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                 item = second["item"] if second else q.get(timeout=0.5)
                 t0, audio, who, uid, ch = item[:5]
                 marks = item[5] if len(item) > 5 else [(0, t0)]
-                vp_slice = item[6] if len(item) > 6 else None
+                vp_slice = getattr(marks, "vp_slice", None)
                 if in_deleted_call(t0, (ch or {}).get("id")):
                     continue                     # its call was deleted before this had a line
                 hub.busy_t0 = t0

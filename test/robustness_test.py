@@ -1027,9 +1027,12 @@ seg40.push(1200.0, _np.full(ch_len, 0.015, dtype=_np.float32))
 for k in range(5):
     seg40.push(1400.0 + k * 200.0, _np.zeros(ch_len, dtype=_np.float32))
 got40 = q40.get_nowait() if not q40.empty() else None
-vp40 = got40[6] if got40 and len(got40) > 6 else None
+t0_40, aud40, *_, marks40 = got40
+vp40 = getattr(marks40, "vp_slice", None)
 vp_ms40 = ((vp40[1] - vp40[0]) / S.SR * 1000) if vp40 else 0
-check(got40 is not None and 150 <= vp_ms40 <= 250 and len(got40[1]) / S.SR >= 1.0, f"loudness fallback triggers at 0.015 RMS and vp_slice excludes preroll + trailing silence ({vp_ms40} ms)")
+check(len(got40) == 6 and isinstance(marks40, list) and len(marks40) > 0 and isinstance(marks40[0], tuple)
+      and 150 <= vp_ms40 <= 250 and len(aud40) / S.SR >= 1.0,
+      f"loudness fallback triggers at 0.015 RMS, preserves 6-tuple marks, and vp_slice excludes preroll + trailing silence ({len(got40)}, {vp_ms40} ms)")
 
 # voiceprint NaN/Inf guard
 emb40 = _vp.Embedder(); emb40.sess = type("F", (), {"run": lambda self, *a: [_np.array([[float("nan")] * 192])]})()

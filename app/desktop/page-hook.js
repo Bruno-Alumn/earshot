@@ -448,25 +448,25 @@
 
   // One audio source per person: Discord sometimes keeps two tracks for someone
   // (a reconnect, or a Go Live stream with sound). Two readers feeding one person
-  // mixes the same speech twice; prefer voice tracks over video-bearing stream
-  // tracks, and among voice tracks keep the active reader until quiet for 1.5 s.
+  // mixes the same speech twice; prefer voice tracks over a stream that also
+  // carries video (or tracks confirmed by voice speaking events), and among equal
+  // tracks keep the active reader until quiet for 1.5 s.
   const owner = new Map();             // user id -> { entry, at }
-  const pcVideo = new WeakSet();       // peer connections that carry video (e.g. Go Live)
-  const isStreamTrack = (entry) => !!(entry.stream?.getVideoTracks?.().length > 0 || (entry.pc && pcVideo.has(entry.pc)));
+  const hasStreamVideo = (entry) => !!(entry.stream?.getVideoTracks?.().length > 0);
   function releaseOwner(entry) {
     for (const [uid, own] of owner) if (own.entry === entry) owner.delete(uid);
   }
   function emit(entry, t, pcm, rms) {
-    const entryStream = isStreamTrack(entry);
-    if (entryStream) {
-      for (const r of readers.values()) {
-        if (r !== entry && r.userId === entry.userId && !isStreamTrack(r)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
-      }
+    const entryStream = hasStreamVideo(entry);
+    for (const r of readers.values()) {
+      if (r === entry || r.userId !== entry.userId) continue;
+      if (entryStream && !hasStreamVideo(r)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
+      if (!entry.fromVoiceOp5 && r.fromVoiceOp5 && !hasStreamVideo(r)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
     }
     const own = owner.get(entry.userId), now = Date.now();
-    if (own && own.entry !== entry && now - own.at < 1500
-      && readers.get(own.entry.trackId) === own.entry && own.entry.userId === entry.userId
-      && (entryStream || !isStreamTrack(own.entry))) {
+    const preempt = own && ((hasStreamVideo(own.entry) && !entryStream) || (entry.fromVoiceOp5 && !own.entry.fromVoiceOp5 && !entryStream));
+    if (own && own.entry !== entry && !preempt && now - own.at < 1500
+      && readers.get(own.entry.trackId) === own.entry && own.entry.userId === entry.userId) {
       H.dupDropped = (H.dupDropped || 0) + 1; return;
     }
     owner.set(entry.userId, { entry, at: now });
@@ -562,7 +562,6 @@
   }
 
   function onTrack(e) {
-    if (e.track.kind === 'video') { if (e.target) pcVideo.add(e.target); return; }
     if (e.track.kind !== 'audio') return;
     const sid = e.streams[0]?.id || '';
     const m = sid.match(/^(\d{15,22})-(\d+)$/);
@@ -628,7 +627,10 @@
           if (r.type !== 'inbound-rtp' || r.kind !== 'audio') return;
           const u = ssrcUser.get(r.ssrc), entry = readers.get(r.trackIdentifier);
           // An ssrc heard of before this stream was named (or from a closed voice WS) can be from an earlier call.
-          if (u && entry && u.ws?.readyState !== 3 && u.at > entry.namedAt) { entry.userId = u.u; entry.namedAt = u.at; }
+          if (u && entry && u.ws?.readyState !== 3) {
+            if (u.u === entry.userId) entry.fromVoiceOp5 = true;
+            else if (u.at > entry.namedAt) { entry.userId = u.u; entry.namedAt = u.at; entry.fromVoiceOp5 = true; }
+          }
         });
       }
     } finally { statsBusy = false; }

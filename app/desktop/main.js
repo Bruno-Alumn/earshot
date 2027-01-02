@@ -1714,6 +1714,7 @@ async function installUpdate(todo) {
   const stopBeforeExit = () => {
     try { syncer?.stop(); } catch {}
     try { for (const id of [...relays.keys()]) useRelay(id, null); } catch {}
+    try { if (typeof pendingRelays !== 'undefined') { for (const r of pendingRelays.values()) r?.close(); pendingRelays.clear(); } } catch {}
     try { if (psbId !== null) { powerSaveBlocker.stop(psbId); psbId = null; } } catch {}
     try { tray?.destroy(); } catch {}
   };
@@ -1875,6 +1876,7 @@ async function quit() {
   try { syncer?.stop(); } catch {}
   try { for (const r of rt.values()) { r.cancelJoin?.(); r.ws?.close(); } } catch {}
   try { for (const id of [...relays.keys()]) useRelay(id, null); } catch {}
+  try { if (typeof pendingRelays !== 'undefined') { for (const r of pendingRelays.values()) r?.close(); pendingRelays.clear(); } } catch {}
   try { await stopServer({ quiet: true }); } catch (e) { console.log('quit: the server:', e && e.message); }
   try { noteKicksNow(); } catch {}      // (the calls go on until the windows close)
   saveAgain();                          // (there may be room on the disk by now)

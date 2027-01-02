@@ -3838,7 +3838,7 @@ async function openSettings() { showView('settings'); }
 // and follows the scroll. Every control saves on change.
 async function renderSettingsPage(keepScroll, keyNote) {
   const box = $('#view-settings');
-  if (!keepScroll) { syncMsg = ''; syncMsgMark = 0; }
+  if (!keepScroll) setSyncMsg('');
   if (!box.firstElementChild) box.innerHTML = '<div class="pwait" style="padding: 26px 28px"><span class="s"></span>Loading settings…</div>';
   const [got, as] = await Promise.all([loadServerSettings(), desk?.appSettings?.().catch(() => null), loadPersonaInfo(), modelsInfo || loadModels(), refreshPluginList()]);
   if (curView !== 'settings') return;
@@ -4038,7 +4038,7 @@ async function renderSync(v) {
 desk?.sync?.().then((v) => { syncView = v; }).catch(() => {});
 desk?.onSync?.((v) => {
   syncView = v;
-  if (syncMsg && syncStamp(v) > syncMsgMark) { syncMsg = ''; syncMsgMark = 0; }
+  if (syncMsg && syncStamp(v) > syncMsgMark) setSyncMsg('');
   if (document.getElementById('sync-box') && !document.activeElement?.matches?.('[data-s="code"]')) renderSync(v);
 });
 let syncRefreshT = null;
