@@ -1347,12 +1347,8 @@ const colorFor = (k) => {
 };
 // Names setting: the server nickname (as heard), their display name, or their username
 let peopleById = new Map(), nameOwner = new Map();      // nameOwner: a name -> the account it belongs to, when only one ever used it
-const nameFor = (k) => {
-  const style = serverSettings?.nameStyle || 'nick', p = peopleById.get(k);
-  if (p && style === 'username' && p.username) return p.username;
-  if (p && style === 'display' && p.display) return p.display;
-  return latestName.get(k) || k;
-};
+const chosenName = (k) => { const style = serverSettings?.nameStyle, p = peopleById.get(k); return (p && (style === 'username' ? p.username : style === 'display' ? p.display : '')) || ''; };
+const nameFor = (k) => chosenName(k) || latestName.get(k) || k;
 async function loadPeople() {
   const list = await fetch('/api/people').then((r) => r.json()).catch(() => null);
   if (!Array.isArray(list)) return;
@@ -2636,11 +2632,11 @@ const FORMATS = [
   ['csv', 'CSV', 'Spreadsheets', 'text/csv'],
   ['json', 'JSON', 'For scripts and tools', 'application/json'],
 ];
-// In a file everyone has one name per server too: the last one they had there, as on screen.
+// In a file everyone is named as on screen: by the Names setting, a nickname being the last one they had in that server.
 function speakersOf(recs) {
   const last = new Map(), key = (r) => (r.guild || r.guildName || r.ch || '') + '|' + r.user;
   for (const r of recs) if (r.user && !isPlaceholder(r.speaker) && !(last.get(key(r))?.t > r.t)) last.set(key(r), r);
-  return (r) => (r.user && (last.get(key(r))?.speaker || names[r.user])) || bySuffix(r.speaker);
+  return (r) => (r.user && (chosenName(r.user) || last.get(key(r))?.speaker || names[r.user])) || bySuffix(r.speaker);
 }
 const iso = (t) => new Date(t).toISOString();
 const oneLine = (s) => String(s ?? '').replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ');        // a line break would start a new subtitle or entry

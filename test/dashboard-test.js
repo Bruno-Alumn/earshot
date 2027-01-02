@@ -668,8 +668,11 @@ const tests = [
     await h.shows(2); await h.send(live([{ user: ALICE, name: 'DragonSlayer99', ch: ELSE.ch }])); await h.p.evaluate((b) => { names[b] = 'Bob'; renderAll(); }, BOB);
     const who = () => h.p.evaluate(() => [...document.querySelectorAll('#feed .who')].map((x) => x.textContent.trim()));
     ok('isn\'t shown in this one', same(await who(), ['Mum', 'Bob']), await who());
-    const file = await h.p.evaluate(async () => { let out = ''; saveFile = (n, t) => { out = t; }; await exportCalls({ label: 'x', calls }, 'txt'); return out; });
+    const save = () => h.p.evaluate(async () => { let out = ''; saveFile = (n, t) => { out = t; }; await exportCalls({ label: 'x', calls }, 'txt'); return out; }), file = await save();
     ok('nor in a file', /Mum: at home/.test(file) && /DragonSlayer99: raid time/.test(file) && /Bob: hi/.test(file), file);
+    h.st.people = [{ id: ALICE, name: 'Mum', names: ['Mum', 'DragonSlayer99', 'Alice'], username: 'alice_7', display: 'Alice' }]; await h.p.evaluate(() => { serverSettings = { ...serverSettings, nameStyle: 'username' }; return loadPeople(); });
+    const by = [await who(), await save()]; await h.p.evaluate(() => { serverSettings.nameStyle = 'nick'; renderAll(); });
+    ok('with Names set to Username, the file has those as the page does', same(by[0], ['alice_7', 'Bob']) && /alice_7: at home/.test(by[1]) && /alice_7: raid time/.test(by[1]) && /Bob: hi/.test(by[1]), by);
     await h.send(live([{ user: ALICE, name: 'Mummy' }])); await h.p.evaluate(() => renderAll()); ok('a new one in this server is', same(await who(), ['Mummy', 'Bob']), await who());
   }),
   () => page('a newer call on the other computer', { recs: [L('a1', noon - 60000, 'old one'), L('a2', noon - 50000, 'old two')], split: 'server' }, async (h) => {
