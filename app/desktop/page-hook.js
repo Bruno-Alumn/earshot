@@ -7,7 +7,7 @@
 // chunks tagged with the user id + display name to content.js.
 (() => {
   if (window.__dtHook) return;
-  window.__dtHook = { version: 15, tracks: 0, chunks: 0, errors: [], loadedAt: document.readyState, pcs: 0, badStreamIds: [] };
+  window.__dtHook = { version: 16, tracks: 0, chunks: 0, errors: [], loadedAt: document.readyState, pcs: 0, badStreamIds: [] };
   const H = window.__dtHook;
   // Discord's end-to-end voice encryption logs this when it can't decrypt a
   // frame. A burst of them while every track is silent means the call audio is
@@ -119,13 +119,13 @@
     } catch (e) { D.result = 'error ' + String(e).slice(0, 80); }
     return stores;
   }
-  // The server a user is in voice in (for their server nickname).
-  function voiceGuild(st, id) {
+  // The server a user is in voice in (for their server nickname). sure: only if Discord says so, else the one on screen counts.
+  function voiceGuild(st, id, sure = false) {
     try {
       const all = st.voice?.getAllVoiceStates?.() || {};
       for (const g of Object.keys(all)) if (all[g]?.[id]) return g;
     } catch {}
-    return location.pathname.match(/^\/channels\/(\d+)/)?.[1] || null;
+    return sure ? null : location.pathname.match(/^\/channels\/(\d+)/)?.[1] || null;
   }
   // The voice channel this tab is connected to: {id, name, guild, guildName}.
   let channel = null, channelAt = 0;
@@ -202,11 +202,12 @@
   }
   H.currentChannel = currentChannel;
 
-  function storeName(id) {
+  function storeName(id, sure = false) {
     const st = findStores();
     if (!st) return null;
     try {
-      const g = voiceGuild(st, id);
+      const g = voiceGuild(st, id, sure);
+      if (sure && !g) return null;
       let nick = null;
       try { nick = g ? st.member?.getNick?.(g, id) : null; } catch {}
       const u = st.user.getUser(id);
@@ -233,11 +234,14 @@
       if (names.size !== 1 || avatarIds.has(id)) continue;     // shared/conflicting: never guess
       idName.set(id, [...names][0]); via[id] = 'react';
     }
+    // Whoever has no row on screen, because you look at another server or at your messages: what Discord itself has for
+    // the server they are in voice in. (The name remembered from before can be their nickname in another one.)
     for (const r of readers.values()) {
-      if (r.userId && !idName.has(r.userId)) {
-        const n = storeName(r.userId);
-        if (n) { idName.set(r.userId, n); via[r.userId] = 'store'; }
-      }
+      const id = r.userId, known = idName.has(id);
+      if (!id || via[id] || (known && Date.now() - (r.nameAt || 0) < 3000)) continue;
+      r.nameAt = Date.now();
+      const n = storeName(id, known);
+      if (n) { idName.set(id, n); via[id] = 'store'; }
     }
     H.nameVia = Object.assign(H.nameVia || {}, via);
     H.unnamedRows = unnamedRows;

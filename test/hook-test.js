@@ -9,7 +9,7 @@ const ok = (name, cond, extra) => { if (cond) console.log('  ok   ' + name); els
 
 function setup() {
   window.got = []; window.U1 = '111111111111111111'; window.U2 = '222222222222222222';
-  addEventListener('message', (e) => { if (e.data.__dtAudio) got.push({ u: e.data.user, at: Date.now(), t: e.data.t }); if (e.data.__dtStatus) window.st = e.data.s; });
+  addEventListener('message', (e) => { if (e.data.__dtAudio) got.push({ u: e.data.user, at: Date.now(), t: e.data.t, n: e.data.name }); if (e.data.__dtStatus) window.st = e.data.s; });
   postMessage({ __dtControl: true, enabled: true }, location.origin);
   window.wait = (ms) => new Promise((r) => setTimeout(r, ms));
   window.recent = (ms) => got.filter((x) => Date.now() - x.at < ms);
@@ -30,7 +30,26 @@ function setup() {
     return { a, z, close: () => { a.close(); z.close(); } };
   };
 }
+// Discord's own records, as the page keeps them: one person, in voice in server A, who has a nickname there and another in server B
+function discord() {
+  const A = '800000000000000001', C = '900000000000000001', U1 = '111111111111111111', store = (n, o) => ({ exports: { x: { getName: () => n, ...o } } });
+  window.inVoice = true;
+  const c = { u: store('UserStore', { getCurrentUser: () => ({ id: '999999999999999999', username: 'me' }), getUser: (i) => (i === U1 ? { username: 'alice', globalName: 'Alice' } : null) }),
+    v: store('VoiceStateStore', { getAllVoiceStates: () => ({ [A]: inVoice ? { [U1]: { channelId: C } } : {} }), getVoiceStateForUser: () => ({ channelId: C }), getVoiceStatesForChannel: () => ({}) }),
+    m: store('GuildMemberStore', { getNick: (g, i) => (i !== U1 ? null : g === A ? 'Mum' : 'DragonSlayer99') }) };
+  window.webpackChunkdiscord_app = { push(a) { a[2]({ c }); }, pop() {} };
+}
 const TESTS = {
+  'someone who isn\'t on screen has the name they use in the server of the call': async () => {
+    postMessage({ __dtNamesInit: { [U1]: 'DragonSlayer99', [U2]: 'Bob' } }, location.origin);      // (remembered from another day, and server B)
+    await call(U1 + '-5', 'tk1'); await call(U2 + '-7', 'tk3'); await until(() => got.some((x) => x.u === U1) && got.some((x) => x.u === U2)); await wait(1500);
+    const name = (u) => [...new Set(recent(600).filter((x) => x.u === u).map((x) => x.n))].join();
+    const mum = name(U1), bob = name(U2);                                     // (Discord says nothing about Bob: he keeps the remembered name)
+    window.inVoice = false; history.replaceState(null, '', '/channels/800000000000000002/1'); await wait(4000);      // gone from voice as far as it says, and you look at server B
+    const row = document.createElement('div'); row.className = 'voiceUser-x'; row.innerHTML = `<div style="background-image:url(/avatars/${U1}/a.png)"></div><span class="usernameFont-x">Mummy</span>`;
+    const later = name(U1); document.body.append(row); await wait(1500);      // on screen, the name there counts
+    return { ok: mum === 'Mum' && bob === 'Bob' && later === 'Mum' && name(U1) === 'Mummy', mum, bob, later, row: name(U1) };
+  },
   'a new connection with the same track id is read': async () => {
     const x = await call(U1 + '-5', 'tk1'); const first = await until(() => recent(1000).length);
     const y = await call(U1 + '-5', 'tk1'); x.close(); await wait(3500);
@@ -76,6 +95,7 @@ const TESTS = {
     for (let i = 0; i < 4; i++) {                  // (a local connection sometimes isn't made: that says nothing about the hook)
       const p = await browser.newPage();
       await p.addInitScript(() => { window.WebSocket = class extends EventTarget {}; });
+      if (/isn't on screen/.test(name)) await p.addInitScript(discord);
       if (/asleep/.test(name)) await p.addInitScript(() => { const t = performance.timeOrigin - 3600000; Object.defineProperty(performance, 'timeOrigin', { get: () => t }); });
       // (which of the page's audio contexts reads the call: the one given a remote stream)
       await p.addInitScript(() => { window.__ctxs = []; const A = AudioContext, f = A.prototype.createMediaStreamSource; window.AudioContext = class extends A { constructor(...a) { super(...a); __ctxs.push(this); } }; A.prototype.createMediaStreamSource = function (s) { this.__in = true; return f.call(this, s); }; });
