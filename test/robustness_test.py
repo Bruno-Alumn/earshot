@@ -1002,18 +1002,79 @@ finally:
     S.person_excerpt = real_ex39
 check(zero_err, "PersonaBook._read_now refuses zero-line excerpt instead of burning an API call")
 # _hub_sync_snap does not acquire _LISTS_LOCK (never blocks event loop), while sync_serve_parts does (@lists_turn)
-snap_done = []
+snap_done, serve_done = [], []
 S._LISTS_LOCK.acquire()
 try:
     t_snap = S.threading.Thread(target=lambda: snap_done.append(S._hub_sync_snap()), daemon=True)
     t_snap.start(); t_snap.join(1.0)
-    t_serve = S.threading.Thread(target=lambda: S.sync_serve_parts(["merges"], "peer-lock-test", snap=({}, {}, [])), daemon=True)
+    t_serve = S.threading.Thread(target=lambda: serve_done.append(S.sync_serve_parts(["merges"], "peer-lock-test", snap=({}, {}, []))), daemon=True)
     t_serve.start(); t_serve.join(0.15)
     serve_blocked = t_serve.is_alive()
 finally:
     S._LISTS_LOCK.release()
 t_serve.join(2.0)
-check(len(snap_done) == 1 and serve_blocked and not t_serve.is_alive(), f"_hub_sync_snap runs without _LISTS_LOCK and sync_serve_parts waits for _LISTS_LOCK ({len(snap_done)}, {serve_blocked})")
+check(len(snap_done) == 1 and serve_blocked and not t_serve.is_alive() and len(serve_done) == 1 and isinstance(serve_done[0], dict), f"_hub_sync_snap runs without _LISTS_LOCK and sync_serve_parts waits for _LISTS_LOCK ({len(snap_done)}, {serve_blocked}, {len(serve_done)})")
+
+# ---- 40. v1.13.22: Segmenter loudness fallback & vp_slice, voiceprint NaN guard, midnight 2B tombs & dedup, shifted call IDs, watermark, _plugin_inside
+sys.modules.pop("voiceprint", None)
+import numpy as _np, voiceprint as _vp
+q40 = S.queue.Queue()
+seg40 = S.Segmenter(q40, threshold=0.008, label="Quiet", uid="700000000000000001", vad_threshold=None)
+# 200 ms preroll quiet + 200 ms quiet-to-normal voice (rms=0.015, between 1x and 3x threshold) + 800 ms silence
+ch_len = int(S.SR * 0.2)
+seg40.push(1000.0, _np.full(ch_len, 0.001, dtype=_np.float32))
+seg40.push(1200.0, _np.full(ch_len, 0.015, dtype=_np.float32))
+for k in range(5):
+    seg40.push(1400.0 + k * 200.0, _np.zeros(ch_len, dtype=_np.float32))
+got40 = q40.get_nowait() if not q40.empty() else None
+vp40 = got40[6] if got40 and len(got40) > 6 else None
+vp_ms40 = ((vp40[1] - vp40[0]) / S.SR * 1000) if vp40 else 0
+check(got40 is not None and 150 <= vp_ms40 <= 250 and len(got40[1]) / S.SR >= 1.0, f"loudness fallback triggers at 0.015 RMS and vp_slice excludes preroll + trailing silence ({vp_ms40} ms)")
+
+# voiceprint NaN/Inf guard
+emb40 = _vp.Embedder(); emb40.sess = type("F", (), {"run": lambda self, *a: [_np.array([[float("nan")] * 192])]})()
+check(emb40(_np.array([float("nan")] * S.SR, dtype=_np.float32)) is None and emb40(_np.ones(S.SR, dtype=_np.float32)) is None, "Embedder rejects NaN audio and NaN model output")
+per40 = _vp.Person()
+per40.judge(_np.full(8, float("nan")), 5.0)
+u40 = _np.array([1.0] + [0.0] * 7)
+for _ in range(10):
+    per40.judge(u40, 5.0)
+check(len(per40.voices) == 1 and per40.print is not None, f"NaN embedding never poisons Person.voices ({len(per40.voices)})")
+
+# midnight-crossing Writer.replace writes per-day tombstones
+r40 = root / "r40"; r40.mkdir()
+S.ROOT, S.TRANSCRIPTS = r40, r40 / "transcripts"; S.TRANSCRIPTS.mkdir(); S._day_cache.clear()
+t_d1 = int(S.dt.datetime(2026, 11, 20, 23, 59, 59, 500000).timestamp() * 1000)
+t_d2 = int(S.dt.datetime(2026, 11, 21, 0, 0, 0, 400000).timestamp() * 1000)
+h40 = S.Hub("m"); w40 = S.Writer(h40)
+l1_40 = w40.write(t_d1, 0.8, ME, "Alice", "hello before midnight", {"id": "c40", "name": "G"})
+l2_40 = w40.write(t_d2, 0.8, ME, "Alice", "hello after midnight", {"id": "c40", "name": "G"})
+w40.replace([l1_40, l2_40], [(t_d1, t_d2 + 800, "hello across midnight")])
+d1_tombs = [r for r in S._raw_day("2026-11-20") if r.get("tomb")]
+d2_tombs = [r for r in S._raw_day("2026-11-21") if r.get("tomb")]
+check(len(d1_tombs) == 1 and d1_tombs[0]["replaces"] == [l1_40["id"]] and S.dt.datetime.fromtimestamp(d1_tombs[0]["t"] / 1000).strftime("%Y-%m-%d") == "2026-11-20"
+      and len(d2_tombs) == 1 and d2_tombs[0]["replaces"] == [l2_40["id"]] and S.dt.datetime.fromtimestamp(d2_tombs[0]["t"] / 1000).strftime("%Y-%m-%d") == "2026-11-21",
+      f"midnight-crossing Writer.replace emits per-day tombstones ({d1_tombs}, {d2_tombs})")
+
+# midnight-crossing sync_import_records dedup
+res40 = S.sync_import_records({"records": [["2026-11-21", {"id": "p40000001", "t": t_d2, "end": t_d2 + 800, "user": ME, "speaker": "Alice", "text": "hello across midnight", "ch": "c40"}]]}, "peer40")
+check(res40["dupes"] == 1 and res40["added"] == 0, f"sync_import_records deduplicates across midnight boundary ({res40})")
+
+# shifted live-call start ID still resolves in merge, unmerge, and delete
+t_c2 = int(S.dt.datetime(2026, 11, 21, 14, 0, 0).timestamp() * 1000)
+w40.write(t_c2, 1.0, ME, "Alice", "earlier opening line", {"id": "c40b", "name": "G2"})
+w40.write(t_c2 + 5000, 1.0, ME, "Alice", "second line that finished first", {"id": "c40b", "name": "G2"})
+S._day_cache.clear()
+real_c1 = S.day_data("2026-11-20")[1][0]["id"]
+real_c2 = S.day_data("2026-11-21")[1][0]["id"]
+shifted_c2 = f"2026-11-21@{t_c2 + 5000}"
+m40 = S.merge_calls([real_c1, shifted_c2])
+u40_res = S.unmerge_call(shifted_c2)
+d40_res = S.delete_group("call", shifted_c2)
+check(m40.get("ok") and u40_res.get("ok") and d40_res.get("calls") == 1, f"shifted call ID resolves in merge/unmerge/delete ({m40}, {u40_res}, {d40_res})")
+
+# _plugin_inside rejects "."
+check(S._plugin_inside(r40, ".") is None and S._plugin_inside(r40, "main.js") == "main.js", "_plugin_inside rejects '.' and accepts normal file")
 
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

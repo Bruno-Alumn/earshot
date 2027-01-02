@@ -144,6 +144,8 @@ class Embedder:
         if self.sess is None:
             self.load()
             return None
+        if len(audio) == 0 or not np.isfinite(audio).all():
+            return None
         if len(audio) > MAX_S * SR:
             mid = len(audio) // 2
             audio = audio[mid - int(MAX_S * SR / 2): mid + int(MAX_S * SR / 2)]
@@ -151,7 +153,10 @@ class Embedder:
         if len(f) < 50:
             return None
         e = self.sess.run(None, {"feats": f[None]})[0][0]
-        return e / (np.linalg.norm(e) + 1e-9)
+        norm = float(np.linalg.norm(e))
+        if not np.isfinite(norm) or norm < 1e-6:
+            return None
+        return e / norm
 
 
 # ---------------------------------------------------------------- per person
@@ -191,6 +196,8 @@ class Person:
             top[3] = True
 
     def _learn(self, e: np.ndarray, secs: float):
+        if not np.isfinite(e).all():
+            return
         best = max(self.voices, key=lambda v: float(v[0] @ e), default=None)
         joins = best if best is not None and float(best[0] @ e) > SAME else None
         for v in self.voices:
@@ -200,13 +207,17 @@ class Person:
         if joins is not None:
             best = joins
             c = best[0] * best[1] + e * secs
-            best[0], best[1], best[2] = c / np.linalg.norm(c), best[1] + secs, best[2] + 1
+            cn = float(np.linalg.norm(c))
+            if np.isfinite(cn) and cn >= 1e-6:
+                best[0], best[1], best[2] = c / cn, best[1] + secs, best[2] + 1
             # A voice can start as two groups (a laugh, a quieter stretch) that
             # grow together: merge them once their centres agree.
             twins = [v for v in self.voices if v is not best and float(v[0] @ best[0]) > SAME]
             for v in twins:
                 c = best[0] * best[1] + v[0] * v[1]
-                best[0], best[1], best[2], best[3] = c / np.linalg.norm(c), best[1] + v[1], best[2] + v[2], best[3] or v[3]
+                cn = float(np.linalg.norm(c))
+                if np.isfinite(cn) and cn >= 1e-6:
+                    best[0], best[1], best[2], best[3] = c / cn, best[1] + v[1], best[2] + v[2], best[3] or v[3]
                 if v is self.holder:
                     self.holder = best
             self.voices = [v for v in self.voices if not any(v is t for t in twins)]
@@ -224,6 +235,8 @@ class Person:
 
     def judge(self, e: np.ndarray, secs: float) -> tuple[bool, float | None]:
         """Background or not, and the similarity (None while not enrolled)."""
+        if e is None or not np.isfinite(e).all():
+            return False, None
         if secs >= CLEAN_S:
             self._learn(e, secs)
         p = self.print

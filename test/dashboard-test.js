@@ -926,7 +926,7 @@ const tests = [
     await h.p.click('#sync-box [data-s="now"]');
     await h.until(() => /Couldn't reach PC/.test(document.querySelector('#sync-msg').textContent));
     await h.p.evaluate(() => { showView('calls'); showView('settings'); });
-    await h.until(() => document.querySelector('#sync-box [data-s="now"]'));
+    await h.until(() => document.querySelector('#sync-box [data-s="now"]') && document.querySelector('#sync-msg')?.textContent === '');
     ok('clears the old message when Settings is reopened', await h.p.textContent('#sync-msg') === '', await h.p.textContent('#sync-msg'));
   }),
   () => page('Edit layout column width on a wide window', { recs: base(), size: { width: 1920, height: 1000 } }, async (h) => {

@@ -3969,7 +3969,7 @@ async function renderSettingsPage(keepScroll, keyNote) {
 // ------------------------------------------------------------ sync with another computer (Settings → Sync)
 let syncView = null, syncMsg = '', syncMsgMark = 0;
 const syncStamp = (v) => Math.max(0, ...(v?.peers || []).flatMap((p) => [p.last?.okAt || 0, p.last?.tryAt || 0, p.last?.inAt || 0, p.last?.gotAt || 0]));
-const setSyncMsg = (t, v = syncView) => { syncMsg = t; syncMsgMark = t ? syncStamp(v) : 0; };
+const setSyncMsg = (t, v = syncView) => { syncMsg = t; syncMsgMark = t ? syncStamp(v) : 0; if (!t) { const n = document.getElementById('sync-msg'); if (n) n.textContent = ''; } };
 async function renderSync(v) {
   const root = document.getElementById('sync-box');
   if (!root || !desk?.sync) return;

@@ -189,8 +189,11 @@ class Segmenter:
         self.pre: deque[tuple[float, np.ndarray]] = deque()
         self.cur: list[tuple[float, np.ndarray]] = []
         self.cur_ms = 0.0            # sound in the current utterance (ms)
+        self.cur_samples = 0         # total samples in self.cur
+        self.vp_start = 0            # first active-speech sample offset in self.cur
+        self.vp_end = 0              # end of last active-speech sample in self.cur
         self.silent_ms = 0.0
-        self.noise = threshold
+        self.noise = 0.0             # loudness-only floor (starts at 0 so quiet voices aren't gated at 3x threshold)
         self.last_seen = time.time()
         self.last_end = 0.0          # audio-clock end of the previous chunk (ms)
         self.vad = VadStream()
@@ -213,6 +216,7 @@ class Segmenter:
         if gap > 300:
             self.vad.reset()                     # unrelated audio follows: start the VAD fresh
             self.pre.clear()                     # and the sound before the gap is no lead-in to it
+            self.noise *= 0.98 ** min(gap / 200.0, 200.0)   # skipped silence lowers the noise floor
             if self.cur or self.carry:
                 self.silent_ms += gap
                 if self.silent_ms >= self.silence_ms:
@@ -238,11 +242,14 @@ class Segmenter:
         else:
             self.vad.reset()                     # quiet, between utterances: nothing worth remembering
             speech = False
-        if not speech:
-            self.noise = 0.98 * self.noise + 0.02 * rms   # (only the loudness-only gate uses it)
+        if not speech and rms <= self.threshold:
+            self.noise = 0.98 * self.noise + 0.02 * rms   # (only quiet non-speech updates the loudness floor)
         if self.cur:
             self.cur.append((t, pcm))
             self.cur_ms += dur
+            self.cur_samples += len(pcm)
+            if speech:
+                self.vp_end = self.cur_samples
             self.voiced_ms += voiced * VAD_WINDOW / SR * 1000
             self.silent_ms = 0 if speech else self.silent_ms + dur
             if self.silent_ms >= self.silence_ms:
@@ -252,9 +259,13 @@ class Segmenter:
                 self.carry = True                # mid-speech cut: the rest is the same person still talking
         elif speech:
             # the lead-in: only the sound just before this, never something left from long ago
-            self.cur = [(pt, pp) for pt, pp in self.pre if t - pt <= self.preroll_ms + 50] + [(t, pcm)]
+            lead = [(pt, pp) for pt, pp in self.pre if t - pt <= self.preroll_ms + 50]
+            pre_samples = sum(len(pp) for _, pp in lead)
+            self.cur = lead + [(t, pcm)]
             self.pre.clear()
-            self.cur_ms = sum(len(pp) for _, pp in self.cur) / SR * 1000
+            self.cur_samples = pre_samples + len(pcm)
+            self.vp_start, self.vp_end = pre_samples, self.cur_samples
+            self.cur_ms = self.cur_samples / SR * 1000
             self.silent_ms = 0
             self.voiced_ms = voiced * VAD_WINDOW / SR * 1000
             self.cur_vad = score is not None
@@ -282,7 +293,8 @@ class Segmenter:
         marks, off = [], 0
         for t, p in self.cur:
             marks.append((off, t)); off += len(p)
-        self.cur, self.silent_ms = [], 0
+        vp_slice = (max(0, min(self.vp_start, len(audio))), max(0, min(self.vp_end, len(audio))))
+        self.cur, self.silent_ms, self.cur_samples, self.vp_start, self.vp_end = [], 0, 0, 0, 0
         self.carry = False
         # A quick "no" or "yes" scores about 250 ms of speech; a cough, a click
         # or a breath that fooled the VAD for a window or two doesn't. (The
@@ -297,7 +309,7 @@ class Segmenter:
             # pad it with silence rather than lose it to the length minimum.
             audio = np.pad(audio, (0, int(SR * 0.4) - len(audio)))
         if len(audio) >= SR * 0.4:
-            self.out.put((t0, audio, self.label, self.uid, self.channel, marks))
+            self.out.put((t0, audio, self.label, self.uid, self.channel, marks, vp_slice))
 
 
 # ---------------------------------------------------------------- output
@@ -681,11 +693,12 @@ class Writer:
                     if k in base:
                         rec[k] = base[k]
                 new.append(rec)
-            # Each new line in its own day's file (a call can cross midnight), and a note in every
-            # day file that held an old one. The notes come last: if the disk fills up in between,
-            # the old line shows next to the new one instead of both being gone.
-            # (the note has its channel too: deleting a call in another channel must not take it, which would bring the old line back)
-            note = {"tomb": True, "t": int(min(r["t"] for r in old)), "replaces": ids, **({"ch": base["ch"]} if base.get("ch") else {})}
+            # Each new line in its own day's file (a call can cross midnight), and a per-day note in every
+            # day file that held an old one (so midnight-crossing rewrites never put a Day-1 tomb in Day 2).
+            # The notes come last: if the disk fills up in between, the old line shows next to the new one.
+            old_by_day: dict[str, list[dict]] = {}
+            for r in old:
+                old_by_day.setdefault(dt.datetime.fromtimestamp(r["t"] / 1000).strftime("%Y-%m-%d"), []).append(r)
             files: dict[str, list] = {}
             for rec in new:
                 files.setdefault(dt.datetime.fromtimestamp(rec["t"] / 1000).strftime("%Y-%m-%d"), []).append(rec)
@@ -697,6 +710,9 @@ class Writer:
             for d in sorted(set(files) - days):
                 append_jsonl(self._jl(dt.datetime.strptime(d, "%Y-%m-%d")), files[d])
             for d in sorted(days, key=lambda d: d not in files):
+                d_old = old_by_day.get(d) or old
+                d_ids = [r["id"] for r in d_old if r.get("id")] or ids
+                note = {"tomb": True, "t": int(min(r["t"] for r in d_old)), "replaces": d_ids, **({"ch": base["ch"]} if base.get("ch") else {})}
                 append_jsonl(self._jl(dt.datetime.strptime(d, "%Y-%m-%d")), files.get(d, []) + [note])
             with self.lock:
                 if all(any(x[6] == i for x in self.pending) for i in ids):      # not in the .md yet: swap them
@@ -752,17 +768,19 @@ class Writer:
         try:      # (read each person's utterance once: the event loop can empty it meanwhile)
             marks += [c[0][0] for c in (p.cur for p in list(self.hub.people.values())) if c]
         except Exception:
-            pass
-        try:
-            marks += [item[0] for item in list(self.q.queue)] if self.q else []
-        except Exception:
-            pass
+            return -float("inf")
+        if self.q is not None:
+            try:
+                with self.q.mutex:
+                    marks += [item[0] for item in list(self.q.queue)]
+            except Exception:
+                return -float("inf")
         if getattr(self.hub, "busy_t0", None) is not None:
             marks.append(self.hub.busy_t0)
         try:      # lines waiting for the 2B rewrite (gives up on ones older than a minute)
             marks += [it["t0"] for it in list(getattr(self.hub, "refine_q", ())) if time.time() - it["queued"] < 60]
         except Exception:
-            pass
+            return -float("inf")
         return min(marks) if marks else float("inf")
 
     def flush_md(self, force: bool = False):
@@ -1124,8 +1142,9 @@ def merge_calls(ids: list[str]) -> dict:
 
 
 def _merge_calls(ids: list[str]) -> dict:
+    find = _call_lookup()
     raw = {c["id"] for d in all_days() for c in day_data(d)[1]}
-    ids = [i for i in dict.fromkeys(ids) if i in raw]
+    ids = [i for i in dict.fromkeys((find(x) or {"id": x})["id"] for x in ids) if i in raw]
     groups = kept_groups()
     owner = {i: g[0] for g in groups for i in g}
     if len({owner.get(i, i) for i in ids}) < 2:             # two different calls (or merged calls) at least
@@ -1145,9 +1164,11 @@ def _merge_calls(ids: list[str]) -> dict:
 @in_changing
 def unmerge_call(cid: str) -> dict:
     with JSONL_LOCK:
+        find = _call_lookup()
+        now = (find(cid) or {"id": cid})["id"]
         groups = kept_groups()
-        hit = [g for g in groups if cid in g]
-        save_merge_groups([g for g in groups if cid not in g])
+        hit = [g for g in groups if cid in g or now in g or any((find(x) or {}).get("id") == now for x in g)]
+        save_merge_groups([g for g in groups if g not in hit])
     return {"ok": bool(hit), "parts": len(hit[0]) if hit else 0}
 
 
@@ -1427,6 +1448,8 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
     n_lines = n_calls = 0
     lost: dict[str, dict] = {}            # day -> who loses lines -> earliest lost line (their reads since then used it)
     archived, call_of, ids = archived_keys(), _call_lookup(), set()
+    if kind == "call":
+        key = (call_of(key) or {"id": key})["id"]
     del_ranges: list = []                 # for sync: the stretches cut, and the lines that went
     del_keys: list = []
     parts, before = merged_id_of(), merged_before()
@@ -2942,7 +2965,9 @@ def _plugin_inside(root: Path, rel) -> str | None:
         return None
     try:
         r = root.resolve()
-        (r / rel).resolve().relative_to(r)
+        rel_p = (r / rel).resolve().relative_to(r)
+        if not rel_p.parts:
+            return None
         return rel
     except (ValueError, OSError):
         return None
@@ -4504,6 +4529,9 @@ class PersonaBook:
                 self._fail(uid, str(e), e.retry)
             except Exception as e:
                 self._fail(uid, f"{type(e).__name__}: {e}"[:300] if eng == "claude" else load_problem(LLM_NAME, e, what=READS_MODEL), True)
+            finally:
+                with self.lock:
+                    self.status.pop(uid, None)
 
     def _read(self, uid: str):
         with self.lock:
@@ -5642,6 +5670,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
     refine_cur, refine_run = None, None
     refine_lang = None                   # the language the rewrite model was loaded for (2B is English-only on "en", else the same)
     loader: dict = {}                    # background load of the rewrite model
+    loader_lock = threading.Lock()
     waiting = hub.waiting = Waiting()    # speech a model failed on, for its second try
     bad = 0                              # failures of the live model in a row
     broke = 0                            # times in a row the model had to be loaded again
@@ -5670,6 +5699,16 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                 sys.modules["torch"].cuda.empty_cache()
         except Exception:
             pass
+    def drop_loader():
+        with loader_lock:
+            old_run = loader.pop("run", None)
+            old_tg = loader.get("target")
+            seq = loader.get("seq", 0) + 1
+            loader.clear(); loader["seq"] = seq
+        hub.refine_loading = None
+        if old_run is not None:
+            del old_run
+            free_memory(old_tg[1] if old_tg else hub.engine)
     while True:
         # One bad moment (a full disk, a model error, a bug) must not end this thread:
         # the server would keep taking audio and never write another line.
@@ -5689,6 +5728,11 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
             if want != current:
                 mid, engine, repo, lang = want
                 language = None if lang == "auto" else lang
+                with loader_lock:
+                    l_target = loader.get("target")
+                    l_lang = loader.get("lang")
+                if l_target and (hub.want_refine is None or l_target != hub.want_refine or (l_lang == "en") != (language == "en")):
+                    drop_loader()
                 if refine_run is not None and (hub.want_refine is None or (refine_lang == "en") != (language == "en")):
                     # free the rewrite model first (also when English only was turned on or off:
                     # it reloads for that; 2B is the same for every other language)
@@ -5736,15 +5780,23 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
             if target is None:
                 waiting.off("2b")                # (also when it was turned off while loading)
             if target != refine_cur:
+                with loader_lock:
+                    l_target = loader.get("target")
+                    l_done = loader.get("done")
                 if target is None:
+                    if l_target:
+                        drop_loader()
                     if refine_run is not None or refine_cur is not None:
                         refine_run, refine_cur, hub.refine_id = None, None, None
                         hub.refine_q.clear()
                         free_memory(hub.engine)
-                elif loader.get("target") != target:
+                elif l_target != target:
                     # Load (and on first use download) 2B in the background: live lines keep coming.
-                    lid = loader.get("seq", 0) + 1
-                    loader.clear(); loader.update(target=target, seq=lid, active=lid)
+                    if l_target:
+                        drop_loader()
+                    with loader_lock:
+                        lid = loader.get("seq", 0) + 1
+                        loader.clear(); loader.update(target=target, seq=lid, active=lid)
                     hub.refine_loading = target[0]
                     def load_refine(tg=target, lg=language, my=lid):
                         try:
@@ -5754,30 +5806,42 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                                 # (the slow part); the transcriber thread loads it, in seconds.
                                 from huggingface_hub import snapshot_download
                                 snapshot_download(tg[2])
-                                if loader.get("active") == my:
-                                    loader.update(done=True, run=None, target=tg)
+                                with loader_lock:
+                                    if loader.get("active") == my:
+                                        loader.update(done=True, run=None, target=tg)
                             else:
                                 loaded = load_engine(tg[1], tg[2], lg)
-                                if loader.get("active") == my:
-                                    loader.update(done=True, run=loaded, target=tg, lang=lg)
-                                else:
+                                with loader_lock:
+                                    if loader.get("active") == my:
+                                        loader.update(done=True, run=loaded, target=tg, lang=lg)
+                                        loaded = None
+                                if loaded is not None:
                                     del loaded
                                     free_memory(tg[1])
                         except Exception as e:
-                            if loader.get("active") == my:
-                                loader.update(done=True, error=load_problem(tg[0], e), target=tg)
+                            with loader_lock:
+                                if loader.get("active") == my:
+                                    loader.update(done=True, error=load_problem(tg[0], e), target=tg)
                     threading.Thread(target=load_refine, daemon=True).start()
-                elif loader.get("done"):
-                    if loader.get("error"):
-                        print("rewrite model failed:", loader["error"], flush=True)
-                        hub.model_error = loader["error"]
+                elif l_done:
+                    with loader_lock:
+                        l_err = loader.get("error")
+                        l_run = loader.pop("run", None)
+                        l_lang = loader.get("lang")
+                        seq = loader.get("seq", 0) + 1
+                        loader.clear(); loader["seq"] = seq
+                    hub.refine_loading = None
+                    if l_err:
+                        print("rewrite model failed:", l_err, flush=True)
+                        hub.model_error = l_err
                         hub.want_refine = None
-                    elif loader.get("run") is not None and (loader.get("lang") == "en") != (language == "en"):
-                        seq = loader.get("seq", 0)
-                        loader.clear(); loader["seq"] = seq                    # English only changed while loading: load again
+                    elif l_run is not None and (l_lang == "en") != (language == "en"):
+                        del l_run
+                        free_memory(target[1])                                 # English only changed while loading: load again
                     else:
                         try:
-                            run = loader["run"] or load_engine(target[1], target[2], language)
+                            run = l_run or load_engine(target[1], target[2], language)
+                            l_run = None
                             run(np.zeros(SR, dtype=np.float32))                # warm up here, on this thread
                             refine_run, refine_cur, hub.refine_id, refine_lang = run, target, target[0], language
                             run = None                                     # (else turning 2B off later can't free it)
@@ -5786,12 +5850,15 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                                 hub.model_error = None                     # (it works again)
                             print("Rewrite pass ready.", flush=True)
                         except Exception as e:
+                            if l_run is not None:
+                                del l_run
+                                free_memory(target[1])
                             hub.model_error = load_problem(target[0], e); hub.want_refine = None
-                    seq = loader.get("seq", 0)
-                    loader.clear(); loader["seq"] = seq; hub.refine_loading = None
-            elif loader.get("target") and loader.get("target") != target:
-                seq = loader.get("seq", 0)
-                loader.clear(); loader["seq"] = seq; hub.refine_loading = None      # turned off again while it was loading
+            else:
+                with loader_lock:
+                    stale = bool(loader.get("target") and loader.get("target") != target)
+                if stale:
+                    drop_loader()      # turned off again while it was loading
             writer.flush_md()
             # Live lines first; the rewrite pass uses the time in between.
             if refine_run and hub.refine_q and q.empty():
@@ -5820,12 +5887,15 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
                 item = second["item"] if second else q.get(timeout=0.5)
                 t0, audio, who, uid, ch = item[:5]
                 marks = item[5] if len(item) > 5 else [(0, t0)]
+                vp_slice = item[6] if len(item) > 6 else None
                 if in_deleted_call(t0, (ch or {}).get("id")):
                     continue                     # its call was deleted before this had a line
                 hub.busy_t0 = t0
             except queue.Empty:
                 continue
-            voice = voice_pool.submit(voices.embed, audio) if voices else None
+            vp_audio = audio[vp_slice[0]:vp_slice[1]] if vp_slice else audio
+            vp_secs = len(vp_audio) / SR
+            voice = voice_pool.submit(voices.embed, vp_audio) if voices and len(vp_audio) >= int(SR * 0.52) else None
             try:
                 started = time.time()
                 res, used_2b = "", False
@@ -5881,7 +5951,7 @@ def transcriber(q: queue.Queue, writer: Writer, hub: Hub, language: str | None, 
             bg = False
             if voice and keep:              # only speech that became a line shapes the voices (not music or noise)
                 try:
-                    bg = voices.judge(uid or who, voice.result(timeout=10), len(audio) / SR)
+                    bg = voices.judge(uid or who, voice.result(timeout=10), vp_secs)
                 except Exception as e:      # never lose a line over this
                     print("voiceprint error:", e, flush=True)
             written = []
@@ -6443,13 +6513,16 @@ def sync_import_records(bundle: dict, peer: str) -> dict:
             if rec.get("id") in replaced_in:          # rewritten there already: hidden by its tomb, so just note it
                 alias_add.setdefault(d, {})[k] = [rec["t"], rec.get("ch"), None]
                 have.add(k); continue
-            lst = index(d).get(rec.get("user") or "", [])
-            i = bisect.bisect_left(lst, rec["t"] - sync.DUP_MS, key=lambda x: x[0])
             match = None
-            while i < len(lst) and lst[i][0] <= rec["t"] + sync.DUP_MS:
-                if lst[i][1] not in used and lst[i][2].get("id") not in replaced_in and sync.same_speech(rec, lst[i][2]):
-                    match = lst[i][1]; break
-                i += 1
+            for sd in sorted({d, day_of(rec["t"] - sync.DUP_MS), day_of(rec["t"] + sync.DUP_MS)}):
+                lst = index(sd).get(rec.get("user") or "", [])
+                i = bisect.bisect_left(lst, rec["t"] - sync.DUP_MS, key=lambda x: x[0])
+                while i < len(lst) and lst[i][0] <= rec["t"] + sync.DUP_MS:
+                    if lst[i][1] not in used and lst[i][2].get("id") not in replaced_in and sync.same_speech(rec, lst[i][2]):
+                        match = lst[i][1]; break
+                    i += 1
+                if match:
+                    break
             if match:
                 alias_add.setdefault(d, {})[k] = [rec["t"], rec.get("ch"), match]
                 used.add(match); have.add(k); res["dupes"] += 1
@@ -7047,6 +7120,7 @@ async def main():
                 if res.get("ok") and params["key"] == "sensitivity":
                     for p in hub.people.values():
                         p.threshold = args.threshold * SENSITIVITY[res["sensitivity"]]
+                        p.noise = min(p.noise, p.threshold / 3.0)
                         if p.vad_threshold is not None:
                             p.vad_threshold = VAD_SENSITIVITY[res["sensitivity"]]
                 return respond(res, status=400 if "error" in res else 200)
@@ -7174,7 +7248,8 @@ async def main():
             if params.get("dry") == "1":
                 def count():
                     parts = merged_id_of()
-                    hits = [c for d in all_days() for c in day_data(d)[1] if group_match(c, kind, key, parts)]
+                    k = (_call_lookup()(key) or {"id": key})["id"] if kind == "call" else key
+                    hits = [c for d in all_days() for c in day_data(d)[1] if group_match(c, kind, k, parts)]
                     return {"calls": len(hits), "lines": sum(c["total"] for c in hits)}
                 return respond(await asyncio.to_thread(count))
             try:
@@ -7258,7 +7333,7 @@ async def main():
                 if uid not in people:
                     sens = current_settings()["sensitivity"]
                     people[uid] = Segmenter(q, args.threshold * SENSITIVITY.get(sens, 1.0),
-                                            label=f"user-{uid[-4:]}", uid=uid,
+                                            label=hub.names.get(uid) or f"user-{uid[-4:]}", uid=uid,
                                             vad_threshold=None if args.no_vad else VAD_SENSITIVITY.get(sens, 0.5))
                 if ev.get("name"):
                     people[uid].label = ev["name"]
