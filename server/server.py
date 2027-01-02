@@ -4496,8 +4496,9 @@ class PersonaBook:
                         continue
                     uid = cand
                     self.status[uid] = {"state": "reading", "since": time.time()}
-            eng = persona_engine()
+            eng = ""
             try:
+                eng = persona_engine()
                 self._read(uid)
             except PersonaError as e:
                 self._fail(uid, str(e), e.retry)
@@ -6082,7 +6083,6 @@ def lists_turn(fn):
     return turn
 
 
-@lists_turn
 def _hub_sync_snap() -> tuple[dict, dict, list]:
     """Fast in-memory snapshot of event-loop-owned dicts (no disk I/O)."""
     if not HUB:
@@ -6097,6 +6097,7 @@ def _hub_sync_snap() -> tuple[dict, dict, list]:
     return people, names, peer
 
 
+@lists_turn
 def sync_serve_parts(names: list[str], peer: str, *, snap=None) -> dict:
     """sync_parts for the other computer."""
     with JSONL_LOCK:

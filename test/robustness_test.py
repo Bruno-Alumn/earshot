@@ -1001,6 +1001,19 @@ try:
 finally:
     S.person_excerpt = real_ex39
 check(zero_err, "PersonaBook._read_now refuses zero-line excerpt instead of burning an API call")
+# _hub_sync_snap does not acquire _LISTS_LOCK (never blocks event loop), while sync_serve_parts does (@lists_turn)
+snap_done = []
+S._LISTS_LOCK.acquire()
+try:
+    t_snap = S.threading.Thread(target=lambda: snap_done.append(S._hub_sync_snap()), daemon=True)
+    t_snap.start(); t_snap.join(1.0)
+    t_serve = S.threading.Thread(target=lambda: S.sync_serve_parts(["merges"], "peer-lock-test", snap=({}, {}, [])), daemon=True)
+    t_serve.start(); t_serve.join(0.15)
+    serve_blocked = t_serve.is_alive()
+finally:
+    S._LISTS_LOCK.release()
+t_serve.join(2.0)
+check(len(snap_done) == 1 and serve_blocked and not t_serve.is_alive(), f"_hub_sync_snap runs without _LISTS_LOCK and sync_serve_parts waits for _LISTS_LOCK ({len(snap_done)}, {serve_blocked})")
 
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

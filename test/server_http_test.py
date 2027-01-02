@@ -148,7 +148,7 @@ try:
     # odd addresses are refused, not an error inside the server
     for p in ("/api/qa?t0=%C2%B2&day=2026-11-10", "/api/qa?day=2026-11-10&parts=2026-11-10~%C2%B2~5~c", "/api/persona?day=2026-11-10&t0=%C2%B2&t1=1", "/plugins/" + "x" * 5000 + "/main.js", "/plugins/%00/main.js"):
         try:
-            code, _, body = get(p)
+            code, _, body = get(p, X_CT="1")
         except Exception as e:
             code, body = type(e).__name__, b""
         check(isinstance(code, int) and code < 500 and b"Traceback" not in body, f"an odd address ({p[:40]}) gets an answer ({code})")

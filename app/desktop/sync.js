@@ -242,7 +242,10 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     const now = Date.now(), cur = authFails.get(ip);
     const n = cur && cur.until > now ? cur.n + 1 : 1;
     authFails.set(ip, { n, until: now + 60000 });
-    if (authFails.size > 200) for (const [k, v] of authFails) if (v.until <= now) authFails.delete(k);
+    if (authFails.size > 200) {
+      for (const [k, v] of authFails) if (v.until <= now) authFails.delete(k);
+      while (authFails.size > 256) authFails.delete(authFails.keys().next().value);
+    }
   };
   async function handle(req, res) {
     const reply = (status, obj) => { const b = Buffer.from(JSON.stringify(obj)); res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': b.length }); res.end(b); };
@@ -255,7 +258,7 @@ function createSync({ stateFile, serverBase, sealKey = (s) => ({ key: s }), unse
     }
     // Decide how much to read before reading anything: only a paired computer may send a lot.
     const limit = isPair ? (pairing && Date.now() < pairing.until ? PAIR_BODY : 0) : keys.has(from) ? MAX_BODY : 0;
-    if (!limit) { req.resume(); return reply(403, { error: isPair ? 'no-pairing' : 'unpaired' }); }
+    if (!limit) { if (!isPair) badAuth(ip); req.resume(); return reply(403, { error: isPair ? 'no-pairing' : 'unpaired' }); }
     if (Number(req.headers['content-length'] || 0) > limit) { req.resume(); return reply(413, { error: 'too big' }); }
     let env;
     try { env = JSON.parse((await readBody(req, limit)).toString('utf8')); } catch { if (!isPair) badAuth(ip); return reply(400, { error: 'bad request' }); }
