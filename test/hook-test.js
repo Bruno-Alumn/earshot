@@ -67,6 +67,12 @@ const TESTS = {
     const who = [...new Set(recent(1500).map((x) => x.u))];
     return { ok: who.length === 1 && who[0] === U2, who };
   },
+  'an unnamed track is not misattributed by a stale earlier SSRC': async () => {
+    const old = new WebSocket('wss://x.discord.media/');
+    await call('unknown-stream', 'tk-anon', (ssrc) => old.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ op: 5, d: { ssrc, user_id: U1 } }) })));
+    await wait(3500);
+    return { ok: got.filter((x) => x.u === U1).length === 0, got: got.length };
+  },
   'sound the browser paused starts again, at the right time': async () => {
     await call(U2 + '-7', 'tk3'); await until(() => got.length); await wait(300);
     const ctx = window.__ctxs.find((c) => c.__in); await ctx.suspend(); const n = got.length; await wait(2600);
@@ -113,6 +119,34 @@ const TESTS = {
   const cap = new Capture(), feed = (v, n) => { for (let i = 0; i < n; i++) { cap.process(v === null ? [[]] : sound(v)); thread.currentTime += 128 / 16000; } };
   feed(0.3, 10); feed(null, 1000); const back = thread.currentTime; feed(0.3, 25);
   ok('speech after a pause has its own time, and what came before it is sent', sent.length === 2 && sent[0].t0 === 0 && sent[0].n === 1280 && sent[0].pcm.byteLength === 2560 && Math.abs(sent[1].t0 - back) < 1e-6 && sent[1].n === 3200, [back, sent.map((m) => [m.t0, m.n])]);
+  // stereo worklet input with audio only on the right channel must not be dropped
+  const sentStereo = []; const capS = new Capture();
+  capS.port = { postMessage: (m) => sentStereo.push(m) };
+  for (let i = 0; i < 25; i++) { capS.process([[new Float32Array(128), new Float32Array(128).fill(0.4)]]); thread.currentTime += 128 / 16000; }
+  ok('worklet captures right-channel-only stereo audio', sentStereo.length === 1 && sentStereo[0].pcm && sentStereo[0].rms > 0.15, sentStereo.map((m) => ({ rms: m.rms, hasPcm: !!m.pcm })));
+  // partial Discord stores and late webpack chunk must not lock out discovery
+  {
+    let clk = 10000; const tms = []; const stPosts = [];
+    const stMake = (n, o) => ({ exports: { x: { getName: () => n, ...o } } });
+    const partialCache = { a: stMake('UserStore', { getCurrentUser: () => ({ id: '999999999999999999', username: 'me' }), getUser: () => null }) };
+    const w2 = { Date: class extends Date { static now() { return clk; } }, console: { error() {}, log() {} }, performance: { now: () => clk, timeOrigin: 0 },
+      setInterval: (f, ms) => tms.push([f, ms, clk]), setTimeout, location: { origin: 'x', pathname: '/channels/@me' },
+      document: { readyState: 'loading', querySelectorAll: () => [], addEventListener() {} }, addEventListener() {},
+      postMessage: (m) => { if (m.__dtStatus) stPosts.push(m.s); }, WebSocket: class {}, URL, Blob };
+    w2.window = w2; require('vm').runInNewContext(HOOK, w2);
+    const step = (ms) => { for (const end = clk + ms; clk < end;) { clk += 1000; for (const t of tms) if (clk - t[2] >= t[1]) { t[2] = clk; t[0](); } } };
+    step(1000); // runs before webpack exists (should NOT lock out for 15 s)
+    w2.webpackChunkdiscord_app = { push(a) { a[2]({ c: partialCache }); }, pop() {} };
+    step(2000); // discovers partial UserStore only
+    const partialFound = w2.__dtHook.storeDiag.result === 'partial';
+    partialCache.b = stMake('VoiceStateStore', { getAllVoiceStates: () => ({}), getVoiceStateForUser: () => ({ channelId: '900000000000000001' }), getVoiceStatesForChannel: () => ({}) });
+    partialCache.c = stMake('SelectedChannelStore', { getVoiceChannelId: () => '900000000000000001' });
+    partialCache.d = stMake('ChannelStore', { getChannel: () => ({ id: '900000000000000001', name: 'V', guild_id: '800000000000000001', type: 2 }) });
+    partialCache.e = stMake('GuildStore', { getGuilds: () => ({ '800000000000000001': { id: '800000000000000001', name: 'G' } }), getGuild: () => ({ id: '800000000000000001', name: 'G' }) });
+    partialCache.f = stMake('GuildChannelStore', { getChannels: () => ({ VOCAL: [{ channel: { id: '900000000000000001' } }] }) });
+    step(6000);
+    ok('late webpack + partial Discord stores complete discovery instead of locking out', partialFound && w2.__dtHook.storeDiag.result === 'ok' && w2.__dtHook.here() === '900000000000000001', [partialFound, w2.__dtHook.storeDiag, w2.__dtHook.here()]);
+  }
   // who the page says was in the call: someone who left isn't told about for days, under a name they had then
   const users = {}, timers = [], posts = [], G = '800000000000000001', C = '900000000000000001', at = (n) => String(100000000000000000n + BigInt(n));
   let clock = Date.now(), inCall = [];

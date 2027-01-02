@@ -71,25 +71,33 @@
   // per runtime. Only the main one (thousands of cached modules) holds the
   // live Flux stores, so collect every runtime and use the largest cache.
   // Stores identify themselves via getName(). (Verified on live discord.com.)
-  let stores = null, lastTry = 0;
+  let stores = null, storesComplete = false, lastTry = 0;
+  const CORE_STORES = ['user', 'voice', 'selected', 'channels', 'guilds', 'guildChannels'];
   H.storeDiag = {};
   function findStores() {
-    if (stores || Date.now() - lastTry < 15000) return stores;
-    lastTry = Date.now();
+    if (storesComplete) return stores;
+    const now = Date.now();
+    const chunk = window.webpackChunkdiscord_app;
+    if (!chunk?.push) {
+      if (now - lastTry < 1000) return stores;
+      lastTry = now;
+      H.storeDiag = { result: 'no webpack chunk' };
+      return stores;
+    }
+    if (now - lastTry < (stores ? 5000 : 2000)) return stores;
+    lastTry = now;
     const D = H.storeDiag = {};
     try {
-      const chunk = window.webpackChunkdiscord_app;
-      if (!chunk?.push) { D.result = 'no webpack chunk'; return null; }
       const reqs = [];
       chunk.push([[Symbol('dt')], {}, (r) => { reqs.push(r); }]);
       try { chunk.pop(); } catch {}
       const size = (r) => { try { return Object.keys(r.c || {}).length; } catch { return 0; } };
       D.runtimes = reqs.map(size);
       const main = reqs.reduce((x, y) => (size(y) > size(x) ? y : x), reqs[0]);
-      if (!main) { D.result = 'no runtime'; return null; }
+      if (!main) { D.result = 'no runtime'; return stores; }
       const want = { UserStore: 'user', GuildMemberStore: 'member', VoiceStateStore: 'voice',
         SelectedChannelStore: 'selected', ChannelStore: 'channels', GuildStore: 'guilds', GuildChannelStore: 'guildChannels' };
-      const found = {};
+      const found = { ...(stores || {}) };
       for (const mod of Object.values(main.c)) {
         const ex = mod?.exports;
         if (!ex || (typeof ex !== 'object' && typeof ex !== 'function')) continue;
@@ -101,14 +109,18 @@
         if (Object.keys(found).length === Object.keys(want).length) break;
       }
       D.found = Object.keys(found);
-      if (found.user) { stores = found; D.result = 'ok'; } else D.result = 'UserStore not in main runtime';
+      if (found.user) {
+        stores = found;
+        storesComplete = CORE_STORES.every((k) => !!found[k]);
+        D.result = storesComplete ? 'ok' : 'partial';
+      } else D.result = 'UserStore not in main runtime';
       // Shapes only (never values): lets us check Discord's API from status.log.
       try {
         const g = Object.values(found.guilds?.getGuilds?.() || {})[0];
         const gc = g && found.guildChannels?.getChannels?.(g.id);
         const vch = gc?.VOCAL?.[0]?.channel || gc?.VOCAL?.[0];
         const vs = vch && found.voice?.getVoiceStatesForChannel?.(vch.id);
-        const me = found.user.getCurrentUser?.();
+        const me = found.user?.getCurrentUser?.();
         const mine = me && found.voice?.getVoiceStateForUser?.(me.id);
         D.probe = { guilds: Object.keys(found.guilds?.getGuilds?.() || {}).length, gcKeys: gc ? Object.keys(gc).join(',') : null,
           vocalItem: vch ? Object.keys(gc.VOCAL[0]).join(',') + '|type=' + vch.type : null,
@@ -390,11 +402,14 @@
     }
     process(inputs) {
       if (this.done) return false;           // released: let the audio thread drop this node
-      const ch = inputs[0] && inputs[0][0];
+      const inp = inputs[0], ch = inp && inp[0];
       if (!ch) { if (this.n) this.send(); return true; }      // the track paused: what comes after it isn't part of this piece
+      const nc = inp.length;
       for (let i = 0; i < ch.length; i++) {
         if (this.n === 0) this.t0 = currentTime + i / sampleRate;
-        this.buf[this.n++] = ch[i];
+        let v = ch[i];
+        if (nc > 1) { for (let c = 1; c < nc; c++) v += inp[c][i]; v /= nc; }
+        this.buf[this.n++] = v;
         if (this.n === this.buf.length) this.send();
       }
       return true;
@@ -432,31 +447,46 @@
   document.addEventListener('pointerdown', () => ctx && ctx.resume().catch(() => {}), true);
 
   // One audio source per person: Discord sometimes keeps two tracks for someone
-  // (a reconnect, or a stream with sound). Two readers feeding one person mixes
-  // the same speech twice; keep the reader that has been talking, until it has
-  // been quiet for 1.5 s.
+  // (a reconnect, or a Go Live stream with sound). Two readers feeding one person
+  // mixes the same speech twice; prefer voice tracks over video-bearing stream
+  // tracks, and among voice tracks keep the active reader until quiet for 1.5 s.
   const owner = new Map();             // user id -> { entry, at }
+  const pcVideo = new WeakSet();       // peer connections that carry video (e.g. Go Live)
+  const isStreamTrack = (entry) => !!(entry.stream?.getVideoTracks?.().length > 0 || (entry.pc && pcVideo.has(entry.pc)));
+  function releaseOwner(entry) {
+    for (const [uid, own] of owner) if (own.entry === entry) owner.delete(uid);
+  }
   function emit(entry, t, pcm, rms) {
+    const entryStream = isStreamTrack(entry);
+    if (entryStream) {
+      for (const r of readers.values()) {
+        if (r !== entry && r.userId === entry.userId && !isStreamTrack(r)) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
+      }
+    }
     const own = owner.get(entry.userId), now = Date.now();
-    if (own && own.entry !== entry && now - own.at < 1500 && readers.get(own.entry.trackId) === own.entry) { H.dupDropped = (H.dupDropped || 0) + 1; return; }
+    if (own && own.entry !== entry && now - own.at < 1500
+      && readers.get(own.entry.trackId) === own.entry && own.entry.userId === entry.userId
+      && (entryStream || !isStreamTrack(own.entry))) {
+      H.dupDropped = (H.dupDropped || 0) + 1; return;
+    }
     owner.set(entry.userId, { entry, at: now });
     if (rms > 0.01) lastActive.set(entry.userId, Date.now());
     window.postMessage({ __dtAudio: true, user: entry.userId, name: idName.get(entry.userId) || null, ch: currentChannel(), t, pcm }, location.origin, [pcm]);
     H.chunks++;
   }
 
-  async function readTrack(track, userId, pc = null) {
+  async function readTrack(track, userId, pc = null, srcStream = null) {
     const known = readers.get(track.id);
-    if (known && known.track === track) { if (userId) { known.userId = userId; known.namedAt = performance.now(); } return; }
+    if (known && known.track === track) { if (userId) { known.userId = userId; known.namedAt = performance.now(); } if (srcStream) known.stream = srcStream; return; }
     if (known) dropReader(track.id, known);      // a new connection brought another track with the same id: read that one
     const c = audioCtx();
-    // namedAt: when the stream itself said whose it is (0 = it didn't)
-    const entry = { userId, trackId: track.id, track, pc, namedAt: userId ? performance.now() : 0 };
+    // namedAt: never 0, so stale SSRCs from earlier calls can't misattribute an unnamed track
+    const entry = { userId, trackId: track.id, track, pc, stream: srcStream, namedAt: performance.now() };
     readers.set(track.id, entry);
     H.tracks++;
     // Ended while the worklet was still loading: nothing to read (and nothing to clean up later).
     entry.stop = () => {};
-    const endedEarly = () => { if (readers.get(track.id) === entry) readers.delete(track.id); };
+    const endedEarly = () => { if (readers.get(track.id) === entry) dropReader(track.id, entry); };
     track.addEventListener('ended', endedEarly);
     const stream = new MediaStream([track]);
     // Chrome only pulls remote WebRTC audio into Web Audio if a media element
@@ -467,13 +497,14 @@
     let node;
     const workletOk = await workletReady;
     if (track.readyState === 'ended' || readers.get(track.id) !== entry) {   // gone while we waited
-      if (readers.get(track.id) === entry) readers.delete(track.id);
+      if (readers.get(track.id) === entry) dropReader(track.id, entry);
+      else releaseOwner(entry);
       try { silent.disconnect(); } catch {}
       sink.srcObject = null;
       return;
     }
     if (workletOk) {
-      node = new AudioWorkletNode(c, 'dt-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      node = new AudioWorkletNode(c, 'dt-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit' });
       node.port.onmessage = ({ data }) => {
         H.frames = (H.frames || 0) + 1;
         // Audio-clock seconds covered, per this track: a shortfall vs wall time = dropped audio.
@@ -520,20 +551,23 @@
     };
     entry.isActive = () => connected;
     track.removeEventListener('ended', endedEarly);
-    track.addEventListener('ended', () => { entry.stop(); if (readers.get(track.id) === entry) readers.delete(track.id); });
+    track.addEventListener('ended', () => dropReader(track.id, entry));
   }
   // Let go of a reader: its audio nodes stop and it no longer counts as someone here.
   function dropReader(id, entry) {
     try { entry.stop?.(); } catch {}
     if (readers.get(id) === entry) readers.delete(id);
+    releaseOwner(entry);
+    entry.pc = null; entry.track = null; entry.stream = null; entry.stop = null;
   }
 
   function onTrack(e) {
+    if (e.track.kind === 'video') { if (e.target) pcVideo.add(e.target); return; }
     if (e.track.kind !== 'audio') return;
     const sid = e.streams[0]?.id || '';
     const m = sid.match(/^(\d{15,22})-(\d+)$/);
     if (!m && H.badStreamIds.length < 5) H.badStreamIds.push(sid.slice(0, 40));
-    readTrack(e.track, m ? m[1] : null, e.target || null);
+    readTrack(e.track, m ? m[1] : null, e.target || null, e.streams[0] || null);
   }
 
   const OrigPC = window.RTCPeerConnection;
@@ -553,9 +587,20 @@
   const HookedWS = function (url, protocols) {
     const ws = protocols === undefined ? new OrigWS(url) : new OrigWS(url, protocols);
     if (/discord\.media/.test(String(url))) {
+      const mine = new Set();
       ws.addEventListener('message', (e) => {
         if (typeof e.data !== 'string') return;
-        try { const m = JSON.parse(e.data); if (m.op === 5 && m.d?.ssrc && m.d.user_id) ssrcUser.set(m.d.ssrc, { u: m.d.user_id, at: performance.now() }); } catch {}
+        try {
+          const m = JSON.parse(e.data);
+          if (m.op === 5 && m.d?.ssrc && m.d.user_id) {
+            ssrcUser.set(m.d.ssrc, { u: m.d.user_id, at: performance.now(), ws });
+            mine.add(m.d.ssrc);
+          }
+        } catch {}
+      });
+      ws.addEventListener('close', () => {
+        for (const s of mine) if (ssrcUser.get(s)?.ws === ws) ssrcUser.delete(s);
+        mine.clear();
       });
     }
     return ws;
@@ -582,8 +627,8 @@
         st?.forEach((r) => {
           if (r.type !== 'inbound-rtp' || r.kind !== 'audio') return;
           const u = ssrcUser.get(r.ssrc), entry = readers.get(r.trackIdentifier);
-          // An ssrc heard of before this stream was named can be from an earlier call, where it was someone else's.
-          if (u && entry && u.at > entry.namedAt) entry.userId = u.u;
+          // An ssrc heard of before this stream was named (or from a closed voice WS) can be from an earlier call.
+          if (u && entry && u.ws?.readyState !== 3 && u.at > entry.namedAt) { entry.userId = u.u; entry.namedAt = u.at; }
         });
       }
     } finally { statsBusy = false; }
