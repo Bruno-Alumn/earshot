@@ -931,5 +931,30 @@ finally:
     else: sys.modules["torch"] = keep_t37[0]
     importlib.util.find_spec = keep_t37[1]
 
+# ---- plugin manifest validation & nonexistent-day cache bounds
+r38 = fresh({day: [rec(1, T, "hi")]})
+pdir38 = r38 / "plugins"
+(pdir38 / "good").mkdir(parents=True)
+(pdir38 / "good" / "manifest.json").write_text('{"name":"Good","main":"main.js","style":["bad"]}', encoding="utf-8")
+(pdir38 / "good" / "main.js").write_text("export default () => {};", encoding="utf-8")
+(pdir38 / "bad-list").mkdir(parents=True)
+(pdir38 / "bad-list" / "manifest.json").write_text("[]", encoding="utf-8")
+(pdir38 / "bad-escape").mkdir(parents=True)
+(pdir38 / "bad-escape" / "manifest.json").write_text('{"name":"Esc","main":"../good/main.js"}', encoding="utf-8")
+real_pdir38 = S.PLUGINS_DIR
+S.PLUGINS_DIR = pdir38
+try:
+    got38 = S.list_plugins()
+    check(len(got38) == 1 and got38[0]["id"] == "good" and got38[0]["style"] is None, f"list_plugins skips non-dict/escaping manifests and bad style ({got38})")
+    check(S.plugin_file("good/main.js") is None, "plugin_file refuses disabled plugin")
+    S.save_settings(plugins=["good"])
+    check(S.plugin_file("good/main.js") is not None, "plugin_file serves enabled plugin")
+finally:
+    S.PLUGINS_DIR = real_pdir38
+S._day_cache.clear()
+check(S.day_data("1999-01-01") == ([], []) and "1999-01-01" not in S._day_cache, "day_data does not cache nonexistent days")
+qa38 = S.QAJudge.__new__(S.QAJudge); qa38.res = {}
+check(qa38.day_results("1999-01-01") == {} and "1999-01-01" not in qa38.res, "QAJudge.day_results does not cache nonexistent days")
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

@@ -1553,7 +1553,7 @@ async function fetchQA() {
   try {
     const one = new Set(partsOf(c).map((p) => p.ch)).size === 1;
     const q = new URLSearchParams({ days: askDays(c), from: askFrom(c), to: isLiveCall(c) ? 0 : c.end, ch: one ? (c.ch || '') : '', parts: partsParam(c) });
-    const r = await fetch('/api/qa?' + q).then((x) => x.json());
+    const r = await fetch('/api/qa?' + q, { headers: { 'X-CT': '1' } }).then((x) => x.json());
     qaInfo = r;
     let changed = false;
     for (const [id, v] of Object.entries(r.judged || {})) {

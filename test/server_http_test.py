@@ -128,8 +128,18 @@ try:
         check(get("/plugins/example-questions/main.js", Sec_Fetch_Site=site)[0] == 403, f"a {site} page can't load plugin files")
         check(get("/", Sec_Fetch_Site=site)[0] == 200, f"a {site} link to the dashboard opens it")
     check(get("/api/names", Origin="http://localhost:3000")[0] == 403, "a request from another origin is refused without Sec-Fetch-Site too")
-    for host in ("evil.example", f"127.0.0.1.evil.example:{PORT}", f"localhost.evil.example:{PORT}"):
+    for host in ("evil.example", f"127.0.0.1.evil.example:{PORT}", f"localhost.evil.example:{PORT}", "127.0.0.1:3000", "localhost:3000"):
         check(get("/api/state", Host=host)[0] == 403, f"addressed as {host}: refused")
+    check(get("/api/state", Host="127.0.0.1:3000", Origin="http://127.0.0.1:3000")[0] == 403, "wrong-port Host + matching Origin: refused")
+    check(get("/api/settings?key=boost&value=high")[0] == 403, "/api/settings write without X-CT: 1 is refused")
+    check(get("/api/qa?days=2026-11-10")[0] == 403, "/api/qa without X-CT: 1 is refused")
+    check(get("/api/qa?days=2026-11-10", X_CT="1")[0] == 200, "/api/qa with X-CT: 1 succeeds")
+    check(get("/plugins/example-questions/main.js")[0] == 404, "disabled plugin files return 404")
+    check(get("/api/plugins/enable?id=example-questions&on=1", X_CT="1")[0] == 200, "enabling example-questions succeeds")
+    check(get("/plugins/example-questions/main.js")[0] == 200, "enabled plugin files are served")
+    check(get("/api/plugins/enable?id=example-questions&on=0", X_CT="1")[0] == 200, "disabling example-questions succeeds")
+    check(get("/plugins/example-questions/main.js")[0] == 404, "re-disabled plugin files return 404 again")
+    check(get("/api/sync/parts?names=qa,merges,archive,study", X_CT="1")[0] == 200, "/api/sync/parts without peer runs off-thread and returns 200")
     h = get("/")[1]
     check(h.get("x-frame-options") == "SAMEORIGIN" and h.get("cross-origin-resource-policy") == "same-origin", "the page can't be framed or embedded by others")
     check(h.get("connection") == "close" and get("/api/calls", Sec_Fetch_Site="cross-site")[1].get("connection") == "close", "each answer says the connection ends with it")

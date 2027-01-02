@@ -978,6 +978,9 @@ def day_data(day: str) -> tuple[list[dict], list[dict]]:
     """(lines, calls) for a day, cached until its files change."""
     files = [TRANSCRIPTS / f"{day}.jsonl", TRANSCRIPTS / f"{day}.md"]
     stamp = tuple((st.st_mtime_ns, st.st_size) for st in (f.stat() for f in files if f.exists()))   # size too: two writes can share a timestamp
+    if not stamp:
+        _day_cache.pop(day, None)
+        return [], []
     hit = _day_cache.get(day)
     if hit and hit[0] == stamp:
         return hit[1], hit[2]
@@ -2932,6 +2935,17 @@ PLUGIN_TYPES = {".js": "text/javascript; charset=utf-8", ".mjs": "text/javascrip
                 ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp", ".html": "text/html; charset=utf-8"}
 
 
+def _plugin_inside(root: Path, rel) -> str | None:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    try:
+        r = root.resolve()
+        (r / rel).resolve().relative_to(r)
+        return rel
+    except (ValueError, OSError):
+        return None
+
+
 def list_plugins() -> list[dict]:
     """Plugins: one folder each in plugins/, described by manifest.json. Off until turned on in Settings."""
     on = set(load_settings().get("plugins") or [])
@@ -2943,19 +2957,28 @@ def list_plugins() -> list[dict]:
                 continue
             try:
                 m = json.loads(mf.read_text(encoding="utf-8"))
-            except ValueError:
+            except (ValueError, OSError):
                 continue
+            if not isinstance(m, dict):
+                continue
+            main = _plugin_inside(d, m.get("main") if m.get("main") is not None else "main.js")
+            if not main:
+                continue
+            style = _plugin_inside(d, m.get("style")) if m.get("style") is not None else None
             out.append({"id": d.name, "name": str(m.get("name") or d.name)[:80], "version": str(m.get("version") or "")[:20],
-                        "description": str(m.get("description") or "")[:300], "main": str(m.get("main") or "main.js"),
-                        "style": m.get("style"), "enabled": d.name in on})
+                        "description": str(m.get("description") or "")[:300], "main": main,
+                        "style": style, "enabled": d.name in on})
     return out
 
 
 def plugin_file(rel: str):
-    """A file inside plugins/<id>/, or None (never outside that folder)."""
+    """A file inside an enabled plugins/<id>/, or None (never outside that folder)."""
     try:
+        root = PLUGINS_DIR.resolve()
         p = (PLUGINS_DIR / rel).resolve()
-        p.relative_to(PLUGINS_DIR.resolve())
+        parts = p.relative_to(root).parts
+        if len(parts) < 2 or parts[0] not in set(load_settings().get("plugins") or []):
+            return None
         return p if p.is_file() and p.suffix.lower() in PLUGIN_TYPES else None
     except (ValueError, OSError):
         return None
@@ -3327,6 +3350,8 @@ class PersonalityReader:
         threading.Thread(target=run, daemon=True).start()
         for old in [k for k, v in self.jobs.items() if time.time() - v["started"] > 3600]:
             self.jobs.pop(old, None)
+        for ck_old in [k for k, (_, jid_) in self.cache.items() if jid_ not in self.jobs]:
+            self.cache.pop(ck_old, None)
         return {"id": jid, **{k: job[k] for k in ("status", "lines", "words")}}
 
 
@@ -4552,6 +4577,8 @@ class QAJudge:
     def day_results(self, day: str) -> dict:
         if day not in self.res:
             p = self._path(day)
+            if not p.exists():
+                return {}
             got = read_saved(p)
             if p in HELD:
                 return {}
@@ -4700,6 +4727,7 @@ class QAJudge:
                     with self.save_lock, changing():
                         got = self.day_results(day)
                         got[qid] = res
+                        self.res[day] = got
                         self.save_day(day)
             except Exception as e:
                 self.error = f"{type(e).__name__}: {e}"[:200]
@@ -6024,10 +6052,24 @@ def lists_turn(fn):
 
 
 @lists_turn
-def sync_serve_parts(names: list[str], peer: str) -> dict:
+def _hub_sync_snap() -> tuple[dict, dict, list]:
+    """Fast in-memory snapshot of event-loop-owned dicts (no disk I/O)."""
+    if not HUB:
+        return {}, {}, []
+    people = {u: dict(v, usernames=list(v.get("usernames") or []), names=list(v.get("names") or []), nicks=list(v.get("nicks") or []))
+              for u, v in HUB.people_dir.items() if isinstance(v, dict)}
+    names = dict(HUB.names)
+    peer = []
+    if HUB.presence:
+        with HUB.presence.lock:
+            peer = HUB.presence._peer_stints()
+    return people, names, peer
+
+
+def sync_serve_parts(names: list[str], peer: str, *, snap=None) -> dict:
     """sync_parts for the other computer."""
     with JSONL_LOCK:
-        out, base = sync_parts(names), _read_json(_base_file(peer), {}) or {}
+        out, base = sync_parts(names, snap=snap), _read_json(_base_file(peer), {}) or {}
         # how many times each list has arrived here: if a round broke off right after they did, only this side knows
         out["pushes"] = base.get("pushes") or {}
         for k in base.get("reset", []):
@@ -6036,11 +6078,11 @@ def sync_serve_parts(names: list[str], peer: str) -> dict:
     return out
 
 
-def sync_parts(names: list[str] | None = None) -> dict:
+def sync_parts(names: list[str] | None = None, *, snap=None) -> dict:
     want = set(names or SYNC_PARTS)
     out = {}
-    if "people" in want and HUB: out["people"] = HUB.people_dir
-    if "names" in want and HUB: out["names"] = HUB.names
+    if "people" in want and (snap is not None or HUB): out["people"] = snap[0] if snap is not None else HUB.people_dir
+    if "names" in want and (snap is not None or HUB): out["names"] = snap[1] if snap is not None else HUB.names
     if "qa" in want: out["qa"] = _qa_all()
     # (an unreadable file is left out, not sent as empty: the other machine would take
     #  that as everything removed)
@@ -6058,13 +6100,10 @@ def sync_parts(names: list[str] | None = None) -> dict:
 def sync_snapshot() -> dict:
     """Copies of the shared data, taken on the event loop (the thread that changes them),
     so hashing them on another thread never meets a dict that is being changed."""
-    p = sync_parts()
-    p["people"] = {u: dict(v, usernames=list(v.get("usernames") or []), names=list(v.get("names") or []), nicks=list(v.get("nicks") or []))
-                   for u, v in (p.get("people") or {}).items() if isinstance(v, dict)}
-    p["names"] = dict(p.get("names") or {})
+    snap = _hub_sync_snap()
+    p = sync_parts(snap=snap)
     if HUB and HUB.presence:
-        with HUB.presence.lock:
-            p["_peer"] = HUB.presence._peer_stints()
+        p["_peer"] = snap[2]
     return p
 
 
@@ -6552,7 +6591,7 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                     if k:
                         for q in [q for q in got if q not in merged]:
                             got.pop(q, None)
-                        got.update(merged); QA_JUDGE.save_day(day); n += k
+                        got.update(merged); QA_JUDGE.res[day] = got; QA_JUDGE.save_day(day); n += k
             if n:
                 out["qa"] = n
     resolve = None
@@ -6809,20 +6848,23 @@ async def main():
         # Only answer requests addressed to this machine (blocks DNS-rebinding
         # tricks where another website pretends to be 127.0.0.1).
         host = request.headers.get("Host", "")
-        if host.split(":")[0] not in ("127.0.0.1", "localhost"):
+        valid_hosts = {f"127.0.0.1:{args.port}", f"localhost:{args.port}"}
+        if args.port == 80:
+            valid_hosts |= {"127.0.0.1", "localhost"}
+        if host.lower() not in valid_hosts:
             return Response(403, "Forbidden", Headers([("Content-Length", "0"), ("Connection", "close")]), b"")
         path, _, query = request.path.partition("?")
         # Only the app (it sends no Origin) and this server's own page. A page from another program on
         # this computer (another localhost port) is a stranger: browsers let it open a WebSocket here
         # and read everything, and send requests it can't read but that would still start work.
         origin, site = request.headers.get("Origin"), request.headers.get("Sec-Fetch-Site", "")
-        own_origin = not origin or origin == f"http://{host}"
+        own_origin = not origin or origin.lower() == f"http://{host.lower()}"
         if request.headers.get("Upgrade", "").lower() == "websocket":
             return None if own_origin else Response(403, "Forbidden", Headers([("Content-Length", "0"), ("Connection", "close")]), b"")
         if path not in ("/", "/index.html", "/logo.png") and (not own_origin or site in ("cross-site", "same-site")):
             return Response(403, "Forbidden", Headers([("Content-Length", "0"), ("Connection", "close")]), b"")
         params = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
-        def respond(body, ctype="application/json", status=200):
+        def respond(body, ctype="application/json", status=200, extra_headers=()):
             if isinstance(body, (dict, list)):
                 body = json.dumps(body, ensure_ascii=False)
             if isinstance(body, str):
@@ -6830,6 +6872,7 @@ async def main():
             return Response(status, {200: "OK", 400: "Bad Request", 403: "Forbidden", 500: "Internal Server Error"}.get(status, "Not Found"),
                             Headers([("Content-Type", ctype), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
                                      ("Cross-Origin-Resource-Policy", "same-origin"), ("X-Frame-Options", "SAMEORIGIN"),
+                                     *extra_headers,
                                      # (one answer per connection: said, so nobody sends the next request on one that is closing)
                                      ("Content-Length", str(len(body))), ("Connection", "close")]), body)
         if path == "/logo.png":
@@ -6862,7 +6905,8 @@ async def main():
             day_ok = lambda d: bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
             try:
                 if path == "/api/sync/manifest":
-                    return respond(await asyncio.to_thread(sync_manifest, sync_snapshot()))
+                    snap = _hub_sync_snap()
+                    return respond(await asyncio.to_thread(lambda: sync_manifest({**sync_parts(snap=snap), **({"_peer": snap[2]} if HUB and HUB.presence else {})})))
                 if path == "/api/sync/keys":
                     days = [d for d in unquote_plus(params.get("days", "")).split(",") if day_ok(d)]
                     al = _aliases()
@@ -6872,8 +6916,9 @@ async def main():
                     return respond(await asyncio.to_thread(sync_records, d) if day_ok(d) else [])
                 if path == "/api/sync/parts":
                     names = [x for x in unquote_plus(params.get("names", "")).split(",") if x]
+                    snap = _hub_sync_snap()
                     # (peer: it is for that computer, not for this one's own round)
-                    return respond(await asyncio.to_thread(sync_serve_parts, names, params["peer"]) if re.fullmatch(r"[A-Za-z0-9-]{4,64}", params.get("peer", "")) else sync_parts(names))
+                    return respond(await asyncio.to_thread(sync_serve_parts, names, params["peer"], snap=snap) if re.fullmatch(r"[A-Za-z0-9-]{4,64}", params.get("peer", "")) else await asyncio.to_thread(sync_parts, names, snap=snap))
                 peer = unquote_plus(params.get("peer", ""))
                 if path in ("/api/sync/import", "/api/sync/commit", "/api/sync/settle") and not re.fullmatch(r"[A-Za-z0-9-]{4,64}", peer):
                     return respond({"error": "bad request"}, status=400)
@@ -6954,9 +6999,17 @@ async def main():
             f = plugin_file(unquote(path[len("/plugins/"):]))
             if not f:
                 return respond({"error": "not found"}, status=404)
-            return respond(f.read_bytes(), PLUGIN_TYPES[f.suffix.lower()])
+            try:
+                raw = await asyncio.to_thread(f.read_bytes)
+            except OSError:
+                return respond({"error": "not found"}, status=404)
+            ext = f.suffix.lower()
+            extra = (("Content-Security-Policy", "sandbox"),) if ext in (".html", ".svg") else ()
+            return respond(raw, PLUGIN_TYPES[ext], extra_headers=extra)
         if path == "/api/settings":
-            if request.headers.get("X-CT") == "1" and params.get("key"):
+            if params.get("key"):
+                if request.headers.get("X-CT") != "1":
+                    return respond({"error": "forbidden"}, status=403)
                 from urllib.parse import unquote
                 res = set_setting(params["key"], unquote(params.get("value", "")))
                 if res.get("ok") and params["key"] == "sensitivity":
@@ -6967,6 +7020,8 @@ async def main():
                 return respond(res, status=400 if "error" in res else 200)
             return respond({**current_settings(), "choices": SETTING_CHOICES})
         if path == "/api/qa":
+            if request.headers.get("X-CT") != "1":
+                return respond({"error": "forbidden"}, status=403)
             from urllib.parse import unquote_plus
             days = [d for d in unquote_plus(params.get("days", "")).split(",") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)]
             try:

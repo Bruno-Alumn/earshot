@@ -52,7 +52,7 @@ jobs:
       - name: Build and check it
         run: |
           sudo apt-get update -q && sudo apt-get install -yq zsh rsync zip && zsh app/windows/make-zip.sh
-          for f in install.ps1 server/server.py server/sync.py server/dashboard/index.html app/desktop/main.js app/desktop/store.js app/desktop/socks-relay.js app/windows/call_transcriber.pyw; do unzip -l dist/CallTranscriber-Windows.zip "CallTranscriber/$f" > /dev/null || { echo "missing: $f"; exit 1; }; done
+          for f in install.ps1 PLUGINS.md plugins/example-questions/manifest.json plugins/example-questions/main.js server/server.py server/sync.py server/dashboard/index.html app/desktop/main.js app/desktop/store.js app/desktop/socks-relay.js app/windows/call_transcriber.pyw; do unzip -l dist/CallTranscriber-Windows.zip "CallTranscriber/$f" > /dev/null || { echo "missing: $f"; exit 1; }; done
 
   test:
     name: Transcription test (${{ matrix.os }})
