@@ -54,7 +54,7 @@ dashboard next to the call, and no audio ever leaves your machine.
 - Give any account its own proxy (HTTP, HTTPS or SOCKS5, with or without a username and password, or SOCKS4), so several accounts can sign in from different networks at once. Webshare's proxy list lines work as they come.
 - Listener accounts get a silent microphone and start with their sound off, and are still transcribed.
 - **Transcribe a channel** sends the next free account to any channel you pick; you click Join.
-- **Auto-join** (off by default) lets a free account join channels you flag as it finds them open and not full (favourites first) and move on after a few quiet minutes. A channel counts as open only with at least 2 people in it, not counting your own accounts. An account left in a channel with fewer than 2 for a minute moves to the busiest open flagged channel that none of your other accounts is in. If an account's page reloads or crashes it goes back to its channel; if it is kicked, disconnected by a moderator, or you click Leave, it stops auto-joining in that server until you turn Auto off and on. The **Auto** switch at the top of the dashboard turns all of this on and off. Flag channels with the blue and star icons under **Channels**. Discord's terms forbid automating accounts, so it is yours to turn on and judge.
+- **Auto-join** (off by default) lets a free account join channels you flag as it finds them open and not full (favourites first) and move on after a few quiet minutes. A channel counts as open only with at least 2 people in it, not counting your own accounts. An account left in a channel with fewer than 2 for a minute moves to the busiest open flagged channel that none of your other accounts is in. If an account's page reloads or crashes it goes back to its channel; if it is kicked, disconnected by a moderator, or you click Leave, it stops auto-joining in that server until you turn Auto-join off and on. The **Auto-join** switch at the top of the dashboard turns all of this on and off. Flag channels with the lightning bolt under **Channels**; the star marks a favourite. Discord's terms forbid automating accounts, so it is yours to turn on and judge.
 - Share a clean compact view of the call into the call itself when you screen share.
 
 **On your computer only**
@@ -99,12 +99,12 @@ With an NVIDIA graphics card the PC uses it for the most accurate model; without
 | <kbd>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd> | Turns the call's sound off for you, while it keeps being transcribed |
 | <kbd>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd> | Searches every transcript |
 | **Edit layout** in the header | Drag, resize and hide panels, and change the number of columns |
-| <kbd>⌘</kbd><kbd>,</kbd> | Opens Settings: start at login, auto-join, sentence splitting, speech detection, language, personality reads, updates |
-| **Read** next to a name in Talk time | Writes a personality read of that person |
+| <kbd>⌘</kbd><kbd>,</kbd> | Opens Settings: start at login, auto-join, sentence splitting, speech detection, personality reads, updates |
+| **Personality read** next to a name in Talk time | Writes a personality read of that person |
 
 On a PC, use <kbd>Ctrl</kbd> in place of <kbd>⌘</kbd>. Accounts and the speech model are in **Settings** (and linked from the status button at the top of the dashboard).
 
-**Proxies.** Open **Accounts**, then **Proxy…** next to an account to give
+**Proxies.** Open **Settings → App → Accounts**, then **Proxy…** next to an account to give
 that account's Discord window its own proxy. It accepts the formats proxied
 services hand out: `host:port`, `host:port:username:password` (a Webshare
 proxy list line, for example), `user:password@host:port`, and URLs such as

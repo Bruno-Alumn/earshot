@@ -72,8 +72,9 @@ export default function (earshot) {
 | `earshot.get(path)` | Reads the local server's JSON, for example `/api/calls` or `/api/day?d=2026-11-20`. |
 | `earshot.escape(text)` | HTML-escapes text. |
 
-A line looks like `{ t, end, user, speaker, text, ch, chName, guild, guildName }`,
-with `t` and `end` in milliseconds since 1970.
+A line looks like `{ id, t, end, user, speaker, text, ch, chName, guild, guildName }`,
+with `t` and `end` in milliseconds since 1970. `bg: true` marks a voice in the
+background: it didn't sound like the person whose microphone it came from.
 
 ## Changing the layout without a plugin
 
