@@ -79,6 +79,8 @@ async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/'
   await p.close();
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// what the app's own menu runs in the page
+const MENU = { search: /label: 'Search All Calls…'.*?click: js\("(.*?)"\) \}/.exec(fs.readFileSync(path.join(__dirname, '..', 'app', 'desktop', 'main.js'), 'utf8'))[1] };
 const ALICE = '100000000000000011', BOB = '100000000000000012', ELSE = { ch: '900000000000000007', chName: 'Secret', guild: 'g2', guildName: 'S2' };
 // what the server tells the page each second
 const live = (people, more = {}) => ({ type: 'state', now: noon, people: people.map((p) => ({ lastSeen: noon, ch: C1.ch, talking: false, ...p })), accounts: [], ext: { connected: true, discordTab: true }, res: { cpu: 5, cpuTotal: 1, cores: 8, memTotalMB: 800, memServerMB: 600 }, model: 'm', modelReady: true, uptime: 100, queue: 0, ...more });
@@ -442,6 +444,21 @@ const tests = [
     await h.shows(2); const box = await h.p.locator('#bars').boundingBox(), col = () => h.p.evaluate(() => { const c = document.querySelector('#bars').closest('.lcol'); return [c.scrollTop, c.scrollHeight - c.clientHeight]; });
     await h.p.mouse.move(box.x + 30, box.y + 5); for (let i = 0; i < 4; i++) { await h.p.mouse.wheel(0, 60); await h.w(40); } await h.w(150);
     ok('scrolls with the pointer over that list', (await col())[0] > 50, await col());
+  }),
+  () => page('searching every call while the calls list is hidden', { recs: base() }, async (h) => {
+    h.st.insights = { from: noon - 9e7, to: noon, servers: [], totals: { lines: 900, words: 9000, people: 1, calls: 1, channels: 1, hours: 2 }, people: [], pairs: [], days: [], hours: Array(24).fill(1), words: [{ w: 'old', n: 9 }], rising: [], phrases: [], phrases3: [], heat: [], swearWords: [], channels: [] };
+    h.st.hits = [{ ...L('a1', noon - 60000, 'old one'), day: dayOf(noon), call: dayOf(noon) + C1.ch }]; await h.shows(2);
+    const found = () => h.until(() => [...document.querySelectorAll('#calls .hit')].some((x) => x.checkVisibility({ visibilityProperty: true }) && x.getBoundingClientRect().left >= 0)), at = () => h.p.evaluate(() => [document.activeElement.id, document.querySelector('#hq').value]);
+    const again = (v) => h.p.evaluate((v) => { const q = document.querySelector('#hq'); q.value = ''; q.dispatchEvent(new Event('input')); document.activeElement.blur(); document.querySelector('#shell').classList.remove('side-open'); studyTab = 'words'; showView(v); }, v);
+    for (const [when, set] of [['hidden', () => h.p.evaluate(() => document.querySelector('#shell').classList.add('collapsed'))], ['in Compact view', () => h.p.evaluate(() => setCompact(true))], ['in a window under 1000 px', async () => { await h.p.evaluate(() => setCompact(false)); await h.p.setViewportSize({ width: 920, height: 700 }); }]]) {
+      await again('study'); await set(); await h.w(150); await h.p.keyboard.press('Control+Shift+F'); await h.w(100); await h.p.keyboard.type('old');
+      ok(`${when}: the shortcut opens the list, and what you type is found there`, await found() && same(await at(), ['hq', 'old']), await at());
+      await h.p.click('#calls .hit'); await h.w(250); ok(`${when}: a match you pick is not under the list`, await h.p.evaluate((f) => !f || !document.querySelector('#shell').classList.contains('side-open'), when !== 'hidden') && await h.p.evaluate(() => document.querySelector('#feed .line.new .text')?.textContent === 'old one'));
+      await again('study'); await h.p.evaluate((c) => c && document.querySelector('#shell').classList.add('collapsed'), when === 'hidden'); await h.p.click('.ibrow');
+      ok(`${when}: so does a word picked in Study`, await found() && same(await at(), ['hq', 'old']), await at());
+      await again('calls'); await h.p.evaluate((c) => c && document.querySelector('#shell').classList.add('collapsed'), when === 'hidden'); await h.p.evaluate(MENU.search); await h.w(100); await h.p.keyboard.type('old');
+      ok(`${when}: and the app's menu`, await found() && same(await at(), ['hq', 'old']), await at());
+    }
   }),
   () => page('a row under Archived', { recs: [] }, async (h) => {
     const R = (n) => ({ ch: '90000000000000010' + n, chName: 'Room ' + n, guild: 'g1', guildName: 'Server 1' }), K = (n) => 'channel:g:g1|' + R(n).ch, day = 86400000;

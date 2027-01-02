@@ -1736,7 +1736,7 @@ function buildMenu() {
     { label: 'Reload Dashboard', accelerator: 'CmdOrCtrl+R', click: openDashboard },
     { label: 'Show/Hide Calls List', accelerator: 'CmdOrCtrl+\\', click: js("window.showView?.('calls'); document.getElementById('toggle-side')?.click()") },
     { label: 'Compact View (everything on one screen)', accelerator: 'CmdOrCtrl+Shift+K', click: js("window.showView?.('calls'); document.getElementById('toggle-compact')?.click()") },
-    { label: 'Search All Calls…', accelerator: 'CmdOrCtrl+Shift+F', click: js("(()=>{window.showView?.('calls');const s=document.getElementById('shell');s?.classList.remove('collapsed');requestAnimationFrame(()=>document.getElementById('hq')?.focus())})()") },
+    { label: 'Search All Calls…', accelerator: 'CmdOrCtrl+Shift+F', click: js("window.openSearchAll?.()") },
     { label: 'Find in Transcript…', accelerator: 'CmdOrCtrl+F', click: js("(()=>{window.showView?.('calls');requestAnimationFrame(()=>document.getElementById('q')?.focus())})()") },
     { type: 'separator' },
     { label: 'Open Transcripts Folder', accelerator: 'CmdOrCtrl+O', click: () => shell.openPath(path.join(ROOT, 'transcripts')) },

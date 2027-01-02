@@ -4590,7 +4590,7 @@ function insTalk(I) {
 
 function wireInsights(box, repaint) {
   box.querySelectorAll('[data-i]').forEach((s) => s.addEventListener('change', () => { insOpts[s.dataset.i] = s.value; repaint(); }));
-  box.querySelectorAll('[data-q]').forEach((b) => b.onclick = () => { showView('calls'); const q = $('#hq'); q.value = b.dataset.q; q.dispatchEvent(new Event('input')); q.focus(); });
+  box.querySelectorAll('[data-q]').forEach((b) => b.onclick = () => openSearchAll(b.dataset.q));
   box.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { showView('calls'); openCall(b.dataset.open, +b.dataset.t); });
   box.querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => { const k = b.dataset.sort; insSort = { k, dir: insSort.k === k ? -insSort.dir : (k === 'name' ? 1 : -1) }; repaint(); });
 }
@@ -5347,6 +5347,22 @@ const narrowSide = matchMedia('(max-width: 999px)');
 // the list floats over the dashboard on narrow windows and in compact view (at every width)
 const sideFloats = () => narrowSide.matches || compact;
 const toggleSide = () => { if (SHARE) return; sideFloats() ? $('#shell').classList.toggle('side-open') : $('#shell').classList.toggle('collapsed'); setTimeout(() => { const s = stats(); renderActivity(s); renderTimeline(s); }, 50); };
+// show the calls list (where the search box and results live) and put the cursor in it
+function openSearchAll(text) {
+  if (SHARE) return;
+  if (curView !== 'calls') showView('calls');
+  // a click outside the calls list closes a floating side-open on bubble, so open on the next frame
+  requestAnimationFrame(() => {
+    const sh = $('#shell');
+    if (sideFloats()) sh.classList.add('side-open'); else sh.classList.remove('collapsed');
+    syncSideLabel();
+    const q = $('#hq');
+    if (text != null) { q.value = text; q.dispatchEvent(new Event('input')); }
+    q.focus();
+    setTimeout(() => { const s = stats(); renderActivity(s); renderTimeline(s); }, 50);
+  });
+}
+window.openSearchAll = openSearchAll;
 $('#toggle-side').onclick = (e) => { e.stopPropagation(); toggleSide(); };
 // the button says what it will do: "Hide calls" while the list shows, "Show calls" while it's hidden
 const syncSideLabel = () => {
@@ -5360,7 +5376,7 @@ narrowSide.addEventListener('change', () => { $('#shell').classList.remove('side
 $('#side-close').onclick = (e) => { e.stopPropagation(); $('#shell').classList.remove('side-open'); $('#toggle-side').focus({ preventScroll: true }); };
 syncSideLabel();
 // on a narrow window the calls list floats over the dashboard; picking a call or clicking outside closes it
-document.addEventListener('click', (e) => { const sh = $('#shell'); if (!sh.classList.contains('side-open')) return; const path = e.composedPath(); const inSide = path.some((n) => n.classList?.contains('side')), onCall = path.some((n) => n.classList?.contains('call')); if (!inSide || onCall) sh.classList.remove('side-open'); });
+document.addEventListener('click', (e) => { const sh = $('#shell'); if (!sh.classList.contains('side-open')) return; const path = e.composedPath(); const inSide = path.some((n) => n.classList?.contains('side')), onCall = path.some((n) => n.classList?.contains('call') || n.classList?.contains('hit')); if (!inSide || onCall) sh.classList.remove('side-open'); });
 // Compact mode (remembered per browser/app)
 try { compact = localStorage.getItem('ct-compact') === '1'; } catch {}
 function setCompact(on, persist = true) {
@@ -5385,7 +5401,7 @@ if (!SHARE) loadPlugins();
 addEventListener('keydown', (e) => {
   if (SHARE || dialogOpen()) return;
   if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); if (curView !== 'calls') showView('calls'); toggleSide(); }
-  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); if (curView !== 'calls') showView('calls'); requestAnimationFrame(() => $('#hq').focus()); }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); openSearchAll(); }
 });
 
 let ws, backoff = 500, callsTimer, stateDirty = false, feedDirty = false, feedAppended = false;
