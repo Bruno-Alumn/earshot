@@ -178,8 +178,11 @@ def _scrub_for_exclusion(out: Path, transcripts: Path, guild: str, exclude: set[
                 if key not in valid_keys:
                     res["sample_rows"] += 1
                     continue
-                if "previous" in r and r["previous"] != prev.get(key, ""):
-                    r["previous"] = prev.get(key, "")
+                new_prev = prev.get(key, "")
+                if new_prev[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                    new_prev = "'" + new_prev
+                if "previous" in r and r["previous"] != new_prev:
+                    r["previous"] = new_prev
                     res["sample_previous"] += 1
                 new_rows.append(r)
             if res["sample_rows"] or res["sample_previous"]:
@@ -381,7 +384,8 @@ def cmd_run(args) -> int:
         by_user_call = {u: dict(c) for u, c in by_user_call.items()}
         print(f"Bootstrap ({args.boot} resamples)...", flush=True)
         cis = bootstrap_ci(by_user_call, compute, n=args.boot, seed=0)
-        cis = {u: v for u, v in cis.items() if u in included}
+        cis = {u: (v if people[u].get("calls", 0) >= 5 else {t: (float("nan"), float("nan")) for t in TRAITS})
+               for u, v in cis.items() if u in included}
     if len(people) >= 2:
         split = split_half(compute, lines, info=split_info)
 
@@ -442,20 +446,37 @@ def cmd_run(args) -> int:
 
 
 # ------------------------------------------------------------------- sample
-def _cached_labels(cache_path: Path) -> dict[str, dict]:
-    """key -> labels from labels.jsonl, for whichever model wrote them (the last
-    entry for a key wins). Read directly so no model has to be loaded."""
-    out: dict[str, dict] = {}
+def _cached_labels(cache_path: Path, model: str | None = None) -> dict[str, dict]:
+    """key -> labels from labels.jsonl for one model (latest entry per key wins).
+    Read directly so no model has to be loaded."""
     if not cache_path.exists():
-        return out
+        return {}
+    if model is None:
+        srv_file = cache_path.parent / "server.json"
+        if srv_file.exists():
+            try:
+                model = (json.loads(srv_file.read_text(encoding="utf-8")).get("label_stats") or {}).get("model")
+            except (OSError, ValueError, AttributeError):
+                model = None
+    rows: list[dict] = []
     for row in cache_path.read_text(encoding="utf-8").splitlines():
         try:
             rec = json.loads(row)
         except json.JSONDecodeError:
             continue
-        if isinstance(rec, dict) and rec.get("key") and rec.get("labels"):
-            out[rec["key"]] = rec["labels"]
-    return out
+        if (isinstance(rec, dict) and isinstance(rec.get("key"), str)
+                and isinstance(rec.get("model"), str)
+                and (rec.get("labels") is None or isinstance(rec.get("labels"), dict))):
+            rows.append(rec)
+    if not rows:
+        return {}
+    if model is None:
+        model = rows[-1]["model"]
+    out: dict[str, dict | None] = {}
+    for rec in rows:
+        if rec["model"] == model:
+            out[rec["key"]] = rec.get("labels")
+    return {k: v for k, v in out.items() if isinstance(v, dict)}
 
 
 def cmd_sample(args) -> int:
@@ -476,10 +497,9 @@ def cmd_sample(args) -> int:
               f"in this date range: {', '.join(unmatched[:10])}. Check they are user ids.",
               file=sys.stderr, flush=True)
     group_calls(lines)   # so the sheet's "previous line" stays within one call
-    lines = [ln for ln in lines if ln.key in labels]
     sheet = out / "sample.csv"
     try:
-        n = export_sample(lines, {ln.key: labels[ln.key] for ln in lines}, sheet, n=args.n, seed=0)
+        n = export_sample(lines, labels, sheet, n=args.n, seed=0)
     except OSError as e:
         sys.exit(f"study: cannot write {sheet} ({e.strerror or e}); is it open in another program?")
     print(f"Wrote {n} rows to {sheet}. Fill in the human_* columns, then run:\n"

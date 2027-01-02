@@ -450,8 +450,10 @@ def main() -> int:
         pc = out / "people.csv"
         if not pc.exists():
             return False, "people.csv missing"
-        with open(pc, encoding="utf-8", newline="") as f:
+        with open(pc, encoding="utf-8-sig", newline="") as f:
             rows = list(csv.DictReader(f))
+        if not pc.read_bytes().startswith(b"\xef\xbb\xbf"):
+            return False, "people.csv missing UTF-8 BOM"
         expected = {p[0] for p in PEOPLE.values()}
         # Column should be "user"; if named differently, find the id in any cell.
         users = set()
@@ -633,6 +635,68 @@ def main() -> int:
         r2 = labels.label_lines(lines, Flaky(), labels.LabelCache(tmp / "flaky_cache"))
         if not isinstance(r2.get(k0), dict):
             problems.append("not retried on the next run")
+        return not problems, "; ".join(problems)
+
+    @check("DST heatmap, corrupt JSONL/cache rows, and sample.csv formula/model/context safety")
+    def _():
+        import os
+        habits, data, labels_mod, ag, main_mod = mod("habits"), mod("data"), mod("labels"), mod("agreement"), mod("__main__")
+        problems = []
+        # 1. DST spring-forward and fall-back (use Europe/Berlin if tzset is available)
+        if hasattr(time, "tzset"):
+            old_tz = os.environ.get("TZ")
+            try:
+                os.environ["TZ"] = "Europe/Berlin"; time.tzset()
+                # 2026-03-29 01:59:50 CET (UTC+1) -> 03:00:10 CEST (UTC+2) = 20 s
+                t_sf = int(time.mktime((2026, 3, 29, 1, 59, 50, 0, 0, 0)) * 1000)
+                h_sf = [[0.0] * 24 for _ in range(7)]
+                habits._add_to_heatmap(h_sf, t_sf, t_sf + 20_000)
+                tot_sf = sum(sum(r) for r in h_sf)
+                if abs(tot_sf - 20.0 / 60.0) > 1e-3 or h_sf[6][2] != 0.0:
+                    problems.append(f"spring-forward total={tot_sf:.3f}, h2={h_sf[6][2]}")
+                # 2026-10-25 02:59:50 CEST (UTC+2 = 00:59:50 UTC) -> 02:00:10 CET = 20 s
+                import calendar
+                t_fb = int(calendar.timegm((2026, 10, 25, 0, 59, 50, 0, 0, 0)) * 1000)
+                h_fb = [[0.0] * 24 for _ in range(7)]
+                habits._add_to_heatmap(h_fb, t_fb, t_fb + 20_000)
+                tot_fb = sum(sum(r) for r in h_fb)
+                if abs(tot_fb - 20.0 / 60.0) > 1e-3:
+                    problems.append(f"fall-back total={tot_fb:.3f}")
+            finally:
+                if old_tz is None: os.environ.pop("TZ", None)
+                else: os.environ["TZ"] = old_tz
+                time.tzset()
+        # 2. _to_int rejects bool and Infinity
+        if data._to_int(True) is not None or data._to_int(float("inf")) is not None:
+            problems.append("_to_int accepted bool or inf")
+        # 3. LabelCache ignores corrupt non-dict labels
+        bad_c = tmp / "bad_labels.jsonl"
+        bad_c.write_text('{"key":"k1","model":"m1","labels":"bad"}\n{"key":"k2","model":"m1","labels":{"act":"statement"}}\n', encoding="utf-8")
+        lc = labels_mod.LabelCache(bad_c)
+        if lc.has("k1", "m1") or not lc.has("k2", "m1"):
+            problems.append("LabelCache accepted non-dict labels")
+        # 4. _cached_labels separates models & respects null overwrite
+        mix_c = tmp / "mix_labels.jsonl"
+        mix_c.write_text(
+            '{"key":"a","model":"fake","labels":{"act":"statement"}}\n'
+            '{"key":"b","model":"real","labels":{"act":"question"}}\n'
+            '{"key":"c","model":"real","labels":{"act":"statement"}}\n'
+            '{"key":"c","model":"real","labels":null}\n',
+            encoding="utf-8",
+        )
+        got_mix = main_mod._cached_labels(mix_c)
+        if set(got_mix.keys()) != {"b"}:
+            problems.append(f"_cached_labels mixed models or kept null: {got_mix}")
+        # 5. export_sample escapes formulas and keeps unfiltered previous context
+        l1 = data.Line(t=1000, end=2000, user="u1", speaker="A", text="first real line", ch="c1", ch_name="c1", guild="g", guild_name="G", key="k1", call="call1")
+        l2 = data.Line(t=3000, end=4000, user="u2", speaker="B", text="=1+1 unlabelled middle", ch="c1", ch_name="c1", guild="g", guild_name="G", key="k2", call="call1")
+        l3 = data.Line(t=5000, end=6000, user="u1", speaker="A", text="-50 hp third line", ch="c1", ch_name="c1", guild="g", guild_name="G", key="k3", call="call1")
+        sheet = tmp / "sample_safe.csv"
+        ag.export_sample([l1, l2, l3], {l3.key: {"act": "statement"}}, sheet, n=10, seed=0)
+        with open(sheet, encoding="utf-8-sig", newline="") as f:
+            srows = list(csv.DictReader(f))
+        if len(srows) != 1 or srows[0]["text"] != "'-50 hp third line" or srows[0]["previous"] != "'=1+1 unlabelled middle":
+            problems.append(f"sample_safe mismatch: {srows}")
         return not problems, "; ".join(problems)
 
     failed = [n for n, ok, _ in RESULTS if not ok]

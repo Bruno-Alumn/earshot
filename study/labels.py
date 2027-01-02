@@ -458,7 +458,10 @@ class LabelCache:
                         continue
                     try:
                         rec = json.loads(row)
-                        self._data[(rec["key"], rec["model"])] = rec.get("labels")
+                        if (isinstance(rec, dict) and isinstance(rec.get("key"), str)
+                                and isinstance(rec.get("model"), str)
+                                and (rec.get("labels") is None or isinstance(rec.get("labels"), dict))):
+                            self._data[(rec["key"], rec["model"])] = rec.get("labels")
                     except (json.JSONDecodeError, KeyError, TypeError):
                         continue      # a half-written last line after a crash: ignore it
             # After a hard kill the file may end in a torn row without a newline;

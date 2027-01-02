@@ -956,5 +956,51 @@ check(S.day_data("1999-01-01") == ([], []) and "1999-01-01" not in S._day_cache,
 qa38 = S.QAJudge.__new__(S.QAJudge); qa38.res = {}
 check(qa38.day_results("1999-01-01") == {} and "1999-01-01" not in qa38.res, "QAJudge.day_results does not cache nonexistent days")
 
+# ---- person_excerpt 60-speaker anonymization, study_data on damaged study.json, PersonaBook zero-line read, search_all hide_bg
+recs39 = []
+for i in range(55):
+    recs39.append({**rec(i * 2 + 1, T + i * 2000, f"hello from speaker {i}"), "user": str(200000000000000000 + i), "speaker": f"Spk{i}"})
+    recs39.append({**rec(i * 2 + 2, T + i * 2000 + 1000, f"reply to speaker {i}"), "user": ME, "speaker": "Alice"})
+recs39 += [
+    {**rec(200, T + 200000, "background needle word"), "user": ME, "speaker": "Alice", "bg": True},
+    {**rec(201, T + 201000, "real needle word"), "user": ME, "speaker": "Alice"},
+]
+r39 = fresh({day: recs39})
+exc39, used39, _ = S.person_excerpt(ME, 20000, context=True, anonymous=True)
+other_lbls = set(S.re.findall(r"(?m)^\s*·\s*([A-Z]\d*):", exc39))
+check(len(other_lbls) == 55 and "P" not in other_lbls and "P2" not in other_lbls, f"person_excerpt assigns 55 unique labels with no P or duplicate P2 ({len(other_lbls)})")
+# search_all respects hide_bg
+sh_all = S.search_all("needle", hide_bg=False)
+sh_nobg = S.search_all("needle", hide_bg=True)
+check(sh_all["total"] == 2 and sh_nobg["total"] == 1 and all(not h["bg"] for h in sh_nobg["hits"]), f"search_all hide_bg filters bg lines ({sh_all['total']} vs {sh_nobg['total']})")
+# study_data returns cleanly with testsError when study.json is locked (PermissionError)
+h39 = S.Hub("m")
+sp39 = S.study_path(); sp39.write_text('{"tests":{}}', encoding="utf-8")
+real_rt39, real_sl39 = Path.read_text, S.time.sleep
+S.time.sleep = lambda *_: None
+def lock_study(self, *a, **k):
+    if self == sp39: raise PermissionError("locked")
+    return real_rt39(self, *a, **k)
+Path.read_text = lock_study
+try:
+    sd39 = S.study_data(h39, None)
+finally:
+    Path.read_text, S.time.sleep = real_rt39, real_sl39; S.HELD.discard(sp39)
+check(isinstance(sd39, dict) and sd39.get("tests") == {} and "testsError" in sd39, f"study_data handles locked study.json ({sd39.keys()})")
+# PersonaBook._read_now raises PersonaError when excerpt has 0 lines
+pb39 = S.PersonaBook.__new__(S.PersonaBook)
+pb39.hub, pb39.lock, pb39.status, pb39.data, pb39.errors, pb39.queue = h39, S.threading.Lock(), {}, {}, {}, []
+pb39._person = lambda u: {"id": u, "name": "Ghost", "lines": 50}
+real_ex39 = S.person_excerpt
+S.person_excerpt = lambda *a, **k: ("", 0, 0)
+try:
+    try:
+        pb39._read_now(ME); zero_err = False
+    except S.PersonaError:
+        zero_err = True
+finally:
+    S.person_excerpt = real_ex39
+check(zero_err, "PersonaBook._read_now refuses zero-line excerpt instead of burning an API call")
+
 print("\nFAILED: " + "; ".join(fails) if fails else "\nPASS")
 sys.exit(1 if fails else 0)

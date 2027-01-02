@@ -88,9 +88,11 @@ def _iter_records(path: Path):
 
 
 def _to_int(v) -> int | None:
+    if isinstance(v, bool):
+        return None
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

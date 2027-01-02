@@ -517,6 +517,6 @@ def write_report(out_dir, guild_name, people_features, scores, cis, reliability,
     report_text = _report_md(guild_name, public_settings, label_stats, reliability, dist, hab)
     # report.md last: if an earlier file fails, the old report (describing the
     # old files) is not replaced by one that describes files that were not written.
-    _write_atomic(out / "people.csv", people_text)
+    _write_atomic(out / "people.csv", "\ufeff" + people_text)
     _write_atomic(out / "server.json", server_text)
     _write_atomic(out / "report.md", report_text)

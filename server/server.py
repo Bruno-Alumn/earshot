@@ -1509,13 +1509,15 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
     return {"calls": n_calls, "lines": n_lines}
 
 
-def search_all(q: str, limit: int = 300) -> dict:
+def search_all(q: str, limit: int = 300, hide_bg: bool = False) -> dict:
     """Every transcript, newest first: the first `limit` lines whose text or speaker has q
     (already lower-cased), and how many there are in all. Runs off the event loop."""
     hits, total, parts = [], 0, merged_id_of()
     for d in all_days():
         recs, calls = day_data(d)
         for r in reversed(recs):
+            if hide_bg and r.get("bg"):
+                continue
             if q in (r.get("text") or "").lower() or q in (r.get("speaker") or "").lower():
                 total += 1
                 if len(hits) >= limit:
@@ -3465,8 +3467,8 @@ def claude_persona(name: str, excerpt: str, key: str, n: int = 0, talk_ratio: fl
     spread = lambda xs: [xs[round(i * (len(xs) - 1) / 2)] for i in range(3)] if len(xs) > 3 else xs   # oldest, middle, newest
     examples = "\n".join(f"{c} ({sc['counts'][c]}): " + " | ".join(lines[x][:80] for x in dict.fromkeys(spread(sc["lines"][c])) if x in lines)
                          for c in sorted(CODEBOOK, key=lambda c: -sc["counts"][c]) if sc["counts"][c])
-    scores = ", ".join(f"{k} {v[0]}/3" for k, v in sc["signals"].items()) + "; " + \
-        ", ".join(f"{dict(PERSONA_BIG5)[k]} {v[0] if v[0] is not None else 'not rated'}/5" for k, v in sc["big5"].items())
+    scores = ", ".join(f"{k} {f'{v[0]}/3' if v[0] is not None else 'not rated'}" for k, v in sc["signals"].items()) + "; " + \
+        ", ".join(f"{dict(PERSONA_BIG5)[k]} {f'{v[0]}/5' if v[0] is not None else 'not rated'}" for k, v in sc["big5"].items())
     try:
         summ, _ = claude_json(PERSONA_SUMMARY_SYSTEM, {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"], "additionalProperties": False},
                               f"From {sc['n']} lines.\nScores: {scores}\nTagged lines (code, count, latest examples):\n{examples or 'none'}", key)
@@ -3775,14 +3777,13 @@ def person_excerpt(uid: str, max_words: int, context: bool, info: dict | None = 
     # Anonymous: the person is P, everyone else a letter, in the speaker labels and inside what was said
     labels: dict = {}
     pat, owner = name_finder(PERSONA_BOOK.hub if PERSONA_BOOK else None) if anonymous else (None, {})
+    _ALPH = "ABCDEFGHIJKLMNOQRSTUVWXYZ"
     def label(key: str) -> str:
         if key == uid:
             return "P"
         if key not in labels:
             k = len(labels)
-            labels[key] = chr(65 + k % 26) + (str(k // 26 + 1) if k >= 26 else "")
-            if labels[key] == "P":                 # P is taken
-                labels[key] = "P2"
+            labels[key] = _ALPH[k % 25] + (str(k // 25 + 1) if k >= 25 else "")
         return labels[key]
     def scrub(text: str) -> str:
         return pat.sub(lambda m: label(owner.get(m.group(1).lower(), m.group(1).lower())), text) if pat else text
@@ -3904,7 +3905,12 @@ def study_data(hub, book) -> dict:
         cur = [r for r in v["reads"] if (r.get("method") or (r.get("data") or {}).get("method")) == READ_METHOD]
         for c, (b, a) in ((cur[-1].get("data") or {}).get("agreementByCode") or {}).items() if cur else []:
             pooled.setdefault(c, [0, 0]); pooled[c][0] += b; pooled[c][1] += a
-    return {"people": out, "tests": load_study().get("tests", {}), "method": READ_METHOD, "agreeByCode": pooled,
+    tests_err = None
+    try:
+        tests = load_study().get("tests", {})
+    except OSError as e:
+        tests, tests_err = {}, str(e)
+    return {"people": out, "tests": tests, **({"testsError": tests_err} if tests_err else {}), "method": READ_METHOD, "agreeByCode": pooled,
             "codebook": {k: {"yes": y, "no": n, "effects": e} for k, (y, n, e) in CODEBOOK.items()},
             "rules": {"chunk": CODE_CHUNK, "coders": CODERS, "first": PERSONA_FIRST, "every": PERSONA_EVERY}}
 
@@ -4330,7 +4336,7 @@ class PersonaBook:
                     continue
                 d = rec.get("data") or {}
                 sc = score_codes(rec["tagged"], rec.get("used") or 0, d.get("talkRatio"), denom=d.get("n"))
-                built = persona_from_fields(d.get("summary", ""), sc["big5"], sc["signals"], [])
+                built = persona_from_fields(d.get("summary") or "", sc["big5"], sc["signals"], [])
                 if not built.get("data"):
                     continue
                 keep = {k: v for k, v in d.items() if k not in built["data"]}
@@ -4359,11 +4365,11 @@ class PersonaBook:
         p = self._person(uid) or {}
         with self.lock:
             reads = list((self.data.get(uid) or {}).get("reads", []))
+            st = dict(self.status[uid]) if uid in self.status else None
+            err = self.errors.get(uid)
+            err = err and (err["at"], err["msg"])
         lines = p.get("lines", 0)
         nxt = (reads[-1]["lines"] + PERSONA_EVERY) if reads else PERSONA_FIRST
-        st = self.status.get(uid)
-        err = self.errors.get(uid)
-        err = err and (err["at"], err["msg"])
         return {"user": uid, "name": p.get("name"), "lines": lines, "next": nxt, "first": PERSONA_FIRST, "every": PERSONA_EVERY,
                 "state": st and st["state"], "working_model": st and st.get("model"),
                 "error": err[1] if err and (not reads or err[0] > reads[-1]["at"] / 1000) else None,
@@ -4376,33 +4382,36 @@ class PersonaBook:
         p = self._person(uid)
         if not p:
             return {"error": "Nothing recorded for this person yet."}
-        reads = (self.data.get(uid) or {}).get("reads", [])
-        due = (not reads and p["lines"] >= PERSONA_FIRST) or (reads and p["lines"] - reads[-1]["lines"] >= PERSONA_EVERY)
         if force and p["lines"] < 4:
             return {"error": "Not enough to go on yet."}
-        if due and not force and self._held(uid, p["lines"]):
-            due = False                           # failed recently: the loop tries again when the wait is over
-        if (force or due) and uid not in self.status:
-            self.errors.pop(uid, None)
-            self.queue.append(uid)
-            self.status[uid] = {"state": "queued", "since": time.time()}
-            self.wake.set()
+        with self.lock:
+            reads = (self.data.get(uid) or {}).get("reads", [])
+            due = (not reads and p["lines"] >= PERSONA_FIRST) or (reads and p["lines"] - reads[-1]["lines"] >= PERSONA_EVERY)
+            if due and not force and self._held(uid, p["lines"]):
+                due = False                           # failed recently: the loop tries again when the wait is over
+            if (force or due) and uid not in self.status:
+                self.errors.pop(uid, None)
+                self.queue.append(uid)
+                self.status[uid] = {"state": "queued", "since": time.time()}
+                self.wake.set()
         return self.view(uid)
 
     def _due(self) -> str | None:
         recent = (time.time() - PERSONA_RECENT_DAYS * 86400) * 1000
-        best = None
-        for p in people_summary(self.hub):
-            uid = p["id"]
-            if p["last"] < recent or uid in self.status:
-                continue
-            if self._held(uid, p["lines"]):
-                continue
-            reads = (self.data.get(uid) or {}).get("reads", [])
-            if (not reads and p["lines"] >= PERSONA_FIRST) or (reads and p["lines"] - reads[-1]["lines"] >= PERSONA_EVERY):
-                if not best or p["last"] > best["last"]:
-                    best = p
-        return best and best["id"]
+        summary = people_summary(self.hub)
+        with self.lock:
+            best = None
+            for p in summary:
+                uid = p["id"]
+                if p["last"] < recent or uid in self.status:
+                    continue
+                if self._held(uid, p["lines"]):
+                    continue
+                reads = (self.data.get(uid) or {}).get("reads", [])
+                if (not reads and p["lines"] >= PERSONA_FIRST) or (reads and p["lines"] - reads[-1]["lines"] >= PERSONA_EVERY):
+                    if not best or p["last"] > best["last"]:
+                        best = p
+            return best and best["id"]
 
     def _held(self, uid: str, lines: int) -> bool:
         """After a failure: a network-type error waits 30 min, doubling each time (at most
@@ -4415,9 +4424,10 @@ class PersonaBook:
         return lines - err["lines"] < 100
 
     def _fail(self, uid: str, msg: str, retry: bool):
-        old = self.errors.get(uid) or {}
         p = self._person(uid) or {}
-        self.errors[uid] = {"at": time.time(), "msg": msg, "retry": retry, "n": old.get("n", 0) + 1, "lines": p.get("lines", 0)}
+        with self.lock:
+            old = self.errors.get(uid) or {}
+            self.errors[uid] = {"at": time.time(), "msg": msg, "retry": retry, "n": old.get("n", 0) + 1, "lines": p.get("lines", 0)}
 
     def forget_windows(self, wins: dict):
         """{uid: [(from ms, until ms)]}: drop reads made inside those spans (a deletion on the other computer)."""
@@ -4472,9 +4482,20 @@ class PersonaBook:
         with self.lock:
             settle(self.file)                              # (nobody seems to have a read while it can't be opened)
         while current_settings()["personality"]:
-            uid = self.queue.pop(0) if self.queue else self._due()
+            uid = None
+            with self.lock:
+                if self.queue:
+                    uid = self.queue.pop(0)
+                    self.status[uid] = {"state": "reading", "since": time.time()}
             if not uid:
-                break
+                cand = self._due()
+                if not cand:
+                    break
+                with self.lock:
+                    if cand in self.status:
+                        continue
+                    uid = cand
+                    self.status[uid] = {"state": "reading", "since": time.time()}
             eng = persona_engine()
             try:
                 self._read(uid)
@@ -4484,11 +4505,13 @@ class PersonaBook:
                 self._fail(uid, f"{type(e).__name__}: {e}"[:300] if eng == "claude" else load_problem(LLM_NAME, e, what=READS_MODEL), True)
 
     def _read(self, uid: str):
-        self.status[uid] = {"state": "reading", "since": time.time()}
+        with self.lock:
+            self.status.setdefault(uid, {"state": "reading", "since": time.time()})["state"] = "reading"
         try:
             self._read_now(uid)
         finally:
-            self.status.pop(uid, None)
+            with self.lock:
+                self.status.pop(uid, None)
 
     def _read_now(self, uid: str):
         p = self._person(uid)
@@ -4498,17 +4521,25 @@ class PersonaBook:
         eng = persona_engine()
         t0 = time.time()
         if eng == "claude":
-            self.status[uid]["model"] = CLAUDE_NAME
+            with self.lock:
+                if uid in self.status:
+                    self.status[uid]["model"] = CLAUDE_NAME
             span: dict = {}
             excerpt, used, words = person_excerpt(uid, 20000, context=True, info=span, anonymous=True)
             excerpt, used = number_excerpt(excerpt)
+            if used == 0:
+                raise PersonaError("Not enough lines to read.")
             print(f"Personality read: {name} with {CLAUDE_NAME} ({used} lines)", flush=True)
             built, model = claude_persona(name, excerpt, claude_key(), used, talk_ratio(uid, span.get("since", 0)))
             model_name = CLAUDE_NAME if model.startswith(CLAUDE_MODEL) else model
         else:
-            self.status[uid]["model"] = LLM_NAME
+            with self.lock:
+                if uid in self.status:
+                    self.status[uid]["model"] = LLM_NAME
             excerpt, used, words = person_excerpt(uid, 2500, context=False)
             said = [line[3:] for line in excerpt.splitlines() if line.startswith(">> ")]
+            if not used or not said:
+                raise PersonaError("Not enough lines to read.")
             built = self.reader.read_lines(name, said)
             model_name = LLM_NAME
         if not built.get("data"):
@@ -7157,7 +7188,7 @@ async def main():
             q_text = unquote_plus(params.get("q", "")).strip().lower()
             if len(q_text) < 2:
                 return respond([])
-            return respond(await asyncio.to_thread(search_all, q_text))
+            return respond(await asyncio.to_thread(search_all, q_text, hide_bg=(current_settings().get("background") == "hide")))
         if path == "/api/days":
             return respond(all_days())
         if path == "/api/day":

@@ -89,9 +89,12 @@ def export_sample(lines, labels: dict, out_csv, n: int = 200, seed: int = 0) -> 
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(header)
+    def safe_cell(s):
+        t = "" if s is None else str(s)
+        return "'" + t if t[:1] in ("=", "+", "-", "@", "\t", "\r") else t
     for ln in picked:
         lab = labels[ln.key]
-        w.writerow([ln.key, ln.text, prev.get(ln.key, "")]
+        w.writerow([ln.key, safe_cell(ln.text), safe_cell(prev.get(ln.key, ""))]
                    + [lab.get(k, "") for k in names] + [""] * len(names))
     # Temp file + os.replace: a failed write never leaves half a sheet.
     tmp = out_csv.with_name(out_csv.name + ".tmp")

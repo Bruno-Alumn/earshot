@@ -54,13 +54,16 @@ def _add_to_heatmap(heat: list[list[float]], t_ms: int, end_ms: int) -> None:
     span at local hour boundaries so a line crossing an hour counts in both."""
     if end_ms <= t_ms:
         return
-    cur = datetime.fromtimestamp(t_ms / 1000)        # local time
-    stop = datetime.fromtimestamp(end_ms / 1000)
-    while cur < stop:
-        next_hour = cur.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-        seg_end = min(next_hour, stop)
-        heat[cur.weekday()][cur.hour] += (seg_end - cur).total_seconds() / 60.0
-        cur = seg_end
+    t_s = t_ms / 1000.0
+    end_s = end_ms / 1000.0
+    while t_s < end_s:
+        dt = datetime.fromtimestamp(t_s)
+        rem_s = 3600.0 - (dt.minute * 60.0 + dt.second + dt.microsecond / 1e6)
+        step_s = min(rem_s, end_s - t_s)
+        if step_s <= 0:
+            break
+        heat[dt.weekday()][dt.hour] += step_s / 60.0
+        t_s += step_s
 
 
 def gini(values) -> float:
