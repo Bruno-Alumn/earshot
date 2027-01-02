@@ -4136,6 +4136,35 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
       <div class="wskrow"><input class="pxin" id="wskey" type="password" autocomplete="off" spellcheck="false" placeholder="Webshare API key"><button data-ws="savekey" class="primary">Save key</button></div>
       ${again ? '<div class="wskrow"><button data-ws="cancelkey">Keep the saved key</button><button data-ws="rmkey" class="danger">Remove key</button></div>' : ''}</div>`;
   }
+  function wsListItems() {
+    const all = ws?.proxies || [];
+    const ql = q.toLowerCase();
+    return all.filter((p) => (!cc || p.country === cc) && (!hideUsed || !usedByOther(p).length)
+        && (!ql || `${p.host}:${p.port} ${p.city} ${ccName(p.country)}`.toLowerCase().includes(ql)))
+      .sort((a, b) => (b.valid - a.valid) || (usedByOther(a).length - usedByOther(b).length) || ccName(a.country).localeCompare(ccName(b.country)) || a.city.localeCompare(b.city));
+  }
+  function wsRowsHtml(list) {
+    return list.slice(0, 300).map((p) => {
+      const u = usedByOther(p), mine = (p.usedBy || []).some((x) => x.id === forId);
+      return `<button class="wsrow${p.id === wsSel ? ' on' : ''}" role="option" aria-selected="${p.id === wsSel}" data-wsid="${esc(p.id)}" title="${esc(`${p.host}:${p.port}`)}">
+        <span class="wscc">${esc(p.country || '?')}</span><span class="wsplace">${esc(p.city || ccName(p.country) || 'Unknown place')}</span>
+        <span class="wsaddr">${esc(p.backbone ? 'rotating via ' + p.host : `${p.host}:${p.port}`)}</span>
+        <span class="wstags">${!p.valid ? '<em class="bad">not working</em>' : ''}${mine ? '<em>this account</em>' : ''}${u.length ? `<em>used by ${esc(u.map((x) => x.label).join(', '))}</em>` : ''}</span></button>`;
+    }).join('') || '<div class="pnote">No proxies match.</div>';
+  }
+  function drawWsList(keepScroll = true) {
+    const listEl = root.querySelector('.wslist'); if (!listEl) return draw();
+    const top = keepScroll ? listEl.scrollTop : 0;
+    const fe = listEl.contains(document.activeElement) ? document.activeElement : null;
+    const fws = fe?.dataset?.wsid || null;
+    const list = wsListItems();
+    listEl.innerHTML = wsRowsHtml(list);
+    listEl.querySelectorAll('[data-wsid]').forEach((b) => b.onclick = () => { wsSel = b.dataset.wsid; drawWsList(true); onChange(); });
+    listEl.scrollTop = top;
+    if (fws) listEl.querySelector(`[data-wsid="${CSS.escape(fws)}"]`)?.focus({ preventScroll: true });
+    const more = root.querySelector('#wsmore');
+    if (more) { more.textContent = list.length > 300 ? `Showing 300 of ${list.length}: narrow it down with the country or search.` : ''; more.hidden = list.length <= 300; }
+  }
   function wsHtml() {
     if (wsBusy) return '<div class="pwait"><span class="s"></span>Getting your Webshare proxies…</div>';
     if (!ws || ws.needKey || keyEdit) return keyForm(keyEdit) + (wsErr ? `<div class="pnote bad">${esc(wsErr)}</div>` : '');
@@ -4143,27 +4172,20 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
     const all = ws.proxies || [];
     if (!all.length) return '<div class="pnote">Your Webshare account has no proxies to pick from.</div><div class="wskrow"><button data-ws="retry">Refresh list</button><button data-ws="changekey">Change API key</button></div>';
     const countries = [...all.reduce((m, p) => m.set(p.country, (m.get(p.country) || 0) + 1), new Map())].sort((a, b) => ccName(a[0]).localeCompare(ccName(b[0])));
-    const ql = q.toLowerCase();
-    const list = all.filter((p) => (!cc || p.country === cc) && (!hideUsed || !usedByOther(p).length)
-        && (!ql || `${p.host}:${p.port} ${p.city} ${ccName(p.country)}`.toLowerCase().includes(ql)))
-      .sort((a, b) => (b.valid - a.valid) || (usedByOther(a).length - usedByOther(b).length) || ccName(a.country).localeCompare(ccName(b.country)) || a.city.localeCompare(b.city));
+    const list = wsListItems();
     const free = all.filter((p) => p.valid && !usedByOther(p).length).length;
     return `<div class="wsfilter">
         <select id="wscc" aria-label="Country"><option value="">All countries (${all.length})</option>${countries.map(([c, n]) => `<option value="${esc(c)}" ${c === cc ? 'selected' : ''}>${esc(c ? ccName(c) : 'Unknown')} (${n})</option>`).join('')}</select>
         <input id="wsq" type="search" placeholder="Search address or city…" value="${esc(q)}">
         <label class="wsck"><input type="checkbox" id="wshide" ${hideUsed ? 'checked' : ''}> Hide ones in use</label></div>
-      <div class="wslist" role="listbox" aria-label="Your Webshare proxies">${list.slice(0, 300).map((p) => {
-        const u = usedByOther(p), mine = (p.usedBy || []).some((x) => x.id === forId);
-        return `<button class="wsrow${p.id === wsSel ? ' on' : ''}" role="option" aria-selected="${p.id === wsSel}" data-wsid="${esc(p.id)}" title="${esc(`${p.host}:${p.port}`)}">
-          <span class="wscc">${esc(p.country || '?')}</span><span class="wsplace">${esc(p.city || ccName(p.country) || 'Unknown place')}</span>
-          <span class="wsaddr">${esc(p.backbone ? 'rotating via ' + p.host : `${p.host}:${p.port}`)}</span>
-          <span class="wstags">${!p.valid ? '<em class="bad">not working</em>' : ''}${mine ? '<em>this account</em>' : ''}${u.length ? `<em>used by ${esc(u.map((x) => x.label).join(', '))}</em>` : ''}</span></button>`;
-      }).join('') || '<div class="pnote">No proxies match.</div>'}</div>
-      ${list.length > 300 ? `<div class="pnote">Showing 300 of ${list.length}: narrow it down with the country or search.</div>` : ''}
+      <div class="wslist" role="listbox" aria-label="Your Webshare proxies">${wsRowsHtml(list)}</div>
+      <div class="pnote" id="wsmore"${list.length > 300 ? '' : ' hidden'}>${list.length > 300 ? `Showing 300 of ${list.length}: narrow it down with the country or search.` : ''}</div>
       <div class="wskrow"><button data-ws="random" ${free ? '' : 'disabled'} title="Pick a working proxy no other account uses">Pick a free one for me</button><button data-ws="retry" title="Get the list from Webshare again">Refresh list</button><button data-ws="changekey">Change API key</button></div>`;
   }
   function draw() {
-    const focusId = document.activeElement?.id, caret = document.activeElement?.selectionStart;
+    const ae = root.contains(document.activeElement) ? document.activeElement : null;
+    const fsel = ae?.dataset?.mode ? `[data-mode="${CSS.escape(ae.dataset.mode)}"]` : ae?.dataset?.wsid ? `[data-wsid="${CSS.escape(ae.dataset.wsid)}"]` : ae?.dataset?.ws ? `[data-ws="${CSS.escape(ae.dataset.ws)}"]` : ae?.id ? '#' + CSS.escape(ae.id) : null;
+    const caret = ae?.id ? ae.selectionStart : null;
     root.innerHTML = `<div class="seg pxmode" role="tablist" aria-label="How this account connects">
         ${[['network', 'Your network'], ['webshare', 'Webshare proxy'], ['other', 'Other proxy']].map(([k, l]) => `<button role="tab" data-mode="${k}" class="${mode === k ? 'on' : ''}" aria-selected="${mode === k}">${l}</button>`).join('')}</div>
       <div class="pxbody">${mode === 'network' ? '<div class="pnote">No proxy of its own: the account uses this computer\'s network, like the rest of the app.</div>'
@@ -4172,10 +4194,10 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
         : wsHtml()}</div>`;
     root.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => { mode = b.dataset.mode; if (mode === 'webshare' && !ws && !wsBusy) loadWs(); draw(); onChange(); });
     const inp = root.querySelector('#pxy'); if (inp) inp.oninput = () => { value = inp.value; onChange(); };
-    root.querySelectorAll('[data-wsid]').forEach((b) => b.onclick = () => { wsSel = b.dataset.wsid; draw(); onChange(); });
-    const sel = root.querySelector('#wscc'); if (sel) sel.onchange = () => { cc = sel.value; draw(); };
-    const qi = root.querySelector('#wsq'); if (qi) qi.oninput = () => { q = qi.value; draw(); };
-    const hi = root.querySelector('#wshide'); if (hi) hi.onchange = () => { hideUsed = hi.checked; draw(); };
+    root.querySelectorAll('[data-wsid]').forEach((b) => b.onclick = () => { wsSel = b.dataset.wsid; drawWsList(true); onChange(); });
+    const sel = root.querySelector('#wscc'); if (sel) sel.onchange = () => { cc = sel.value; drawWsList(false); };
+    const qi = root.querySelector('#wsq'); if (qi) qi.oninput = () => { q = qi.value; drawWsList(false); };
+    const hi = root.querySelector('#wshide'); if (hi) hi.onchange = () => { hideUsed = hi.checked; drawWsList(false); };
     root.querySelectorAll('[data-ws]').forEach((b) => b.onclick = async () => {
       const a = b.dataset.ws;
       if (a === 'retry') loadWs(true);
@@ -4193,10 +4215,10 @@ function proxyChooser(root, { mode = 'network', value = '', forId = null, onChan
       if (a === 'random') {
         const pool = (ws.proxies || []).filter((p) => p.valid && !usedByOther(p).length && (!cc || p.country === cc));
         const p = pool[Math.floor(Math.random() * pool.length)] || (ws.proxies || []).find((x) => x.valid && !usedByOther(x).length);
-        if (p) { wsSel = p.id; cc = cc && p.country !== cc ? '' : cc; draw(); root.querySelector('.wsrow.on')?.scrollIntoView({ block: 'nearest' }); onChange(); }
+        if (p) { wsSel = p.id; if (cc && p.country !== cc) { cc = ''; const s = root.querySelector('#wscc'); if (s) s.value = ''; } drawWsList(true); root.querySelector('.wsrow.on')?.scrollIntoView({ block: 'nearest' }); onChange(); }
       }
     });
-    if (focusId) { const f = root.querySelector('#' + focusId); if (f) { f.focus(); try { if (caret != null) f.setSelectionRange(caret, caret); } catch {} } }
+    if (fsel) { const f = root.querySelector(fsel); if (f) { f.focus({ preventScroll: true }); try { if (caret != null) f.setSelectionRange(caret, caret); } catch {} } }
   }
   if (mode === 'webshare') loadWs(); else draw();
   return {
@@ -4349,52 +4371,70 @@ desk?.onCommand?.((c) => { if (c === 'new-account:create') openNewAccount('creat
 const NOT_A_CALL = /join.{0,3}to.{0,3}create|create.{0,8}(channel|vc|voice|room)|\bafk\b/i;
 async function openTranscribe() {
   if (!desk?.accounts) return;
-  const info = await desk.accounts();
+  let info = await desk.accounts();
   let flags = (desk.channelFlags ? await desk.channelFlags() : null) || {};
   const as = desk.appSettings ? await desk.appSettings() : null;
   const bg = $('#modal'), box = bg.firstElementChild;
   box.className = 'modal persona';
-  let release = () => {};
-  const close = () => { if (release() !== false) box.classList.remove('persona'); };
+  let release = () => {}, closed = false, waitTimer = null;
+  const close = () => { closed = true; clearInterval(waitTimer); if (release() !== false) box.classList.remove('persona'); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
-  const busy = new Map((info.accounts || []).filter((a) => a.inCall && a.channel).map((a) => [a.channel.id, a]));
   const favOf = (id) => (flags[id]?.fav ? 1 : 0);
-  const render = (q = '') => {
-    const ql = q.toLowerCase();
+  const ajNote = as ? (as.autoJoin ? 'Auto-join is on in Settings.' : 'Turn Auto-join on in Settings to use the blue flag.') : '';
+  box.innerHTML = `<h3 id="modal-h">Channels</h3><div class="psub" id="tsub"></div>
+    <input type="search" id="tq" placeholder="Search servers and channels…" style="width:100%;margin-bottom:8px">
+    <div class="pbody tr" id="tlist"></div>
+    <div class="notice" id="tunsaved" role="status"${unsavedText() ? '' : ' hidden'}>${esc(unsavedText())}</div><div class="pnote" id="tmsg" role="status"></div>
+    <div class="btns"><button data-a="add">Add account</button><button data-a="close">Close</button></div>`;
+  const inp = box.querySelector('#tq'), listEl = box.querySelector('#tlist'), subEl = box.querySelector('#tsub');
+  box.querySelector('[data-a="close"]').onclick = close;
+  box.querySelector('[data-a="add"]').onclick = () => { close(); openNewAccount('signin'); };
+  const renderList = (keepScroll = true) => {
+    const busy = new Map((info.accounts || []).filter((a) => a.inCall && a.channel).map((a) => [a.channel.id, a]));
+    const free = (info.accounts || []).filter((a) => !a.inCall).length;
+    subEl.textContent = `${free} of ${(info.accounts || []).length} accounts free · ${ajNote}`;
+    const top = keepScroll ? listEl.scrollTop : 0;
+    const fe = listEl.contains(document.activeElement) ? document.activeElement : null;
+    const fsel = fe?.classList.contains('flag') ? `.flag[data-c="${CSS.escape(fe.dataset.c)}"][data-key="${CSS.escape(fe.dataset.key)}"]`
+      : fe?.classList.contains('tc') ? `.tc[data-g="${CSS.escape(fe.dataset.g)}"][data-c="${CSS.escape(fe.dataset.c)}"]` : null;
+    const ql = (inp.value || '').toLowerCase();
     const gs = (info.guilds || []).map((g) => ({ ...g,
       channels: g.channels.filter((c) => !ql || (g.name + ' ' + c.name).toLowerCase().includes(ql))
         .slice().sort((a, b) => favOf(b.id) - favOf(a.id) || a.name.localeCompare(b.name)) })).filter((g) => g.channels.length);
-    const free = (info.accounts || []).filter((a) => !a.inCall).length;
-    const ajNote = as ? (as.autoJoin ? 'Auto-join is on in Settings.' : 'Turn Auto-join on in Settings to use the blue flag.') : '';
-    box.innerHTML = `<h3 id="modal-h">Channels</h3><div class="psub">${free} of ${(info.accounts || []).length} accounts free · ${esc(ajNote)}</div>
-      <input type="search" id="tq" placeholder="Search servers and channels…" value="${esc(q)}" style="width:100%;margin-bottom:8px">
-      <div class="pbody tr">${gs.map((g) => { const gOn = !!flags['guild:' + g.id]?.auto; return `<div class="tg"><span>${esc(g.name)}</span>
-          <button class="flag auto${gOn ? ' on' : ''}" data-c="${esc('guild:' + g.id)}" data-key="auto" aria-pressed="${gOn}" title="${gOn ? `Stop auto-joining every voice channel in ${esc(g.name)}` : `Auto-join any voice channel in ${esc(g.name)} with people in it, including channels made later`}">${BOLT_ICON}${gOn ? 'Stop auto-joining server' : 'Auto-join whole server'}</button></div>${g.channels.map((c) => {
-        const b = busy.get(c.id), f = flags[c.id] || {}, lobbyRoom = NOT_A_CALL.test(c.name || ''), via = gOn && !f.auto && !lobbyRoom;
-        return `<div class="tc-row">
-          <button class="tc" data-g="${esc(g.id)}" data-c="${esc(c.id)}" title="Open this channel for a free account to join">${CH_ICON}<span>${esc(c.name)}</span>${b ? `<em>${esc(b.label)} is ${b.capturing ? 'transcribing' : 'in'} it</em>` : ''}</button>
-          <button class="flag auto${f.auto ? ' on' : ''}${via ? ' via' : ''}" data-c="${esc(c.id)}" data-key="auto" aria-pressed="${!!f.auto}" title="${via ? `Already auto-joined through ${esc(g.name)}. Click to also flag ${esc(c.name)} itself` : gOn && lobbyRoom && !f.auto ? `Skipped by the server-wide setting: joining ${esc(c.name)} makes a new channel or parks you as AFK` : `Auto-join: let a free account join ${esc(c.name)} automatically when it is open and not full`}" aria-label="Auto-join ${esc(c.name)} when open">${BOLT_ICON}</button>
-          <button class="flag fav${f.fav ? ' on' : ''}" data-c="${esc(c.id)}" data-key="fav" aria-pressed="${!!f.fav}" title="Favourite: sort ${esc(c.name)} to the top and try it first" aria-label="Favourite ${esc(c.name)}">${STAR_ICON}</button>
-        </div>`;
-      }).join('')}`; }).join('') || `<p>${(info.guilds || []).length ? 'No matches.' : 'No servers yet. Each account lists its servers a few seconds after it signs in.'}</p>`}</div>
-      <div class="notice" id="tunsaved" role="status"${unsavedText() ? '' : ' hidden'}>${esc(unsavedText())}</div><div class="pnote" id="tmsg" role="status"></div>
-      <div class="btns"><button data-a="add">Add account</button><button data-a="close">Close</button></div>`;
-    const inp = box.querySelector('#tq'); inp.oninput = () => { const v = inp.value; render(v); const i2 = box.querySelector('#tq'); i2.focus(); i2.setSelectionRange(v.length, v.length); };
-    box.querySelector('[data-a="close"]').onclick = close;
-    box.querySelector('[data-a="add"]').onclick = () => { close(); openNewAccount('signin'); };
-    box.querySelectorAll('.tc').forEach((b) => b.onclick = async () => {
+    listEl.innerHTML = gs.map((g) => { const gOn = !!flags['guild:' + g.id]?.auto; return `<div class="tg"><span>${esc(g.name)}</span>
+        <button class="flag auto${gOn ? ' on' : ''}" data-c="${esc('guild:' + g.id)}" data-key="auto" aria-pressed="${gOn}" title="${gOn ? `Stop auto-joining every voice channel in ${esc(g.name)}` : `Auto-join any voice channel in ${esc(g.name)} with people in it, including channels made later`}">${BOLT_ICON}${gOn ? 'Stop auto-joining server' : 'Auto-join whole server'}</button></div>${g.channels.map((c) => {
+      const b = busy.get(c.id), f = flags[c.id] || {}, lobbyRoom = NOT_A_CALL.test(c.name || ''), via = gOn && !f.auto && !lobbyRoom;
+      return `<div class="tc-row">
+        <button class="tc" data-g="${esc(g.id)}" data-c="${esc(c.id)}" title="Open this channel for a free account to join">${CH_ICON}<span>${esc(c.name)}</span>${b ? `<em>${esc(b.label)} is ${b.capturing ? 'transcribing' : 'in'} it</em>` : ''}</button>
+        <button class="flag auto${f.auto ? ' on' : ''}${via ? ' via' : ''}" data-c="${esc(c.id)}" data-key="auto" aria-pressed="${!!f.auto}" title="${via ? `Already auto-joined through ${esc(g.name)}. Click to also flag ${esc(c.name)} itself` : gOn && lobbyRoom && !f.auto ? `Skipped by the server-wide setting: joining ${esc(c.name)} makes a new channel or parks you as AFK` : `Auto-join: let a free account join ${esc(c.name)} automatically when it is open and not full`}" aria-label="Auto-join ${esc(c.name)} when open">${BOLT_ICON}</button>
+        <button class="flag fav${f.fav ? ' on' : ''}" data-c="${esc(c.id)}" data-key="fav" aria-pressed="${!!f.fav}" title="Favourite: sort ${esc(c.name)} to the top and try it first" aria-label="Favourite ${esc(c.name)}">${STAR_ICON}</button>
+      </div>`;
+    }).join('')}`; }).join('') || `<p>${(info.guilds || []).length ? 'No matches.' : 'No servers yet. Each account lists its servers a few seconds after it signs in.'}</p>`;
+    listEl.querySelectorAll('.tc').forEach((b) => b.onclick = async () => {
       const r = await desk.transcribe(b.dataset.g, b.dataset.c);
       if (r?.error) { box.querySelector('#tmsg').textContent = r.error; return; }
       close();
     });
-    box.querySelectorAll('.flag').forEach((b) => b.onclick = async () => {
+    listEl.querySelectorAll('.flag').forEach((b) => b.onclick = async () => {
       const id = b.dataset.c, k = b.dataset.key, on = !(flags[id]?.[k]);
       flags[id] = { ...(flags[id] || {}), [k]: on };
       if (desk.setChannelFlag) flags = (await desk.setChannelFlag(id, k, on)) || flags;
-      render(box.querySelector('#tq')?.value || '');
+      renderList(true);
     });
+    listEl.scrollTop = top;
+    if (fsel) listEl.querySelector(fsel)?.focus({ preventScroll: true });
+    fadeScroll(listEl);
   };
-  render();
+  inp.oninput = () => renderList(false);
+  renderList(false);
+  if (!(info.guilds || []).length) {
+    waitTimer = setInterval(async () => {
+      if (closed) { clearInterval(waitTimer); return; }
+      const fresh = await desk.accounts().catch(() => null);
+      if (closed || !fresh?.guilds?.length) return;
+      info = fresh; clearInterval(waitTimer); renderList(false);
+    }, 1500);
+  }
   release = openModal(close, { focus: '#tq' });
 }
 window.openTranscribe = openTranscribe;

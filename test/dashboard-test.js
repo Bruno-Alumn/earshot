@@ -800,6 +800,44 @@ const tests = [
     h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
     ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
   }),
+  () => page('Channels and Webshare proxy list keep scroll, focus and typing', { recs: base(), app: { state: {}, accounts: { accounts: [{ id: 'a1', label: 'Main', role: 'main', inCall: false }], guilds: Array.from({ length: 8 }, (_, g) => ({ id: 'g' + g, name: 'Server ' + g, channels: Array.from({ length: 6 }, (_, c) => ({ id: `c${g}_${c}`, name: `Room ${g}-${c}` })) })) }, channelFlags: {}, appSettings: { autoJoin: true }, webshare: { hasKey: true }, webshareList: { proxies: Array.from({ length: 60 }, (_, i) => ({ id: 'w' + i, host: `10.0.0.${i + 1}`, port: 8000, country: 'US', city: `City ${i}`, valid: true, usedBy: [] })) } } }, async (h) => {
+    await h.p.evaluate(() => openTranscribe());
+    await h.until(() => document.querySelector('#tlist .flag'));
+    await h.p.evaluate(() => { const l = document.querySelector('#tlist'); l.scrollTop = l.scrollHeight; });
+    const topBefore = await h.p.evaluate(() => document.querySelector('#tlist').scrollTop);
+    const btnSel = '#tlist .flag[data-c="c7_5"][data-key="auto"]';
+    await h.p.focus(btnSel); await h.p.click(btnSel); await h.w(100);
+    const chAfter = await h.p.evaluate(() => ({ top: document.querySelector('#tlist').scrollTop, c: document.activeElement?.dataset?.c, k: document.activeElement?.dataset?.key }));
+    ok('Channels keeps scroll and focus when flagging a channel far down', topBefore > 100 && chAfter.top === topBefore && chAfter.c === 'c7_5' && chAfter.k === 'auto', [topBefore, chAfter]);
+    await h.p.focus('#tq'); await h.p.keyboard.type('bc'); await h.p.keyboard.press('ArrowLeft'); await h.p.keyboard.press('ArrowLeft'); await h.p.keyboard.type('ax');
+    ok('Channels search keeps cursor position when editing mid-word', await h.p.inputValue('#tq') === 'axbc', await h.p.inputValue('#tq'));
+    await h.p.click('#modal [data-a="close"]');
+    // Channels opened before servers arrive fills in automatically
+    await h.p.evaluate(() => {
+      let ready = false;
+      desk.accounts = async () => ({ accounts: [{ id: 'a1', label: 'Main', role: 'main', inCall: false }], guilds: ready ? [{ id: 'g1', name: 'Late Server', channels: [{ id: 'c1', name: 'Late Room' }] }] : [] });
+      setTimeout(() => { ready = true; }, 400);
+      openTranscribe();
+    });
+    await h.until(() => /No servers yet/.test(document.querySelector('#tlist')?.textContent || ''));
+    ok('Channels polls and fills in once servers arrive', await h.until(() => /Late Server/.test(document.querySelector('#tlist')?.textContent || '')));
+    await h.p.click('#modal [data-a="close"]');
+    // Webshare proxy chooser
+    await h.p.evaluate(() => {
+      desk.accounts = async () => ({ accounts: [{ id: 'a1', label: 'Main', role: 'main', proxy: null }] });
+      openProxy('a1');
+    });
+    await h.until(() => document.querySelector('.wslist .wsrow'));
+    await h.p.evaluate(() => { const l = document.querySelector('.wslist'); l.scrollTop = l.scrollHeight; });
+    const wsTop = await h.p.evaluate(() => document.querySelector('.wslist').scrollTop);
+    await h.p.focus('[data-wsid="w55"]'); await h.p.click('[data-wsid="w55"]'); await h.w(100);
+    const wsAfter = await h.p.evaluate(() => ({ top: document.querySelector('.wslist').scrollTop, id: document.activeElement?.dataset?.wsid }));
+    ok('Webshare keeps scroll and focus when picking a proxy far down', wsTop > 100 && wsAfter.top === wsTop && wsAfter.id === 'w55', [wsTop, wsAfter]);
+    await h.p.focus('#wsq'); await h.p.keyboard.type('bc'); await h.p.keyboard.press('ArrowLeft'); await h.p.keyboard.press('ArrowLeft'); await h.p.keyboard.type('ax');
+    ok('Webshare search keeps cursor position when editing mid-word', await h.p.inputValue('#wsq') === 'axbc', await h.p.inputValue('#wsq'));
+    await h.p.focus('[data-mode="other"]'); await h.p.click('[data-mode="other"]');
+    ok('Proxy tabs keep keyboard focus when switched', await h.p.evaluate(() => document.activeElement?.dataset?.mode === 'other'));
+  }),
   () => page('Settings plugin refresh and failed server reads', { recs: base() }, async (h) => {
     let plugs = [], down = false;
     await h.p.route(/\/api\/plugins/, (r) => {
