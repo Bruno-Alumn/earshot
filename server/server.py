@@ -6569,10 +6569,9 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                     ok = landed("merges")
                     if ok is True:
                         was = fz(norm(pending["merges"]))
-                    elif ok is False:
-                        was = fz(was)
                     else:
-                        was = (fz(was) if "merges" in served else set()) | sync.agreed_base(fz(was), fz(norm(then)), fz(theirs if their is None else norm(their)), fz(theirs))
+                        other = fz(norm(their)) if their is not None else fz(theirs)
+                        was = (fz(was) if "merges" in served else set()) | sync.agreed_base(fz(was), fz(norm(then)), other, other if ok is False else fz(theirs))
                     if "merges" in handed_out and "merges" in pending:
                         was = sync.agreed_base(was, fz(norm(handed_out["merges"])), fz(theirs), fz(theirs))
                     worked_out["merges"] = sorted(map(sorted, was))
@@ -6591,10 +6590,9 @@ def sync_import_parts(parts: dict, peer: str, mode: str) -> dict:
                     ok = landed("archive")
                     if ok is True:
                         was = norm_keys(pending["archive"])
-                    elif ok is False:
-                        pass
                     else:
-                        was = (was if "archive" in served else set()) | sync.agreed_base(was, norm_keys(then), theirs if their is None else norm_keys(their), theirs)
+                        other = norm_keys(their) if their is not None else theirs
+                        was = (was if "archive" in served else set()) | sync.agreed_base(was, norm_keys(then), other, other if ok is False else theirs)
                     if "archive" in handed_out and "archive" in pending:
                         was = sync.agreed_base(was, norm_keys(handed_out["archive"]), theirs, theirs)
                     worked_out["archive"] = sorted(was)
