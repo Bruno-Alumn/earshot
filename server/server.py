@@ -1484,13 +1484,12 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
         n_calls += len(targets); ids |= {c["id"] for c in targets}
         who = lost.setdefault(d, {})
         ranges = [(c["start"], c["end"], c["ch"]) for c in targets]
-        day_ranges = [[c["start"], c["end"], c["ch"]] for c in targets]
-        del_ranges.extend(day_ranges)
+        del_ranges.extend([c["start"], c["end"], c["ch"]] for c in targets)
         def hit(t, ch, slack=0):
             return any(s0 - slack <= t <= e0 + slack and (not ch or not cc or ch == cc) for s0, e0, cc in ranges)
         jl, md = TRANSCRIPTS / f"{d}.jsonl", TRANSCRIPTS / f"{d}.md"
         md_more, kept = [], set()
-        keep, gone, gone_ids, day_keys = [], [], [], []
+        keep, gone, gone_ids = [], [], []
         if jl.exists():
             stays = [r for r in _raw_day(d) if not hit(line_start(r), r.get("ch"))]
             kept_ids, kept = {r.get("id") for r in stays if not r.get("tomb")}, md_marks(stays)
@@ -1504,16 +1503,14 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
                 if hit(line_start(r), r.get("ch")) and not tomb_needed(r, kept_ids):
                     gone.append(line)
                     gone_ids.append(r.get("id"))
-                    rk = sync.rec_key(r)
-                    del_keys.append(rk)
-                    day_keys.append(rk)
+                    del_keys.append(sync.rec_key(r))
                     if not r.get("tomb"):
                         md_more.append((r["t"], r["t"], r.get("chName")))    # (where the .md has it, if its start was put right)
                     if r.get("user"):
                         who[r["user"]] = min(who.get(r["user"], r["t"]), r["t"])
                 else:
                     keep.append(line)
-        cuts.append((d, jl, md, keep, gone, gone_ids, [(c["start"], c["end"], md_names.get(c["id"])) for c in targets] + md_more, kept, day_ranges, day_keys))
+        cuts.append((d, jl, md, keep, gone, gone_ids, [(c["start"], c["end"], md_names.get(c["id"])) for c in targets] + md_more, kept))
     # The trash first: a disk that can't take it stops the delete before the other computer is told of it.
     # archived calls among them, by whatever id they were archived under
     dead = {k for k in archived if k.startswith("call:") and (call_of(k[5:]) or {}).get("id") in ids}
@@ -1527,7 +1524,7 @@ def _delete_group(kind: str, key: str, touched: dict) -> dict:
             for u, t in ((u, t) for who in lost.values() for u, t in who.items()):
                 total[u] = min(total.get(u, t), t)
             sync_log_deletion(kind, key, del_ranges, del_keys, total)
-        for d, jl, md, keep, gone, gone_ids, md_stretches, kept, _day_ranges, _day_keys in cuts:
+        for d, jl, md, keep, gone, gone_ids, md_stretches, kept in cuts:
             n_md = cut_day(d, jl, keep, gone, gone_ids, md_stretches, stamp, kept, copies.pop(d, None))
             n_lines += len(gone) if jl.exists() else n_md
             for u, t in lost[d].items():
@@ -1745,7 +1742,7 @@ def write_people_files(hub, uids) -> int:
             old = name if uid in twins else f"{name}-{uid[-4:]}"     # from before the name was shared, or while it was
             if uid in twins or old.lower() not in names:
                 (folder / f"{old}.md").unlink(missing_ok=True)
-            if uid not in twins:
+            if uid not in twins and f"{name}-{uid}".lower() not in names:
                 (folder / f"{name}-{uid}.md").unlink(missing_ok=True)
             for prev_u in p_rec.get("usernames") or []:
                 if prev_u and prev_u != un:
@@ -1962,6 +1959,8 @@ class Presence:
             if presence_ok(r):
                 disk[r["id"]] = r
         with self.lock:
+            if getattr(self, "_loaded", True):
+                return True
             for r in self.closed:
                 old = disk.get(r["id"])
                 if old is None or r["e"] >= old["e"]:
@@ -2144,6 +2143,7 @@ class Presence:
     def recompute(self, now_ms: int):
         """Seconds each pair spent in the same channel, and each person's total (your accounts left out of pairs).
         Runs in the background thread; requests only read the result."""
+        self._ensure_loaded()
         with self.lock:                          # plain tuples: stints can change (a resume) while this runs
             own = set(self.own_seen)
             both = sync.presence_union(self.closed, self._peer_stints()) if self.peers else self.closed

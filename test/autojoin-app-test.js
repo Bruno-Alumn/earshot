@@ -136,7 +136,7 @@ const site = http.createServer((req, res) => {
   else {
     const label = await dash.textContent('#p-auto-t').catch(() => null);
     console.log('AUTO PILL:', JSON.stringify(label));
-    if (label !== 'Auto · 1 stopped') fail('the Auto switch should say "Auto · 1 stopped"; got ' + label);
+    if (label !== 'Auto-join · 1 stopped') fail('the Auto switch should say "Auto-join · 1 stopped"; got ' + label);
     // Turning Auto off and on starts it there again.
     await dash.click('#p-auto'); await sleep(800);
     const off = await dash.getAttribute('#p-auto', 'aria-checked');

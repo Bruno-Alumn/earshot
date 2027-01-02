@@ -1152,7 +1152,7 @@ select, input[type=search], .pp-list input, .srow .keyin input, .srow.vocab text
   min-height: 30px; height: auto; padding: 5px 12px; font: inherit; font-size: 12.5px; line-height: 1.25; border-radius: 5px;
   border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); cursor: pointer; box-shadow: none; }
 :is(.btn, .pd-act button, .view .btns button:not(.linkbtn), .pd-read .btns button, .modal .btns button:not(.linkbtn), .srow button:not(.linkbtn), .pop .btns button, .merge-bar button):not(:disabled):hover, #layout-bar button:not(:disabled):not(.primary):hover { border-color: var(--text-muted); }
-:is(.btn, .pd-act button, .view .btns button, .pd-read .btns button, .modal .btns button, .srow button, .pop .btns button, #layout-bar button, .merge-bar button):disabled { opacity: .5; cursor: default; }
+:is(.btn, .pd-act button, .view .btns button, .pd-read .btns button, .modal .btns button, .srow button, .pop .btns button, #layout-bar button, .merge-bar button):is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 :is(.btn, .pd-act button, .view .btns button, .pd-read .btns button, .modal .btns button, .srow button, .pop .btns button, #layout-bar button, .merge-bar button).primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
 :is(.btn, .pd-act button, .view .btns button, .pd-read .btns button, .modal .btns button, .srow button, .pop .btns button, #layout-bar button, .merge-bar button).primary:not(:disabled):hover { background: color-mix(in srgb, var(--accent-fill) 86%, #000); border-color: color-mix(in srgb, var(--accent-fill) 86%, #000); }
 .btn.danger, .modal button.danger, .modal .btns button.danger { background: var(--bad-fill); border-color: var(--bad-fill); color: #fff; }
@@ -1826,8 +1826,8 @@ for (const svg of [$('#act'), $('#tl')]) {
   svg.addEventListener('mousemove', (e) => chartTip(svg, e.clientX, e.clientY, e.target));
   svg.addEventListener('mouseleave', hideTip);
 }
-addEventListener('keydown', (e) => { if (e.key === 'Escape') { hideTip(); studyTip().style.display = 'none'; } });
-document.addEventListener('scroll', () => { studyTip().style.display = 'none'; }, true);
+addEventListener('keydown', (e) => { if (e.key === 'Escape') { hideTip(); const t = document.querySelector('.stip'); if (t) t.style.display = 'none'; } });
+document.addEventListener('scroll', () => { const t = document.querySelector('.stip'); if (t) t.style.display = 'none'; }, true);
 function renderActivity(s) {
   const svg = $('#act'), lg = $('#act-legend'), grown = !!svg.closest('.card.grow');
   // a chart squeezed under 100px drops its legend for room; the legend's height is kept so it only
@@ -3416,7 +3416,7 @@ $('#calls').addEventListener('contextmenu', (e) => {
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); bs[(i - 1 + bs.length) % bs.length].focus(); }
     else if (ev.key === 'Home') { ev.preventDefault(); bs[0].focus(); }
     else if (ev.key === 'End') { ev.preventDefault(); bs.at(-1).focus(); }
-    else if (ev.key === 'Tab') { ev.preventDefault(); closeCtx(); }
+    else if (ev.key === 'Tab') { ev.preventDefault(); ev.stopPropagation(); closeCtx(); }
   };
   m.querySelectorAll('button').forEach((b) => b.onclick = async (ev) => {
     closeCtx();
@@ -3867,7 +3867,7 @@ async function renderSettingsPage(keepScroll, keyNote) {
   const app = `
       ${as ? `${tog('app:openAtLogin', 'Open at login', as.openAtLogin, 'Starts transcribing as soon as you sign in to your computer.')}
         ${tog('app:showCallWindowOnStart', 'Show the call window on start', as.showCallWindowOnStart, 'Off: it opens hidden and stays connected.')}
-        ${tog('app:autoJoin', 'Auto-join open channels', as.autoJoin, 'A free account joins a channel you flagged (the blue icon in Channels) while it has at least 2 people and is not full, and moves on after ' + Math.round((window.__autoIdle || 180) / 60) + ' min of silence, or after a minute with fewer than 2 people in any channel. If its page reloads or crashes it goes back; if it is kicked or disconnected it stops in that server until Auto is turned off and on. The Auto switch at the top turns this on and off too. Discord\'s terms forbid automating accounts, so use your own judgement. Off by default.')}` : ''}
+        ${tog('app:autoJoin', 'Auto-join open channels', as.autoJoin, 'A free account joins a channel you flagged (the blue icon in Channels) while it has at least 2 people and is not full, and moves on after ' + Math.round((window.__autoIdle || 180) / 60) + ' min of silence, or after a minute with fewer than 2 people in any channel. If its page reloads or crashes it goes back; if it is kicked or disconnected it stops in that server until Auto-join is turned off and on. The Auto-join switch at the top turns this on and off too. Discord\'s terms forbid automating accounts, so use your own judgement. Off by default.')}` : ''}
       ${inApp ? tog('ui:compact', 'Compact view', compact, 'Everything on one screen.') : ''}
       ${'voiceWatch' in ss ? sel('voiceWatch', 'Who is in voice', ss.voiceWatch || 'recorded', [['recorded', 'Servers I record'], ['all', 'All my servers'], ['off', 'Off']], 'Lists who is in each voice channel, under Calls and in People. It only reads what Discord already shows the main account.') : ''}
       ${sub('Updates')}
@@ -3934,11 +3934,13 @@ async function renderSettingsPage(keepScroll, keyNote) {
         prev = v; const pl = pluginList.find((x) => x.id === pid); if (pl) pl.enabled = !!v;
         say('Saved. Reload the dashboard (⌘R / Ctrl+R) to apply.'); return;
       }
-      if (k === 'vocabulary' && encodeURIComponent(v).length > 7000) { say('That list is too long to save. Remove some words and try again.'); return; }
+      if (k === 'vocabulary') {
+        if (encodeURIComponent(v).length > 7000) { say('That list is too long to save. Remove some words and try again.'); return; }
+        vocabDirty = false;
+      }
       const r = await fetch(`/api/settings?key=${encodeURIComponent(k)}&value=${encodeURIComponent(v === true ? '1' : v === false ? '0' : v)}`, { method: 'POST', headers: { 'X-CT': '1' } }).then((x) => x.json()).catch(() => ({ error: 'The server isn\'t running.' }));
-      if (r.error) { revert(); say(r.error); return; }
+      if (r.error) { revert(); if (k === 'vocabulary') vocabDirty = true; say(r.error); return; }
       prev = v;
-      if (k === 'vocabulary') vocabDirty = false;
       await loadServerSettings();
       try { localStorage.setItem('ct-settings-changed', String(Date.now())); } catch {}   // the shared view follows
       if (k === 'personality') { const hr = page.querySelector('[data-how-row]'); if (hr) hr.hidden = !v; }
@@ -5680,9 +5682,8 @@ document.addEventListener('click', (e) => {
   }
 });
 document.addEventListener('keydown', (e) => {
-  const sh = $('#shell'); if (!sh.classList.contains('side-open') || !sideFloats() || dialogOpen()) return;
-  if (e.key === 'Escape') { e.preventDefault(); sh.classList.remove('side-open'); syncSideLabel(); $('#toggle-side').focus({ preventScroll: true }); return; }
-  if (e.key !== 'Tab') return;
+  const sh = $('#shell');
+  if (e.key !== 'Tab' || !sh.classList.contains('side-open') || !sideFloats() || dialogOpen() || $('#pop').style.display === 'block' || $('#ctx').style.display === 'block') return;
   const fs = [...$('#side').querySelectorAll(POP_FOCUSABLE)].filter((el) => el.offsetParent !== null);
   if (!fs.length) return;
   const i = fs.indexOf(document.activeElement);

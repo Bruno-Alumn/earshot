@@ -1189,7 +1189,7 @@ const tests = [
     });
     ok('.call-row renders unnested sibling button.call and button.more with channel name label', rowDom.ok, rowDom);
 
-    // 2. Floating drawer opens as dialog, focuses #hq, traps Tab, closes on Escape and restores #toggle-side focus
+    // 2. Floating drawer opens as dialog, focuses #hq; Escape inside #ctx closes #ctx only and returns to .more; next Escape closes drawer and restores #toggle-side focus
     await h.p.click('#toggle-side');
     const drawerOpen = await h.p.evaluate(() => ({
       role: document.querySelector('#side').getAttribute('role'),
@@ -1198,6 +1198,15 @@ const tests = [
       active: document.activeElement?.id,
     }));
     ok('floating Calls drawer sets dialog/modal/expanded and focuses #hq', drawerOpen.role === 'dialog' && drawerOpen.modal === 'true' && drawerOpen.exp === 'true' && drawerOpen.active === 'hq', drawerOpen);
+    await h.p.click('#calls .call-row .more');
+    await h.until(() => document.querySelector('#ctx').style.display === 'block');
+    await h.p.keyboard.press('Escape');
+    const afterCtxEsc = await h.p.evaluate(() => ({
+      ctxOpen: document.querySelector('#ctx').style.display === 'block',
+      sideOpen: document.querySelector('#shell').classList.contains('side-open'),
+      onMore: document.activeElement?.classList?.contains('more'),
+    }));
+    ok('Escape while #ctx is open inside floating drawer closes only #ctx and keeps drawer open', !afterCtxEsc.ctxOpen && afterCtxEsc.sideOpen && afterCtxEsc.onMore, afterCtxEsc);
     await h.p.keyboard.press('Escape');
     const drawerClosed = await h.p.evaluate(() => ({
       open: document.querySelector('#shell').classList.contains('side-open'),
@@ -1239,8 +1248,10 @@ const tests = [
       rowTabs: [...document.querySelectorAll('#modal .wslist [data-wsid]')].map((x) => x.tabIndex),
     }));
     await h.p.focus('#modal .wslist [data-wsid]');
+    const wsBefore = await h.p.evaluate(() => document.activeElement?.dataset?.wsid);
     await h.p.keyboard.press('ArrowDown');
-    const wsMoved = await h.p.evaluate(() => document.activeElement?.dataset?.wsid === 'w1' || document.activeElement?.dataset?.wsid === 'w2');
+    const wsAfter = await h.p.evaluate(() => document.activeElement?.dataset?.wsid);
+    const wsMoved = !!wsBefore && !!wsAfter && wsAfter !== wsBefore;
     await h.p.click('#modal [data-ws="changekey"]');
     const keyFocused = await h.p.evaluate(() => document.activeElement?.id === 'wskey');
     await h.p.click('#modal [data-ws="cancelkey"]');
