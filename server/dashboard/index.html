@@ -1350,9 +1350,11 @@ const colorFor = (k) => {
 let peopleById = new Map(), nameOwner = new Map();      // nameOwner: a name -> the account it belongs to, when only one ever used it
 const chosenName = (k) => { const style = serverSettings?.nameStyle, p = peopleById.get(k); return (p && (style === 'username' ? p.username : style === 'display' ? p.display : '')) || ''; };
 const nameFor = (k) => chosenName(k) || latestName.get(k) || k;
+let peopleLoaded = false;
 async function loadPeople() {
-  const list = await fetch('/api/people').then((r) => r.json()).catch(() => null);
-  if (!Array.isArray(list)) return;
+  const list = await fetch('/api/people').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!Array.isArray(list)) return false;
+  peopleLoaded = true;
   const before = JSON.stringify([...peopleById.values()].map((p) => [p.id, p.username, p.display]));
   peopleById = new Map(list.map((p) => [p.id, p]));
   const had = JSON.stringify([...nameOwner]);
@@ -1360,6 +1362,7 @@ async function loadPeople() {
   for (const p of list) for (const n of new Set([p.name, ...(p.names || [])])) nameOwner.set(n, nameOwner.has(n) ? null : p.id);
   if (had !== JSON.stringify([...nameOwner]) && calls.length) renderCalls();      // (the list counts people by account)
   if (before !== JSON.stringify(list.map((p) => [p.id, p.username, p.display])) && (serverSettings?.nameStyle || 'nick') !== 'nick') renderAll();
+  return true;
 }
 setInterval(loadPeople, 60000);
 const dur = (r) => Math.max(0.3, (r.end - r.t) / 1000);
@@ -3009,8 +3012,13 @@ new ResizeObserver(() => { clearTimeout(peopleRT); peopleRT = setTimeout(() => {
 async function renderPeoplePage(focusId) {
   const host = $('#view-people');
   if (!host.firstChild) host.innerHTML = '<div class="page"><div class="pwait"><span class="s"></span>Loading people…</div></div>';
-  await loadPeople();
+  const ok = await loadPeople();
   if (curView !== 'people') return;
+  if (!ok && !peopleLoaded) {
+    host.innerHTML = '<div class="page"><div class="page-h"><h1>People</h1></div><div class="empty-box">Couldn\'t reach the server.<br><button id="ppl-retry" style="margin-top:10px">Try again</button></div></div>';
+    host.querySelector('#ppl-retry').onclick = () => renderPeoplePage(focusId);
+    return;
+  }
   if (focusId) peopleSel = focusId;
   const list = [...peopleById.values()].sort((a, b) => b.last - a.last);
   if (!peopleSel || (!peopleById.has(peopleSel) && !/^\d{15,22}$/.test(peopleSel))) peopleSel = list[0]?.id || null;
@@ -3740,8 +3748,18 @@ const earshot = window.earshot = Object.freeze({
   escape: esc,
 });
 let pluginList = [];
+async function refreshPluginList() {
+  const fresh = await fetch('/api/plugins').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!Array.isArray(fresh)) return null;
+  const prev = new Map(pluginList.map((p) => [p.id, p]));
+  pluginList = fresh.map((p) => {
+    const old = prev.get(p.id);
+    return old ? { ...p, ...(old.loaded ? { loaded: true } : {}), ...(old.error ? { error: old.error } : {}) } : p;
+  });
+  return pluginList;
+}
 async function loadPlugins() {
-  pluginList = await fetch('/api/plugins').then((r) => r.json()).catch(() => []);
+  await refreshPluginList();
   for (const pl of pluginList.filter((x) => x.enabled)) {
     const start = async () => {
       if (pl.style) { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = `/plugins/${pl.id}/${pl.style}`; document.head.appendChild(l); }
@@ -3757,7 +3775,7 @@ async function loadPlugins() {
 
 // ------------------------------------------------------------ settings
 let serverSettings = null;
-const loadServerSettings = () => fetch('/api/settings').then((r) => r.json()).then((s) => { serverSettings = s; applySettings(); return s; }).catch(() => null);
+const loadServerSettings = () => fetch('/api/settings').then((r) => (r.ok ? r.json() : null)).then((s) => { if (!s) return null; serverSettings = s; applySettings(); return s; }).catch(() => null);
 function applySettings() {
   document.documentElement.classList.toggle('no-persona', serverSettings && serverSettings.personality === false);
   if (curView === 'study') renderStudyPage();   // the read tabs come and go with the setting
@@ -3771,7 +3789,14 @@ async function renderSettingsPage(keepScroll, keyNote) {
   const box = $('#view-settings');
   if (!keepScroll) { syncMsg = ''; syncMsgMark = 0; }
   if (!box.firstElementChild) box.innerHTML = '<div class="pwait" style="padding: 26px 28px"><span class="s"></span>Loading settings…</div>';
-  const [got, as] = await Promise.all([loadServerSettings(), desk?.appSettings?.().catch(() => null), loadPersonaInfo(), modelsInfo || loadModels()]), ss = got || {};
+  const [got, as] = await Promise.all([loadServerSettings(), desk?.appSettings?.().catch(() => null), loadPersonaInfo(), modelsInfo || loadModels(), refreshPluginList()]);
+  if (curView !== 'settings') return;
+  if (!got) {
+    box.innerHTML = '<div class="page"><div class="page-h"><h1>Settings</h1></div><div class="empty-box">Couldn\'t read the settings. Check that Earshot\'s server is running.<br><button id="set-retry" style="margin-top:10px">Try again</button></div></div>';
+    box.querySelector('#set-retry').onclick = () => renderSettingsPage();
+    return;
+  }
+  const ss = got;
   const y = keepScroll ? [box.scrollTop, document.body.scrollTop] : null;   // the key save redraws the page: stay where you were
   const tog = (id, label, on, note = '') => `<label class="srow"><span><b>${label}</b>${note ? `<small>${note}</small>` : ''}</span><input type="checkbox" data-set="${id}" ${on ? 'checked' : ''}></label>`;
   const sel = (id, label, cur, opts, note = '') => `<label class="srow"><span><b>${label}</b>${note ? `<small>${note}</small>` : ''}</span><select data-set="${id}">${opts.map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
@@ -3831,7 +3856,9 @@ async function renderSettingsPage(keepScroll, keyNote) {
     if (k.startsWith('app:')) { await desk.setAppSetting(k.slice(4), v); say('Saved.'); return; }
     if (k === 'ui:compact') { setCompact(v); say('Saved.'); return; }
     if (k.startsWith('plugin:')) {
-      const r = await fetch(`/api/plugins/enable?id=${encodeURIComponent(k.slice(7))}&on=${v ? 1 : 0}`, { method: 'POST', headers: { 'X-CT': '1' } }).then((x) => x.json()).catch(() => ({ error: 'The server isn\'t running.' }));
+      const pid = k.slice(7);
+      const r = await fetch(`/api/plugins/enable?id=${encodeURIComponent(pid)}&on=${v ? 1 : 0}`, { method: 'POST', headers: { 'X-CT': '1' } }).then((x) => x.json()).catch(() => ({ error: 'The server isn\'t running.' }));
+      if (!r.error) { const pl = pluginList.find((x) => x.id === pid); if (pl) pl.enabled = !!v; }
       say(r.error || 'Saved. Reload the dashboard (⌘R / Ctrl+R) to apply.'); return;
     }
     if (k === 'vocabulary' && encodeURIComponent(v).length > 7000) { say('That list is too long to save. Remove some words and try again.'); return; }
@@ -4491,7 +4518,7 @@ let insOpts = { srv: '', period: 'all' }, insCache = null, insSort = { k: 'share
 async function getInsights() {
   const key = insOpts.srv + '|' + insOpts.period;
   if (insCache && insCache.key === key && Date.now() - insCache.at < 60000) return insCache.I;
-  const I = await fetch(`/api/insights?srv=${encodeURIComponent(insOpts.srv)}&period=${insOpts.period}`).then((r) => r.json()).catch(() => null);
+  const I = await fetch(`/api/insights?srv=${encodeURIComponent(insOpts.srv)}&period=${insOpts.period}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (I && I.totals) insCache = { key, at: Date.now(), I };
   return I && I.totals ? I : null;
 }
@@ -5489,7 +5516,15 @@ document.addEventListener('visibilitychange', () => {
 function connect() {
   ws = new WebSocket(`ws://${location.host}/live`);
   // (lines may have been missed while it was closed: days that aren't on screen are read again when they're opened)
-  ws.onopen = async () => { backoff = 500; await loadCalls(); { const open = new Set(currentCall() ? daysOf(currentCall()) : []); for (const d of [...dayCache.keys()]) if (!open.has(d)) dayCache.delete(d); } showCall(true); loadUpdate(); loadModels(); };
+  ws.onopen = async () => {
+    backoff = 500;
+    await loadCalls();
+    { const open = new Set(currentCall() ? daysOf(currentCall()) : []); for (const d of [...dayCache.keys()]) if (!open.has(d)) dayCache.delete(d); }
+    showCall(true); loadUpdate(); loadModels();
+    if (curView === 'settings' && document.querySelector('#set-retry')) renderSettingsPage();
+    if (curView === 'people' && document.querySelector('#ppl-retry')) renderPeoplePage();
+    if (curView === 'study' && /server isn't running/i.test(document.querySelector('#view-study')?.textContent || '')) { insCache = null; renderStudyPage(); }
+  };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === 'state' && document.hidden) { liveState = m; shareFollow(m); moveOn(); sampleRes(m); stateDirty = true; emit('state', m); }   // hidden: catch up when shown

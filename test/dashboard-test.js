@@ -800,6 +800,47 @@ const tests = [
     h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
     ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
   }),
+  () => page('Settings plugin refresh and failed server reads', { recs: base() }, async (h) => {
+    let plugs = [], down = false;
+    await h.p.route(/\/api\/plugins/, (r) => {
+      const u = new URL(r.request().url());
+      if (u.pathname === '/api/plugins/enable') {
+        const p = plugs.find((x) => x.id === u.searchParams.get('id'));
+        if (p) p.enabled = u.searchParams.get('on') === '1';
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      }
+      return r.fulfill({ contentType: 'application/json', body: JSON.stringify(plugs) });
+    });
+    await h.p.route(/\/api\/settings/, (r) => down ? r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'down' }) }) : r.fulfill({ contentType: 'application/json', body: JSON.stringify({ personality: false, qaLinks: false, vocabulary: 'hotzone\nCWIS' }) }));
+    await h.p.route(/\/api\/people/, (r) => down ? r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'down' }) }) : r.fulfill({ contentType: 'application/json', body: JSON.stringify([{ id: ALICE, name: 'Alice', names: ['Alice'], lines: 2, words: 5, last: noon }]) }));
+    await h.p.evaluate(() => showView('settings'));
+    await h.until(() => /No plugins installed/.test(document.querySelector('#view-settings').innerText));
+    plugs = [{ id: 'demo', name: 'Demo plugin', description: 'Test', enabled: false, main: 'main.js' }];
+    await h.p.evaluate(() => { showView('calls'); showView('settings'); });
+    await h.until(() => document.querySelector('#view-settings [data-set="plugin:demo"]'));
+    ok('reopening Settings picks up newly added plugins', !await h.p.isChecked('[data-set="plugin:demo"]'));
+    await h.p.click('[data-set="plugin:demo"]');
+    await h.w(150);
+    await h.p.evaluate(() => { showView('calls'); showView('settings'); });
+    await h.until(() => document.querySelector('#view-settings [data-set="plugin:demo"]'));
+    ok('a toggled plugin stays checked after reopening Settings', await h.p.isChecked('[data-set="plugin:demo"]'));
+    down = true;
+    await h.p.evaluate(() => { showView('calls'); showView('settings'); });
+    await h.until(() => document.querySelector('#set-retry'));
+    ok('failed /api/settings shows retry instead of an empty word list', !await h.p.evaluate(() => !!document.querySelector('[data-set="vocabulary"]')));
+    down = false;
+    await h.p.evaluate(() => window.__ws.onopen());
+    await h.until(() => document.querySelector('[data-set="vocabulary"]'));
+    ok('reconnecting redraws Settings with the saved word list', await h.p.inputValue('[data-set="vocabulary"]') === 'hotzone\nCWIS');
+    down = true;
+    await h.p.evaluate(() => { peopleLoaded = false; peopleById = new Map(); showView('people'); });
+    await h.until(() => document.querySelector('#ppl-retry'));
+    ok('failed /api/people does not say Nobody has spoken yet', !/Nobody has spoken yet/.test(await h.p.textContent('#view-people')));
+    down = false;
+    await h.p.evaluate(() => window.__ws.onopen());
+    await h.until(() => document.querySelector('#view-people .prow'));
+    ok('reconnecting redraws People', await h.p.locator('#view-people .prow').count() === 1);
+  }),
   () => page('Study focus, table scroll, chart labels and 24-hour clock', { recs: base(), size: { width: 760, height: 700 } }, async (h) => {
     const hrs = Array(24).fill(1); hrs[23] = 50;
     const mk = (id, name, share) => ({ id, name, lines: 50, share, wpl: 5, wordsPerTurn: 10, qRate: 2, asked: 0, askedAnswered: 0, answered: 0, overRate: 1, swearRate: 0, selfShare: 50, variety: 40, peakHour: 23, topReply: { id: BOB, name: 'Bob', n: 5 }, signature: [], phrases: [] });
