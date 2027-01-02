@@ -1670,7 +1670,8 @@ async function finishUpdate() {
 }
 // Windows: the new Electron is downloaded next to the old one and takes its place only once it is complete
 // (without internet, the old one still opens). A folder in use can't be renamed: it waits up to 30 s for that.
-const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${String(dir).replace(/%/g, '%%')}"`,
+// The folders come as environment variables: cmd reads a script in the computer's old code page, where a name with an accent isn't found.
+const WIN_UPDATE = ['@echo off', 'ping -n 3 127.0.0.1 >nul', 'cd /d "%EARSHOT_DESKTOP%" || goto open',
   'if exist .update rmdir /s /q .update', 'mkdir .update', 'copy /y package.json .update >nul', 'copy /y package-lock.json .update >nul',
   'cd .update', 'call npm ci --no-audit --no-fund', 'node node_modules\\electron\\install.js', 'cd ..',
   'if not exist .update\\node_modules\\electron\\dist\\electron.exe goto done',
@@ -1681,7 +1682,7 @@ const WIN_UPDATE = (dir) => ['@echo off', 'ping -n 3 127.0.0.1 >nul', `cd /d "${
   'move .update\\node_modules node_modules >nul',
   'if not exist node_modules ren node_modules.old node_modules',
   'if exist node_modules.old rmdir /s /q node_modules.old',
-  ':done', 'if exist .update rmdir /s /q .update', ''].join('\r\n');
+  ':done', 'if exist .update rmdir /s /q .update', ':open', ''].join('\r\n');
 // What the Mac build itself said went wrong (what its tools say is only in the log).
 function buildSaid(file) {
   try {
@@ -1739,13 +1740,12 @@ async function installUpdate(todo) {
     catch (e) { if (paused) keepPause(false); throw e; }
   } else if (IS_WIN && todo.app) {
     // electron.exe can't be replaced while it runs: refresh it after we exit, then start again.
-    const escBat = (s) => String(s).replace(/%/g, '%%');
     const exe = path.join(desktopDir, 'node_modules', 'electron', 'dist', 'electron.exe');
     const script = path.join(app.getPath('userData'), `ct-update-${Date.now().toString(36)}.cmd`);
     flushBeforeRestart();
     try {
-      fs.writeFileSync(script, `${WIN_UPDATE(desktopDir)}start "" /D "${escBat(ROOT)}" "${escBat(exe)}" "${escBat(desktopDir)}"\r\ndel /f /q "%~f0"\r\n`);
-      spawn('cmd.exe', ['/d', '/c', 'call', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      fs.writeFileSync(script, `${WIN_UPDATE}start "" /D "%EARSHOT_ROOT%" "%EARSHOT_EXE%" "%EARSHOT_DESKTOP%"\r\ndel /f /q "%~f0"\r\n`);
+      spawn('cmd.exe', ['/d', '/c', 'call', script], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, EARSHOT_DESKTOP: desktopDir, EARSHOT_ROOT: ROOT, EARSHOT_EXE: exe } }).unref();
     } catch (e) { if (paused) keepPause(false); throw e; }
   } else {
     noteUpdate({});

@@ -143,15 +143,15 @@ async function kickedWhileMoving() {
 // The script that puts a new Electron in place on Windows, run with a pretend npm (Windows only).
 function windowsUpdate() {
   const c = {}; vm.createContext(c); vm.runInContext(cut('const WIN_UPDATE', 'async function installUpdate') + '\nthis.make = WIN_UPDATE;', c);
-  if (process.platform !== 'win32') { ok('Windows: the old Electron stays until the new one is there, and % is escaped', c.make('C:\\x').indexOf('electron.exe goto done') < c.make('C:\\x').indexOf('ren node_modules node_modules.old') && c.make('C:\\100%dir').includes('cd /d "C:\\100%%dir"')); return; }
-  const { spawnSync } = require('child_process'), root = fs.mkdtempSync(path.join(os.tmpdir(), 'ear shot ')), bin = path.join(root, 'bin'), dir = path.join(root, 'desk top');
+  if (process.platform !== 'win32') { ok('Windows: the old Electron stays until the new one is there, and the folder comes from outside the script', c.make.indexOf('electron.exe goto done') < c.make.indexOf('ren node_modules node_modules.old') && c.make.includes('cd /d "%EARSHOT_DESKTOP%"')); return; }
+  const { spawnSync } = require('child_process'), root = fs.mkdtempSync(path.join(os.tmpdir(), 'José 100%OS% ear shot ')), bin = path.join(root, 'bin'), dir = path.join(root, 'desk top');
   const exe = path.join(dir, 'node_modules', 'electron', 'dist', 'electron.exe');
   const run = (npm) => {
     fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(exe, 'old'); fs.writeFileSync(path.join(dir, 'package.json'), '{}'); fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}');
-    fs.writeFileSync(path.join(bin, 'npm.cmd'), npm); fs.writeFileSync(path.join(root, 'u.cmd'), c.make(dir));
-    const env = { ...process.env }; for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') { env[k] = bin + ';' + env[k]; }
-    spawnSync('cmd.exe', ['/c', path.join(root, 'u.cmd')], { env, timeout: 90000 });
+    fs.writeFileSync(path.join(bin, 'npm.cmd'), npm); fs.writeFileSync(path.join(root, 'u.cmd'), c.make);
+    const env = { ...process.env, EARSHOT_DESKTOP: dir }; for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') { env[k] = bin + ';' + env[k]; }
+    spawnSync('cmd.exe', ['/d', '/c', 'u.cmd'], { cwd: root, env, timeout: 90000 });
     return [fs.existsSync(exe) && fs.readFileSync(exe, 'utf8').trim(), fs.readdirSync(dir).sort().join()];
   };
   const stay = 'node_modules,package-lock.json,package.json';
@@ -168,6 +168,11 @@ async function updating() {
   await c.go({}); ok('an update saves a kick from while the server was down, before the app goes', did.indexOf('kicks') > did.indexOf('stop') && did.indexOf('kicks') < did.indexOf('relaunch') && did.indexOf('relaunch') < did.indexOf('exit'), did);
   const going = did.join(); c.updating = c.quitting = false; c.paused = true; did.length = 0; await c.go({}); c.paused = false;
   ok('transcribing is paused: that is noted before it restarts', !/paused/.test(going) && /paused true,saved,relaunch,exit$/.test(did.join()), [going, did]);
+  // Windows, a new Electron: folders with an accent or a % reach the script whole, whatever code page cmd reads it in
+  { const was = { ...c }; let file = null, env = null; Object.assign(c, { updating: false, quitting: false, IS_WIN: true, TEST: false, ROOT: 'C:\\José 100%OS%', __dirname: 'C:\\José 100%OS%\\app\\desktop', process: { env: { PATH: 'p' } }, fs: { ...c.fs, writeFileSync: (_f, t) => { file = t; } }, spawn: (_c, _a, o) => { env = o.env; return { unref() {} }; } });
+    did.length = 0; await c.go({ app: true }); const ends = did.join();
+    for (const k of ['IS_WIN', 'TEST', 'ROOT', '__dirname', 'process', 'fs', 'spawn']) { if (k in was) c[k] = was[k]; else delete c[k]; } c.left = null;
+    ok('Windows: the update script is plain ASCII and gets its folders as they are', /^[\x00-\x7f]+$/.test(file || '') && file.includes('start "" /D "%EARSHOT_ROOT%" "%EARSHOT_EXE%" "%EARSHOT_DESKTOP%"') && env?.EARSHOT_ROOT === 'C:\\José 100%OS%' && env.EARSHOT_DESKTOP.startsWith(env.EARSHOT_ROOT) && /electron\.exe$/.test(env.EARSHOT_EXE) && env.PATH === 'p' && /exit$/.test(ends), [file, env, ends]); }
   // no internet: the server's new parts can't be downloaded
   c.updating = c.quitting = false; did.length = 0; c.run = async () => 1; await c.go({ deps: true });
   ok('parts that can\'t be downloaded: it says so and doesn\'t restart', !did.includes('relaunch') && !did.includes('exit') && /internet/.test(c.said?.[0]) && c.said[1].offerStart && c.left?.deps, [did, c.said, c.left]);

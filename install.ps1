@@ -46,8 +46,10 @@ $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($smi) {
     $ErrorActionPreference = 'Continue'
     # Pick the PyTorch CUDA build the driver supports (CUDA 12.8 needs driver >= 570).
-    $driver = (& nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1)
+    # (all of it is read first: stopping at the first line can end the tool early, with an exit code that isn't 0)
+    $drivers = @(& nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>$null)
     $smiRc = $LASTEXITCODE
+    $driver = $drivers | Select-Object -First 1
     $major = 0
     if ($smiRc -eq 0 -and $driver -match '^(\d+)') { $major = [int]$Matches[1] }
     if ($major -gt 0) {
