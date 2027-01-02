@@ -1783,9 +1783,28 @@ function renderBars(s) {
 function setFilter(k) { filter = filter === k ? null : k; feedFollow = true; renderAll(); }
 
 // ------------------------------------------------------------ activity (stacked bars)
+// The box that says what is under the pointer in a chart. A chart is drawn again while the pointer rests on it (every
+// few seconds in a call), and the bar that was there is gone then: so the chart itself listens, and looks again each time.
 const tip = $('#tip');
-function showTip(e, html) { tip.innerHTML = html; tip.style.display = 'block'; const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8); tip.style.left = x + 'px'; tip.style.top = (e.clientY + 14) + 'px'; }
-function hideTip() { tip.style.display = 'none'; }
+let tipAt = null;          // while the box shows: its chart, and where the pointer is
+function chartTip(svg, x, y, el) {
+  const html = el && svg.contains(el) && svg.__tip?.(el);
+  if (!html) return hideTip();
+  tipAt = { svg, x, y };
+  tip.innerHTML = html; tip.style.display = 'block';
+  tip.style.left = Math.min(x + 14, innerWidth - tip.offsetWidth - 8) + 'px'; tip.style.top = (y + 14) + 'px';
+}
+function hideTip() { tipAt = null; tip.style.display = 'none'; }
+// what a chart shows now, and what its box says about a bar
+function drawChart(svg, html, tipOf = null) {
+  svg.innerHTML = html; svg.__tip = tipOf;
+  if (tipAt?.svg === svg) chartTip(svg, tipAt.x, tipAt.y, document.elementFromPoint(tipAt.x, tipAt.y));
+}
+for (const svg of [$('#act'), $('#tl')]) {
+  svg.addEventListener('mousemove', (e) => chartTip(svg, e.clientX, e.clientY, e.target));
+  svg.addEventListener('mouseleave', hideTip);
+}
+addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(); });
 function renderActivity(s) {
   const svg = $('#act'), lg = $('#act-legend'), grown = !!svg.closest('.card.grow');
   // a chart squeezed under 100px drops its legend for room; the legend's height is kept so it only
@@ -1793,22 +1812,30 @@ function renderActivity(s) {
   if (grown && lg.style.display !== 'none' && svg.clientHeight && svg.clientHeight < 100) { lg.__h = lg.offsetHeight; lg.style.display = 'none'; }
   else if (lg.style.display === 'none' && (!grown || svg.clientHeight - (lg.__h || 0) >= 100)) lg.style.display = '';
   const W = svg.clientWidth || 400, H = grown && svg.clientHeight > 40 ? svg.clientHeight : 150, padL = 50, padB = 20, padT = 6;
-  if (!lines.length) { svg.innerHTML = ''; setHTML(lg, ''); $('#act-meta').textContent = ''; return; }
+  if (!lines.length) { drawChart(svg, ''); setHTML(lg, ''); $('#act-meta').textContent = ''; return; }
   const liveEnd = isToday() ? Math.max(Date.now(), lines[lines.length - 1].end) : lines[lines.length - 1].end;
   const v = chartView.act;          // set by dragging, scrolling or zooming the chart
   const endT = v ? v.b : liveEnd;
   const startT = v ? v.a : range && liveEnd - lines[0].t > range * 60000 ? liveEnd - range * 60000 : lines[0].t;   // short calls: whole call
   const spanMin = (endT - startT) / 60000;
-  const bucketMin = spanMin <= 6 ? 0.25 : spanMin <= 15 ? 0.5 : spanMin <= 35 ? 1 : spanMin <= 75 ? 2 : spanMin <= 240 ? 5 : 15;
-  const bms = bucketMin * 60000;
-  $('#act-meta').textContent = 'talk per ' + (bucketMin < 1 ? bucketMin * 60 + 's' : bucketMin + ' min');
-  const b0 = Math.floor(startT / bms) * bms, nb = Math.max(1, Math.ceil((endT - b0) / bms));
+  const bucketMin = spanMin <= 6 ? 0.25 : spanMin <= 15 ? 0.5 : spanMin <= 35 ? 1 : spanMin <= 75 ? 2 : spanMin <= 240 ? 5
+    : [15, 60, 180, 360, 1440, 10080].find((m) => spanMin <= m * 100) || 43200;      // (a log of many days in wider steps: never more bars than there is room for)
+  const bms = bucketMin * 60000, days = endT - startT > MANY_HOURS;
+  $('#act-meta').textContent = 'talk per ' + ({ 60: 'hour', 180: '3 hours', 360: '6 hours', 1440: 'day', 10080: 'week', 43200: '30 days' }[bucketMin] || (bucketMin < 1 ? bucketMin * 60 + 's' : bucketMin + ' min'));
+  // where each step begins and the last one ends: from an hour up by the clock on the wall and the calendar, so a day's bar is that day
+  const edges = [], d0 = new Date(startT), h = bucketMin / 60, h0 = h < 24 ? Math.floor(d0.getHours() / h) * h : 0;
+  for (let i = 0; edges.length < 2 || edges.at(-1) < endT; i++) {
+    const t = h < 1 ? Math.floor(startT / bms) * bms + i * bms : new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), h0 + i * h).getTime();
+    if (!(t <= edges.at(-1))) edges.push(t);           // (an hour that is skipped when the clocks go forward)
+  }
+  const b0 = edges[0], nb = edges.length - 1;
   const keys = s.per.map((p) => p.k).sort((a, b) => colorIndex.get(a) - colorIndex.get(b));   // everyone, in colour order (stable while live)
   const buckets = Array.from({ length: nb }, () => new Map());
-  for (const r of lines) {
-    if (r.end < b0 || !own(r)) continue;
-    const i = Math.floor((r.t - b0) / bms); if (i < 0 || i >= nb) continue;
-    const k = keyOf.get(r);
+  let at = 0;
+  for (const r of lines) {                             // (in time order)
+    if (r.t < b0 || r.t >= edges[nb] || !own(r)) continue;
+    while (r.t >= edges[at + 1]) at++;
+    const i = at, k = keyOf.get(r);
     if (filter && k !== filter) continue;
     buckets[i].set(k, (buckets[i].get(k) || 0) + dur(r));
   }
@@ -1834,17 +1861,22 @@ function renderActivity(s) {
     });
     out += `<rect class="hit" data-i="${i}" x="${padL + i * bw}" y="${padT}" width="${bw}" height="${H - padT - padB}" fill="transparent"/>`;
   });
-  const ticks = Math.max(2, Math.min(6, nb, Math.floor((W - padL) / 70)));   // ~70px per time label: never overlap
-  for (let t = 0; t < ticks; t++) { const i = Math.round(t * (nb - 1) / Math.max(1, ticks - 1)); const anchor = t === 0 ? 'start' : t === ticks - 1 ? 'end' : 'middle'; const xx = anchor === 'start' ? padL + i * bw : anchor === 'end' ? padL + (i + 1) * bw : padL + i * bw + bw / 2; out += `<text x="${xx}" y="${H - 5}" text-anchor="${anchor}">${fmtTimeShort(b0 + i * bms, bms < 60000 ? 0 : endT - startT)}</text>`; }
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = out;
-  svg.__geo = { padL, W, a: b0, b: b0 + nb * bms, right: W };
-  zoomLabel('act');
-  svg.querySelectorAll('.hit').forEach((el) => {
-    el.onmousemove = (e) => { const i = +el.dataset.i, b = buckets[i]; const rows = keys.filter((k) => b.get(k)).sort((a, c) => b.get(c) - b.get(a)).map((k) => `<div><span class="swatch" style="background:${colorFor(k)}"></span> ${esc(nameFor(k))}: ${fmtDur(b.get(k))}</div>`).join('');
-      const ft = (t) => fmtTimeShort(t, bms < 60000 ? 0 : 1e9);
-      showTip(e, `<div class="t">${ft(b0 + i * bms)} to ${ft(b0 + (i + 1) * bms)}</div>${rows || '<div>Quiet</div>'}`); };
-    el.onmouseleave = hideTip;
+  const ticks = days ? 0 : Math.max(2, Math.min(6, nb, Math.floor((W - padL) / 70)));   // ~70px per time label: never overlap
+  if (days) {                                          // the dates, where each begins (a day's own bar: under it)
+    const { ticks: ts, w } = timeTicks(b0, edges[nb], W - padL), xx = (t) => padL + (W - padL) * (t - b0) / (edges[nb] - b0) + (h < 24 ? 0 : bw / 2);
+    for (const { t, text } of ts) if (xx(t) - w / 2 > padL - 8 && xx(t) + w / 2 < W) out += `<text x="${xx(t)}" y="${H - 5}" text-anchor="middle">${esc(text)}</text>`;
+  }
+  for (let t = 0; t < ticks; t++) { const i = Math.round(t * (nb - 1) / Math.max(1, ticks - 1)); const anchor = t === 0 ? 'start' : t === ticks - 1 ? 'end' : 'middle'; const xx = anchor === 'start' ? padL + i * bw : anchor === 'end' ? padL + (i + 1) * bw : padL + i * bw + bw / 2; out += `<text x="${xx}" y="${H - 5}" text-anchor="${anchor}">${fmtTimeShort(edges[i], bms < 60000 ? 0 : endT - startT)}</text>`; }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  drawChart(svg, out, (el) => {
+    const i = +el.dataset.i, b = buckets[i]; if (!b) return '';
+    const rows = keys.filter((k) => b.get(k)).sort((a, c) => b.get(c) - b.get(a)).map((k) => `<div><span class="swatch" style="background:${colorFor(k)}"></span> ${esc(nameFor(k))}: ${fmtDur(b.get(k))}</div>`).join('');
+    const a = edges[i], b2 = edges[i + 1], ft = (t) => fmtTimeShort(t, bms < 60000 ? 0 : 36e5);
+    const when = h > 24 ? `${fmtDay(a)} to ${fmtDay(b2 - 1)}` : h === 24 ? esc(dayLabel(dayOf(a))) : `${days ? fmtDay(a) + ', ' : ''}${ft(a)} to ${ft(b2)}`;
+    return `<div class="t">${when}</div>${rows || '<div>Quiet</div>'}`;
   });
+  svg.__geo = { padL, W, a: b0, b: edges[nb], right: W };
+  zoomLabel('act');
   if (setHTML($('#act-legend'), keys
     .map((k) => `<span data-k="${esc(k)}" data-fk="${esc(k)}" role="button" tabindex="0" aria-pressed="${filter === k}" aria-label="Show only ${esc(nameFor(k))}" class="${filter && filter !== k ? 'dim' : ''}"><span class="swatch" style="background:${colorFor(k)}"></span>${esc(nameFor(k))}</span>`).join('')))
   document.querySelectorAll('#act-legend span[data-k]').forEach((el) => { el.onclick = () => setFilter(el.dataset.k); });
@@ -1856,7 +1888,8 @@ document.querySelectorAll('#act-range button').forEach((b) => b.onclick = () => 
 // or down to zoom around the pointer, drag across a stretch of time to zoom into
 // it. Double-click (or "Reset") goes back to following the call live.
 const chartView = { act: null, tl: null };
-function fmtTimeShort(t, span) { return new Date(t).toLocaleTimeString([], span < 5 * 60000 ? { hour: 'numeric', minute: '2-digit', second: '2-digit' } : { hour: 'numeric', minute: '2-digit' }); }
+const MANY_HOURS = 20 * 36e5;            // from here on a clock time alone doesn't say which day it was
+function fmtTimeShort(t, span) { return (span > MANY_HOURS ? fmtDay(t) + ', ' : '') + new Date(t).toLocaleTimeString([], span < 5 * 60000 ? { hour: 'numeric', minute: '2-digit', second: '2-digit' } : { hour: 'numeric', minute: '2-digit' }); }
 // What each chart shows when not zoomed, and how far you can zoom out: the whole
 // call, or the default view if that is wider (a short call in the 10-minute Timeline).
 // Timeline length in minutes (0 = the whole call), remembered per browser
@@ -1952,11 +1985,37 @@ function attachZoom(key) {
 
 // ------------------------------------------------------------ timeline (swimlanes)
 const rangeName = (m) => !m ? 'the whole log' : m < 60 ? `the last ${m} minutes` : 'the last hour';
-function tickStep(span, width, labelW) {   // a round step whose labels never touch
-  for (const st of [5e3, 1e4, 15e3, 3e4, 6e4, 12e4, 3e5, 6e5, 9e5, 18e5, 36e5, 72e5]) if (width * st / span >= labelW + 14) return st;
-  return 144e5;
-}
 const clockLabel = (t, secs) => new Date(t).toLocaleTimeString([], secs ? { hour: 'numeric', minute: '2-digit', second: '2-digit' } : { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
+// Where the time labels go between a and b, and how wide they are: at round times, so that they never touch. In steps of
+// an hour or more midnight carries the date; a longer log gets days, then months. Those are counted by the calendar,
+// because the day the clocks change has 23 or 25 hours.
+function timeTicks(a, b, width) {
+  const ticks = [], fits = (ms, w) => width * ms / (b - a) >= w + 14;
+  const add = (t, text) => { if (t >= a && t <= b && t !== ticks.at(-1)?.t) ticks.push({ t, text }); };
+  for (const st of [5e3, 1e4, 15e3, 3e4, 6e4, 12e4, 3e5, 6e5, 9e5, 18e5]) {
+    const secs = st < 6e4, w = secs ? 52 : 36;          // (labels with seconds are wider)
+    if (!fits(st, w)) continue;
+    for (let t = Math.ceil(a / st) * st; t <= b; t += st) add(t, clockLabel(t, secs));
+    return { ticks, w };
+  }
+  const d = new Date(a), on = (days, hours = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, hours);
+  const day = (x) => x.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const hour = (x) => { const s = x.toLocaleTimeString([], { hour: 'numeric' }); return b - a > 12 * 36e5 && /\D/.test(s) ? s : clockLabel(x); };      // ("9 PM"; 24-hour clocks: "21:00")
+  for (const h of [1, 2, 4, 6, 12]) if (fits(h * 36e5, 42)) {
+    for (let i = 0; on(0, i * h) <= b; i++) { const x = on(0, i * h); add(+x, i * h % 24 ? hour(x) : day(x)); }
+    return { ticks, w: 42 };
+  }
+  for (const n of [1, 2, 4, 7, 14]) if (fits(n * 864e5, 42)) {
+    // (the same days whatever the left edge is, so the labels don't jump as the log moves on)
+    for (let i = 0; on(i) <= b; i++) { const x = on(i); if (Math.round(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) / 864e5) % n === 0) add(+x, day(x)); }
+    return { ticks, w: 42 };
+  }
+  const n = [1, 2, 3, 6, 12, 24, 60].find((m) => fits(m * 28 * 864e5, 56)) || 120;
+  for (let m = Math.ceil((d.getFullYear() * 12 + d.getMonth()) / n) * n; ; m += n) {
+    const x = new Date(Math.floor(m / 12), m % 12, 1); if (!(x <= b)) return { ticks, w: 56 };
+    add(+x, x.toLocaleDateString([], { month: 'short', year: 'numeric' }));
+  }
+}
 function renderTimeline(s) {
   const svg = $('#tl'); const W = svg.clientWidth || 400;
   const tv = chartView.tl, live = isToday();
@@ -1980,18 +2039,16 @@ function renderTimeline(s) {
   svg.setAttribute('height', H); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.__geo = { padL, W, a: startT, b: endT, right };
   zoomLabel('tl');
-  if (!keys.length) { svg.innerHTML = `<text x="${W / 2}" y="24" text-anchor="middle">${tv ? 'Nobody spoke in this stretch' : `Nobody has spoken in ${rangeName(tlRange)}`}</text>`; return; }
+  if (!keys.length) return drawChart(svg, `<text x="${W / 2}" y="24" text-anchor="middle">${tv ? 'Nobody spoke in this stretch' : `Nobody has spoken in ${rangeName(tlRange)}`}</text>`);
   const x = (t) => padL + (right - padL) * (t - startT) / span;
   const now = Date.now();
   let out = '';
   // gridlines with clock times
-  let st = tickStep(span, right - padL, 36);
-  if (st < 6e4) st = tickStep(span, right - padL, 52);     // labels with seconds are wider
-  const secs = st % 6e4 !== 0, nowShown = live && !tv && endT >= now - 1000, lw = secs ? 52 : 36;
-  for (let t = Math.ceil(startT / st) * st; t <= endT; t += st) {
+  const nowShown = live && !tv && endT >= now - 1000, { ticks, w: lw } = timeTicks(startT, endT, right - padL);
+  for (const { t, text } of ticks) {
     const xx = x(t);
     out += `<line x1="${xx}" x2="${xx}" y1="${padT - 4}" y2="${H - padB}" stroke="var(--grid)"/>`;
-    if (xx - lw / 2 > padL - 4 && xx + lw / 2 < right - (nowShown ? 34 : 0)) out += `<text x="${xx}" y="13" text-anchor="middle">${clockLabel(t, secs)}</text>`;
+    if (xx - lw / 2 > padL - 4 && xx + lw / 2 < right - (nowShown ? 34 : 0)) out += `<text x="${xx}" y="13" text-anchor="middle">${esc(text)}</text>`;
   }
   // lanes: shaded rows, colour swatch and name (bold while talking)
   keys.forEach((k, i) => {
@@ -2031,11 +2088,7 @@ function renderTimeline(s) {
   });
   // "now" while following the live call
   if (live && !tv && endT >= now - 1000) out += `<line x1="${right}" x2="${right}" y1="${padT - 4}" y2="${H - padB}" stroke="var(--accent)" stroke-width="1.5"/><text x="${right}" y="13" text-anchor="end" style="fill:var(--accent)">now</text>`;
-  svg.innerHTML = out;
-  svg.querySelectorAll('.u').forEach((el) => {
-    el.onmousemove = (e) => { const r = recent[+el.dataset.i]; showTip(e, `<div class="t">${fmtTime(r.t)} · ${esc(nameFor(keyOf.get(r)))}</div>${esc(r.text)}`); };
-    el.onmouseleave = hideTip;
-  });
+  drawChart(svg, out, (el) => { const r = recent[el.dataset.i]; return r ? `<div class="t">${span > MANY_HOURS ? fmtDay(r.t) + ', ' : ''}${fmtTime(r.t)} · ${esc(nameFor(keyOf.get(r)))}</div>${esc(r.text)}` : ''; });
 }
 const narrowTl = () => ($('#tl')?.clientWidth || 999) < 420;
 document.querySelectorAll('#tl-range button').forEach((b) => b.onclick = () => {
@@ -2672,8 +2725,8 @@ const currentCall = () => selected === 'live' ? channelOf(calls[0]) : channels.f
 const isToday = () => isLiveCall(currentCall());    // "viewing live" for the charts
 const chTitle = (c) => c?.chName || (c ? 'Unknown channel' : '');
 function dayLabel(d, weekday = 'long') {
-  const t = today(); const y = new Date(Date.now() - 864e5); const ys = y.getFullYear() + '-' + String(y.getMonth()+1).padStart(2,'0') + '-' + String(y.getDate()).padStart(2,'0');
-  return d === t ? 'Today' : d === ys ? 'Yesterday' : new Date(d + 'T12:00').toLocaleDateString([], { weekday, month: 'short', day: 'numeric' });
+  const y = new Date(); y.setDate(y.getDate() - 1);       // (by the calendar: the day the clocks change has 23 or 25 hours)
+  return d === today() ? 'Today' : d === dayOf(y) ? 'Yesterday' : new Date(d + 'T12:00').toLocaleDateString([], { weekday, month: 'short', day: 'numeric' });
 }
 const initialsOf = (n) => ([...String(n).normalize('NFKC').replace(/[^\p{L}\p{N} ]/gu, '').trim()][0] || '?').toUpperCase();   // by code point, so a styled name gives a letter, not half of one
 
@@ -5317,7 +5370,7 @@ function showView(v, arg, how = 'replace') {
   document.querySelectorAll('#rail [data-view]').forEach((b) => { b.classList.toggle('on', b.dataset.view === v); b.setAttribute('aria-current', b.dataset.view === v ? 'page' : 'false'); });
   const url = location.pathname + location.search + (v === 'calls' ? '' : '#' + v);
   try { how === 'push' ? history.pushState({ view: v }, '', url) : how === 'replace' ? history.replaceState({ view: v }, '', url) : 0; } catch {}
-  studyTip().style.display = 'none';
+  studyTip().style.display = 'none'; hideTip();
   if (v === 'people') renderPeoplePage(arg);
   else if (v === 'study') renderStudyPage();
   else if (v === 'settings') renderSettingsPage();

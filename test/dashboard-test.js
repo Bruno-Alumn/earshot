@@ -1,6 +1,6 @@
 // The dashboard page in a hidden browser against a fake server (no app, no speech model):
 // lines arriving while a day is being read, rewrites, midnight, very long logs, keyboard use.
-//   node test/dashboard-test.js        (DASHBOARD=<file> tests another copy of the page)
+//   node test/dashboard-test.js [part of a test's name]...        (DASHBOARD=<file> tests another copy of the page)
 const { chromium } = require('playwright');
 const fs = require('fs'), path = require('path');
 const html = fs.readFileSync(process.env.DASHBOARD || path.join(__dirname, '..', 'server', 'dashboard', 'index.html'), 'utf8');
@@ -18,17 +18,25 @@ function callsOf(recs, split = 0) {
   return [...g].map(([id, r]) => { const c = { id, day: dayOf(r[0].t), start: r[0].t, end: Math.max(...r.map((x) => x.end)), ch: r[0].ch, chName: r[0].chName, guild: r[0].guild, guildName: r[0].guildName };
     return { ...c, parts: [{ id, day: c.day, start: c.start, end: c.end, ch: c.ch }], lines: r.length, words: r.length * 2, total: r.length, people: ['Alice'] }; }).sort((a, b) => b.end - a.end);
 }
+// ...and as server.py cuts them: after 15 quiet minutes and at midnight, named after the day and the start of the first line
+function serverCalls(recs) {
+  const open = new Map(), all = [];
+  for (const r of [...recs].sort((a, b) => a.t - b.t)) { let c = open.get(r.ch); if (!c || r.t - c.end >= 900000 || dayOf(r.t) !== c.day) { c = { day: dayOf(r.t), start: r.t, end: r.end, ls: [] }; all.push(c); open.set(r.ch, c); } c.end = Math.max(c.end, r.end); c.ls.push(r); }
+  return all.map(({ ls, ...c }) => ({ ...callsOf(ls)[0], ...c, id: `${c.day}@${c.start}`, people: [...new Set(ls.map((r) => r.speaker))], parts: [{ id: `${c.day}@${c.start}`, ...c, ch: ls[0].ch }] })).sort((a, b) => b.start - a.start);
+}
 let browser;
-async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/', plugins = [], layout = null, app = null }, fn) {
+const only = process.argv.slice(2);
+async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/', plugins = [], layout = null, app = null, tz, size = { width: 1500, height: 900 } }, fn) {
+  if (only.length && !only.some((x) => name.includes(x))) return;
   const st = { recs, callsFail: false, refuse: false, dayDelay: 0, dayFail: false, searchFail: false, asked: [], reads: [], split, settings };
-  const p = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+  const p = await browser.newPage({ viewport: size, timezoneId: tz });
   const errors = []; p.on('pageerror', (e) => errors.push(e.message));
   if (layout) await p.addInitScript((l) => localStorage.setItem('ct-layout-share', l), JSON.stringify(layout));
   // (as inside the app: what its window may ask for)
   if (app) await p.addInitScript((a) => { const api = { onState: (f) => { window.__state = f; setTimeout(() => f(a.state), 30); } }; for (const k of Object.keys(a)) if (k !== 'state') api[k] = async () => a[k];
     window.ctApp = new Proxy(api, { get: (t, k) => (k in t ? t[k] : async () => null) }); }, app);
   await p.addInitScript((at) => {
-    const R = Date, off = at - R.now();
+    const R = Date; let off = at - R.now(); window.__later = (ms) => { off += ms; };
     window.Date = class extends R { constructor(...a) { a.length ? super(...a) : super(R.now() + off); } static now() { return R.now() + off; } };
     window.WebSocket = class { constructor() { window.__ws = this; setTimeout(() => this.onopen(), 20); } send() {} close() {} };
   }, at);
@@ -41,7 +49,7 @@ async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/'
     if (u.pathname === '/api/plugins') return J(plugins);
     if (u.pathname.startsWith('/plugins/')) return r.fulfill({ contentType: 'text/javascript', body: plugins.find((x) => u.pathname.includes(x.id)).js });
     if (u.pathname === '/api/calls') {
-      const list = st.calls || callsOf(st.recs, st.split), wait = st.callsDelay; st.callsAsked = (st.callsAsked || 0) + 1;
+      const list = st.calls || (st.split === 'server' ? serverCalls(st.recs) : callsOf(st.recs, st.split)), wait = st.callsDelay; st.callsAsked = (st.callsAsked || 0) + 1;
       if (wait) await new Promise((q) => setTimeout(q, wait));
       return J(list);
     }
@@ -71,6 +79,9 @@ async function page(name, { at = noon, recs, settings = {}, split = 0, url = '/'
   await p.close();
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const ALICE = '100000000000000011', BOB = '100000000000000012', ELSE = { ch: '900000000000000007', chName: 'Secret', guild: 'g2', guildName: 'S2' };
+// what the server tells the page each second
+const live = (people, more = {}) => ({ type: 'state', now: noon, people: people.map((p) => ({ lastSeen: noon, ch: C1.ch, talking: false, ...p })), accounts: [], ext: { connected: true, discordTab: true }, res: { cpu: 5, cpuTotal: 1, cores: 8, memTotalMB: 800, memServerMB: 600 }, model: 'm', modelReady: true, uptime: 100, queue: 0, ...more });
 const base = () => [L('b1', noon - 700000, 'other channel', C2), L('a1', noon - 60000, 'old one'), L('a2', noon - 50000, 'old two')];
 
 const tests = [
@@ -527,6 +538,40 @@ const tests = [
     const y = await h.p.evaluate(() => { const row = document.querySelector('#sync-box .srow:has([data-s="now"])'), t = document.createRange(); t.selectNodeContents(row.querySelector('small')); const a = t.getBoundingClientRect(), b = row.querySelector('.keyin').getBoundingClientRect();
       return [a.bottom <= b.top || a.right <= b.left, document.querySelector('#sync-box .notice')?.textContent || '']; });
     ok('the sync status isn\'t under its buttons, and a taken port is said', y[0] && /tries again every 30 seconds/.test(y[1]), y);
+  }),
+  // ---- a call going on: what the page shows while it does, and once it is over
+  ...[['America/New_York', Date.UTC(2026, 2, 9, 4, 30)], ['America/New_York', Date.UTC(2026, 10, 2, 4, 30)], ['Europe/Madrid', Date.UTC(2026, 2, 29, 22, 30)]].map(([tz, at]) => () => page('yesterday around a clock change, ' + tz, { recs: [], tz, at }, async (h) => {
+    const d = await h.p.evaluate(() => [0, 1, 2].map((n) => { const x = new Date(); x.setDate(x.getDate() - n); return dayLabel(dayOf(x), 'short'); }));
+    ok('is the day before today', d[0] === 'Today' && d[1] === 'Yesterday' && /^\w{3}, \w{3} \d+$/.test(d[2]), d);
+  })),
+  () => page('the box over a chart', { recs: [L('a1', noon - 240000, 'the first thing'), { ...L('a2', noon - 100000, 'a long answer', C1, { user: BOB, speaker: 'Bob' }), end: noon - 60000 }] }, async (h) => {
+    await h.shows(2); await h.until(() => document.querySelectorAll('#tl .u').length === 2);
+    const says = () => h.p.evaluate(() => getComputedStyle(document.querySelector('#tip')).display === 'none' ? null : document.querySelector('#tip').textContent);
+    const over = async (q) => { await h.p.mouse.move(5, 5); const b = await h.p.locator(q).last().boundingBox(); await h.p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); return says(); };
+    const draw = (m) => h.p.evaluate((m) => { tlRange = m; renderTimeline(stats()); }, m);
+    ok('says who spoke and what', /Bob.*a long answer/.test(await over('#tl .u')), await says());
+    await draw(10); ok('stays when the chart is drawn again under the pointer', /Bob.*a long answer/.test(await says()), await says());
+    await draw(60); ok('goes when the bar is no longer there', await says() === null, await says());
+    await draw(10); await over('#tl .u'); await h.p.keyboard.press('Escape'); ok('goes with Escape', await says() === null, await says());
+    await over('#tl .u'); await h.p.keyboard.press('ControlOrMeta+4'); await h.until(() => curView === 'settings'); ok('doesn\'t stay over another page', await says() === null, await says());
+    await h.p.evaluate(() => showView('calls')); await h.until(() => document.querySelector('#act .hit'));
+    ok('Activity has one too', /Bob: /.test(await over('#act .hit[data-i="9"], #act .hit[data-i="8"], #act .hit[data-i="6"]') || '') || await h.p.evaluate(() => [...document.querySelectorAll('#act .hit')].some((x) => /Bob: /.test(document.querySelector('#act').__tip?.(x) || ''))), await says());
+  }),
+  // ---- a log of many days
+  ...[[3, 3], [14, 5], [60, 3], [400, 3]].map(([days, least]) => () => page(`the charts of a log of ${days} days`, { recs: Array.from({ length: days }, (_, i) => [L('m' + i, noon - (days - 1 - i) * 86400000 - 7200000, 'good morning'), L('e' + i, noon - (days - 1 - i) * 86400000 - 3600000, 'good evening')]).flat(), split: 'server' }, async (h) => {
+    await h.shows(4); await h.p.evaluate(() => { document.querySelector('#act-range [data-r="0"]').click(); document.querySelector('#tl-range [data-m="0"]').click(); });
+    for (const q of ['#tl', '#act']) {
+      const t = await h.p.evaluate((q) => { const s = document.querySelector(q), r = s.getBoundingClientRect(); return [...s.querySelectorAll('text[text-anchor="middle"]')].map((x) => { const b = x.getBoundingClientRect(); return [x.textContent, b.left - r.left, b.right - r.left, r.width]; }).sort((a, b) => a[1] - b[1]); }, q);
+      const apart = t.every((x, i) => (!i || x[1] - t[i - 1][2] >= 4) && x[1] >= 0 && x[2] <= x[3] + 1);
+      ok((q === '#tl' ? 'Timeline' : 'Activity') + ' has dates that can be read', apart && t.length >= least && t.filter((x) => /^[A-Z][a-z]{2} \d+$/.test(x[0])).length >= 2, t.map((x) => x[0]));
+    }
+    const bars = await h.p.evaluate(() => { const s = document.querySelector('#act'), hit = [...s.querySelectorAll('.hit')]; return [hit.length, Math.round(s.__geo.b), hit.map((x) => s.__tip(x)).filter((x) => !/Quiet/.test(x)).length, s.__tip(hit.at(-1))]; });
+    ok('Activity has no more bars than fit, each with its day', bars[0] <= 101 && bars[1] >= noon && bars[2] >= Math.min(days, 50) && /Today|Nov \d+/.test(bars[3]), bars);
+  })),
+  () => page('bars of whole days when the clocks change', { recs: [], tz: 'America/New_York', at: Date.UTC(2026, 2, 20, 16) }, async (h) => {
+    const d = await h.p.evaluate(() => { const ls = []; for (let i = 0; i < 38; i++) for (const hour of [0, 23]) { const t = new Date(2026, 1, 10 + i, hour, 30).getTime(); ls.push({ t, end: t + 60000, user: '100000000000000011', speaker: 'Alice', text: 'x' }); }
+      allLines = lines = ls; rebuildKeys(); range = 0; renderActivity(stats()); const s = document.querySelector('#act'); return [...s.querySelectorAll('.hit')].map((x) => s.__tip(x)); });
+    ok('each day has its own lines', d.length === 38 && d.every((x) => /Alice: 2m 00s/.test(x)) && /Mar 8</.test(d[26]), d.map((x) => x.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).slice(24, 30));
   }),
   () => page('a plugin that never finishes starting', { recs: base(), plugins: [{ id: 'stuck', name: 'Stuck', enabled: true, main: 'main.js', js: 'export default () => new Promise(() => {});' }, { id: 'fine', name: 'Fine', enabled: true, main: 'main.js', js: 'export default () => { window.__fine = true; };' }] }, async (h) => {
     ok('doesn\'t hold up the next one', await h.p.waitForFunction(() => window.__fine, null, { timeout: 14000 }).then(() => true, () => false));
