@@ -800,6 +800,19 @@ const tests = [
     h.st.people[0].name = 'Mum elsewhere'; h.st.people[0].names.unshift('Mum elsewhere'); await h.p.evaluate(() => loadPeople());
     ok('under the last name they had there', same((await h.p.getAttribute('#calls .call', 'title')).split('.')[0].split(', ').sort(), ['Bob', 'alice (afk)']), await h.p.getAttribute('#calls .call', 'title'));
   }),
+  () => page('a personality read being made when another dialog opens', { recs: base(), app: { state: {}, accounts: { accounts: [{ id: 'a1', label: 'Main', role: 'main', inCall: false }], guilds: [{ id: 'g1', name: 'S1', channels: [{ id: 'c1', name: 'V1' }] }] }, channelFlags: {}, appSettings: { autoJoin: false } } }, async (h) => {
+    await h.p.route(/\/api\/persona\/person/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ reads: [], state: 'reading', working_model: 'Claude', lines: 50, first: 40, next: 440 }) }));
+    await h.p.evaluate((u) => personReadModal(u, 'Alice'), ALICE);
+    await h.until(() => /reading what Alice said/.test(document.querySelector('#modal').innerText));
+    await h.p.evaluate(() => openTranscribe());
+    await h.until(() => document.querySelector('#modal #tq'));
+    await h.p.fill('#tq', 'V1');
+    await h.w(2000);
+    const r = await h.p.evaluate(() => ({ title: document.querySelector('#modal-h')?.textContent, q: document.querySelector('#tq')?.value }));
+    ok('the read stops and leaves the new dialog alone', r.title === 'Channels' && r.q === 'V1', r);
+    await h.p.click('#modal [data-a="close"]');
+    ok('and Close still closes it', await h.p.evaluate(() => getComputedStyle(document.querySelector('#modal')).display === 'none'));
+  }),
   () => page('updating after pressing Later on the banner', { recs: base() }, async (h) => {
     let upd = { current: '1.13.17', latest: 'v1.13.18', available: true, notes: 'Fixes', checked: noon / 1000 - 60, error: null, busy: false, applied: null };
     let applied = 0;

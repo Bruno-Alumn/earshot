@@ -2704,7 +2704,7 @@ const MODAL_FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not
 function openModal(onEscape, { alert = false, focus = null } = {}) {
   const bg = $('#modal'), box = bg.firstElementChild;
   const prev = modalOpen ? modalOpen.prev : document.activeElement;
-  if (modalOpen) modalOpen.release(false);
+  if (modalOpen) { const old = modalOpen; old.release(false); old.onClose?.(); }
   box.setAttribute('role', alert ? 'alertdialog' : 'dialog');
   const label = () => { const h = box.querySelector('h3'); if (h && !h.id) h.id = 'modal-h'; };
   label();
@@ -2736,7 +2736,7 @@ function openModal(onEscape, { alert = false, focus = null } = {}) {
   bg.style.display = 'grid';
   const t = typeof focus === 'string' ? box.querySelector(focus) : focus;
   (t || box.querySelector('[autofocus]') || box).focus({ preventScroll: true });
-  const st = { prev, release: (restore = true) => {
+  const st = { prev, onClose: onEscape, release: (restore = true) => {
     if (modalOpen !== st) return false;   // an older dialog's late close: leave the newer one alone
     modalOpen = null; removeEventListener('keydown', key, true); mo.disconnect(); box.removeEventListener('focusin', onIn);
     bg.style.display = 'none';
@@ -2749,6 +2749,7 @@ function openModal(onEscape, { alert = false, focus = null } = {}) {
 }
 function chooseFormat(group) {
   const bg = $('#modal'), box = bg.firstElementChild;
+  box.className = 'modal';
   const n = group.calls.reduce((a, c) => a + c.lines, 0);
   box.innerHTML = `<h3 id="modal-h">Save “${esc(group.label)}” as a file</h3><p>${group.calls.length} ${group.calls.length === 1 ? 'call' : 'calls'} · ${n.toLocaleString()} lines</p>
     <div class="fmt">${FORMATS.map(([k, t, d]) => `<button data-f="${k}"><b>${t}</b><span>${d}</span></button>`).join('')}<button data-f="copy"><b>Copy as text</b><span>Plain text, to paste anywhere</span></button></div>
@@ -3723,7 +3724,7 @@ const earshot = window.earshot = Object.freeze({
     },
     modal(title, html) {
       const bg = $('#modal'), box = bg.firstElementChild;
-      box.classList.add('persona');
+      box.className = 'modal persona';
       box.innerHTML = `<h3 id="modal-h">${esc(title)}</h3><div class="pbody">${html}</div><div class="btns"><button data-a="close">Close</button></div>`;
       const release = openModal(() => close());
       const close = () => { if (release() !== false) box.classList.remove('persona'); };
@@ -4157,7 +4158,7 @@ async function openProxy(id) {
   if (!a) return;
   const hasKey = !!(await desk.webshare?.())?.hasKey;
   const bg = $('#modal'), box = bg.firstElementChild;
-  box.classList.add('persona', 'pxmodal');
+  box.className = 'modal persona pxmodal';
   let release = () => {};
   const close = () => { if (release() !== false) box.classList.remove('persona', 'pxmodal'); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
@@ -4224,7 +4225,7 @@ async function openDetails(id) {
   if (!desk?.accountDetails) return;
   const d = await desk.accountDetails(id);
   const bg = $('#modal'), box = bg.firstElementChild;
-  box.classList.add('persona', 'pxmodal');
+  box.className = 'modal persona pxmodal';
   let release = () => {};
   const close = () => { if (release() !== false) box.classList.remove('persona', 'pxmodal'); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
@@ -4249,7 +4250,7 @@ async function openNewAccount(kind = 'signin') {
   if (!desk?.addAccount) return;
   const hasKey = !!(await desk.webshare?.())?.hasKey;
   const bg = $('#modal'), box = bg.firstElementChild;
-  box.classList.add('persona', 'pxmodal');
+  box.className = 'modal persona pxmodal';
   let release = () => {};
   const close = () => { if (release() !== false) box.classList.remove('persona', 'pxmodal'); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
@@ -4292,7 +4293,7 @@ async function openTranscribe() {
   let flags = (desk.channelFlags ? await desk.channelFlags() : null) || {};
   const as = desk.appSettings ? await desk.appSettings() : null;
   const bg = $('#modal'), box = bg.firstElementChild;
-  box.classList.add('persona');
+  box.className = 'modal persona';
   let release = () => {};
   const close = () => { if (release() !== false) box.classList.remove('persona'); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
@@ -4437,7 +4438,7 @@ function howHtml(S) {
 // The "How reads work" dialog. back(), when given, reopens what it was opened from.
 async function openHowReads(back) {
   const bg = $('#modal'), box = bg.firstElementChild;
-  box.classList.add('persona', 'how-modal');
+  box.className = 'modal persona how-modal';
   let release = () => {}, closed = false;
   const close = () => { closed = true; if (release() !== false) box.classList.remove('persona', 'how-modal'); };
   bg.onclick = (e) => { if (e.target === bg) close(); };
@@ -4834,7 +4835,7 @@ function personWaitHtml(v, name) {
 }
 async function personReadModal(uid, name) {
   const bg = $('#modal'), box = bg.firstElementChild;
-  box.classList.add('persona');
+  box.className = 'modal persona';
   let closed = false, pick = null, v = null;
   let release = () => {};
   const close = () => { closed = true; if (release() !== false) box.classList.remove('persona'); };
@@ -4886,7 +4887,7 @@ async function personaRead(k) {
   const name = nameFor(k), user = /^\d{15,22}$/.test(k) ? k : '';
   const speaker = user ? '' : String(k).replace(/^name:/, '');
   const bg = $('#modal'), box = bg.firstElementChild;
-  box.classList.add('persona');
+  box.className = 'modal persona';
   let closed = false, jobId = null;
   let release = () => {};
   const close = () => { closed = true; if (release() !== false) box.classList.remove('persona'); };
@@ -5092,6 +5093,7 @@ setInterval(() => { if (panelShown('persona') && !SHARE) renderPers(); }, 5000);
 function confirmBox(title, body, note, okLabel) {
   return new Promise((resolve) => {
     const bg = $('#modal'), box = bg.firstElementChild;
+    box.className = 'modal';
     box.innerHTML = `<h3 id="modal-h">${esc(title)}</h3><p>${esc(body)}</p><p style="color:var(--text-muted)">${esc(note)}</p>
       <div class="btns"><button data-r="0">Cancel</button><button class="danger" data-r="1">${esc(okLabel)}</button></div>`;
     // no Enter shortcut: Enter presses whichever button has focus, and focus starts on Cancel
