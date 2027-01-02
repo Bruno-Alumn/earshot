@@ -424,6 +424,25 @@ const tests = [
     ok('also when only the day can\'t be read just then', await h.until(() => /and one more/.test(document.querySelector('#feed').textContent)));
     ok('a sync that came just before still shows when the list can\'t be read just then', await h.until(() => /from the other computer/.test(document.querySelector('#feed').textContent)));
   }),
+  () => page('scrolling in a window under 900 px', { recs: Array.from({ length: 60 }, (_, i) => L('n' + i, noon - 600000 + i * 5000, 'line ' + i)), size: { width: 850, height: 600 } }, async (h) => {
+    h.st.people = Array.from({ length: 40 }, (_, i) => ({ id: String(100000000000000100n + BigInt(i)), name: 'Person ' + i, names: ['Person ' + i], lines: 5, words: 20, last: noon - i * 60000 }));
+    h.st.insights = { from: noon - 9e7, to: noon, servers: [], totals: { lines: 900, words: 9000, people: 1, calls: 1, channels: 1, hours: 2 }, people: [], pairs: [], days: [{ day: '2026-11-19', lines: 3, words: 9, people: 1 }, { day: '2026-11-20', lines: 4, words: 9, people: 1 }], hours: Array(24).fill(1), words: [], rising: [], phrases: [], phrases3: [], heat: [], swearWords: [], channels: Array.from({ length: 12 }, (_, i) => ({ name: 'Room ' + i, server: 'S1', lines: 9, people: 1, peakHour: 20, top: [] })) };
+    await h.shows(60);
+    const top = () => h.p.evaluate(() => Math.round(document.body.scrollTop)), go = (v) => h.p.evaluate((v) => showView(v), v), wheel = async (y) => { for (let i = 0; i < 4; i++) { await h.p.mouse.wheel(0, y); await h.w(40); } await h.w(150); };
+    await h.p.mouse.move(400, 30); await wheel(120); const was = await top();
+    for (const v of ['people', 'study', 'settings']) {
+      await go(v); await h.until((v) => document.querySelector(`#view-${v} .page`) && !document.querySelector(`#view-${v} .pwait`), v); await h.w(150);
+      ok(`${v} opens at its top`, await top() === 0, await top());
+      await h.p.mouse.move(400, 30); await wheel(200); ok(`${v}: the wheel scrolls the page`, await top() > 150, await top());
+      ok(`${v}: nothing sticks out at the side`, await h.p.evaluate(() => document.body.scrollWidth <= innerWidth), await h.p.evaluate(() => document.body.scrollWidth));
+    }
+    await go('calls'); await h.w(200); ok('the calls are where you left them', was > 100 && await top() === was, [was, await top()]);
+  }),
+  () => page('a column with a short list in it', { recs: base(), size: { width: 1320, height: 480 } }, async (h) => {
+    await h.shows(2); const box = await h.p.locator('#bars').boundingBox(), col = () => h.p.evaluate(() => { const c = document.querySelector('#bars').closest('.lcol'); return [c.scrollTop, c.scrollHeight - c.clientHeight]; });
+    await h.p.mouse.move(box.x + 30, box.y + 5); for (let i = 0; i < 4; i++) { await h.p.mouse.wheel(0, 60); await h.w(40); } await h.w(150);
+    ok('scrolls with the pointer over that list', (await col())[0] > 50, await col());
+  }),
   () => page('a row under Archived', { recs: [] }, async (h) => {
     const R = (n) => ({ ch: '90000000000000010' + n, chName: 'Room ' + n, guild: 'g1', guildName: 'Server 1' }), K = (n) => 'channel:g:g1|' + R(n).ch, day = 86400000;
     const all = [L('r1', noon - 9e6, 'one', R(1)), L('r1b', noon - 9e6 - day, 'one, the day before', R(1)), L('r2', noon - 60000, 'two', R(2)), L('r3', noon - 5e6, 'three', R(3)), L('o1', noon - 7e6, 'elsewhere', { ...R(4), guild: 'g2', guildName: 'Server 2' })];

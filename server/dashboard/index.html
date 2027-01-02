@@ -251,15 +251,16 @@ body:not(.compact) .lcol > .card.grow:not([data-panel="transcript"]) { min-heigh
 .card.grow.c-act > .body { display: flex; }
 .card.grow #act { height: 100%; min-height: 60px; }
 /* timeline: bottom-aligned when it fits, scrolls when there are more lanes than room (auto margin, so the top stays reachable) */
-.card.grow.c-tl > .body { display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+/* (lists in a column that scrolls itself have no "contain": it would hold the wheel there even when the list has nothing to scroll) */
+.card.grow.c-tl > .body { display: flex; flex-direction: column; overflow-y: auto; }
 .card.grow.c-tl #tl { flex: none; }
 .c-tl .head { flex-wrap: wrap; row-gap: 6px; }
 .c-tl .head .seg button { padding: 2px 7px; }
-.c-tl:not(.grow) > .body { max-height: 460px; overflow-y: auto; overscroll-behavior: contain; }
+.c-tl:not(.grow) > .body { max-height: 460px; overflow-y: auto; }
 /* talk time lists everyone: it scrolls inside its panel instead of cutting people off */
-.card.grow.c-talk > .body { overflow-y: auto; overscroll-behavior: contain; -webkit-mask-image: linear-gradient(#000 calc(100% - 14px), transparent); mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
+.card.grow.c-talk > .body { overflow-y: auto; -webkit-mask-image: linear-gradient(#000 calc(100% - 14px), transparent); mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
 .card.grow.c-talk .bars { padding-bottom: 12px; }   /* the last row clears the fade that hints there's more */
-.c-talk:not(.grow) .bars { max-height: 330px; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
+.c-talk:not(.grow) .bars { max-height: 330px; overflow-y: auto; padding-right: 2px; }
 .card.grow.c-words > .body { -webkit-mask-image: linear-gradient(#000 calc(100% - 18px), transparent); mask-image: linear-gradient(#000 calc(100% - 18px), transparent); }
 .card.grow > .feed { overflow-y: auto; }
 #panel-store { display: none; }
@@ -449,7 +450,7 @@ body.compact .card .head { padding: 9px 12px 5px; }
 body.compact .card .head .meta { font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 body.compact .body { padding: 2px 12px 10px; min-height: 0; }
 body.compact .now { padding: 0 12px 10px; gap: 6px; max-height: 72px; overflow: hidden; }
-body.compact .now.open { max-height: min(180px, 28vh); overflow-y: auto; overscroll-behavior: contain; }   /* "+N" opened: everyone, scrolling */
+body.compact .now.open { max-height: min(180px, 28vh); overflow-y: auto; }   /* "+N" opened: everyone, scrolling */
 body.compact .chip { padding: 3px 8px 3px 4px; font-size: 12px; }
 body.compact .res { gap: 8px 16px; }
 body.compact .res .m { padding: 0; }
@@ -461,7 +462,7 @@ body.compact .bar-row { font-size: 12px; }   /* columns: see .bars near the end 
 body.compact .bar-row .num { white-space: nowrap; }
 body.compact .words { grid-template-columns: 1fr; gap: 2px; }
 body.compact .word { font-size: 12px; }
-body.compact .legend { padding: 0 12px 4px; font-size: 11px; gap: 2px 10px; max-height: 38px; overflow-y: auto; overscroll-behavior: contain; }   /* wraps; scrolls past two rows */
+body.compact .legend { padding: 0 12px 4px; font-size: 11px; gap: 2px 10px; max-height: 38px; overflow-y: auto; }   /* wraps; scrolls past two rows */
 body.compact #feedmeta { display: none; }
 /* ---------- vertical tabs: the rail on the left picks a page */
 :root { --rail: 76px; }
@@ -649,7 +650,7 @@ body.compact #feedmeta { display: none; }
 .pers .ps { font-size: 12px; color: var(--text-primary); margin-top: 3px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .pers .pt { font-size: 11px; color: var(--text-muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* everyone the three cards don't cover: one "+N" line that opens into name buttons */
-.pers-rest { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 6px; max-height: 72px; overflow-y: auto; overscroll-behavior: contain; font-size: 11.5px; }
+.pers-rest { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 6px; max-height: 72px; overflow-y: auto; font-size: 11.5px; }
 .pers-rest button { font: inherit; display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); background: transparent; border: 1px solid var(--grid); border-radius: 4px; padding: 1px 6px; cursor: pointer; }
 .pers-rest button:hover { border-color: var(--text-muted); color: var(--text-primary); }
 .pers-rest .tog { color: var(--text-muted); }
@@ -877,7 +878,7 @@ body.compact .kpi .sub { display: none; }
 @media (max-height: 640px) { .kpi .sub { display: none; } }
 /* one-column page under 900px: a panel that reaches its end hands the scroll to the page */
 @media (max-width: 900px) {
-  body:not(.compact) :is(.feed, .lcol, .c-talk .bars, .card.grow.c-talk > .body, .card.grow.c-tl > .body, .c-tl:not(.grow) > .body) { overscroll-behavior-y: auto; }
+  body:not(.compact) :is(.feed, .lcol) { overscroll-behavior-y: auto; }
   body:not(.compact) .card[data-panel="transcript"] { height: 60vh; }
 }
 .modal.pxmodal { max-height: calc(100vh - 32px); overflow-y: auto; }
@@ -1043,7 +1044,7 @@ h2.sh2, h4.sh2 { display: block; }
   .settings-page .subnav { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 6px 0; margin: -6px 0 12px; border-bottom: 1px solid var(--border); max-width: 760px; }   /* the same width as the sections under it */
   .settings-page h1.subnav-h { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; }
 }
-@media (max-width: 900px) { body:not(.compact) #view-settings { overflow: visible; } }   /* the page scrolls here, so the jump list sticks to it */
+@media (max-width: 900px) { body:not(.compact) .view { overflow: visible; } }   /* the window's own page scrolls here (with "auto" the wheel stopped at this box), and the jump list in Settings sticks to it */
 /* call list: in compact view (every width) and under 1000px it floats over the dashboard, with a scrim and a close button */
 #side-close { display: none; margin-left: auto; width: 28px; height: 28px; padding: 0; justify-content: center; }
 body.compact .shell > .side { position: fixed; left: var(--rail); top: 0; bottom: 0; width: 280px; z-index: 34; visibility: hidden; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
@@ -5510,7 +5511,7 @@ function showView(v, arg, how = 'replace') {
   if (SHARE || !VIEWS.includes(v)) v = 'calls';
   const was = curView;
   if (v === was && v !== 'people' && v !== 'study') return;            // already here: keep what's on the page (and anything typed)
-  if (was === 'calls') { keptScroll.feed = $('#feed').scrollTop; keptScroll.calls = $('#calls').scrollTop; }
+  if (was === 'calls') { keptScroll.feed = $('#feed').scrollTop; keptScroll.calls = $('#calls').scrollTop; keptScroll.page = document.body.scrollTop; }
   curView = v;
   $('#shell').dataset.view = v;
   if (v !== 'calls') $('#shell').classList.remove('side-open');
@@ -5529,7 +5530,7 @@ function showView(v, arg, how = 'replace') {
     requestAnimationFrame(() => { renderAll(); dispatchEvent(new Event('resize')); });
   }
   if (v !== was) document.querySelector(`#view-${v}`)?.scrollTo?.(0, 0);
-  if (was === 'settings' && v !== was) document.body.scrollTop = 0;   // under 900px Settings scrolls the page itself: don't leave the next view scrolled down
+  if (v !== was) document.body.scrollTop = v === 'calls' ? keptScroll.page || 0 : 0;   // under 900px the window's own page scrolls: the others open at their top, the calls where they were
 }
 window.showView = showView;
 const dialogOpen = () => getComputedStyle($('#modal')).display !== 'none';
